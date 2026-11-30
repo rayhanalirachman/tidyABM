@@ -74,7 +74,7 @@ the suite stays quick. These scripts are what reproduce the published tables.
 | `33-language-change.R` | 33. Language Change | 20 s |
 | `34-epidem-basic.R` | 34. epiDEM Basic | 4 min |
 | `35-simple-genetic-algorithm.R` | 35. Simple Genetic Algorithm | 1 min |
-| `36-information-cascade.R` | 36. Information cascade | 4 min |
+| `36-information-cascade.R` | 36. Information cascade | 3 s |
 
 ## Part 5: the third stress test
 

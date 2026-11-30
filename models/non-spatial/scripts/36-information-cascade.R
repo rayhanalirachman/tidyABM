@@ -1,4 +1,5 @@
 library(tidyABM)
+library(dplyr)
 
 # 36. Information cascade (Bikhchandani, Hirshleifer & Welch 1992) ----------
 # Agents decide one at a time. Each sees a private signal that is right with
@@ -6,45 +7,34 @@ library(tidyABM)
 # Once the public tally leads by two, the signal stops mattering and everybody
 # after copies, right or wrong.
 
-side <- function(signal, nA, nB) {
-  d <- nA - nB
-  if_else(d >= 2, "A", if_else(d <= -2, "B", signal))
-}
+setup <- abm_setup(
+  agents  = abm_agents(n = 50, signal = "B", decision = NA_character_),
+  globals = list(p = 0.7, nA = 0, nB = 0)
+)
 
-cascade <- function(p = 0.7, n = 50, seed = 1) {
-  # the truth is A; a signal is right with probability p
-  pop <- abm_setup(
-    agents  = abm_agents(n = n,
-                         signal = ~if_else(runif(n) < p, "A", "B"),
-                         decision = NA_character_),
-    globals = list(nA = 0, nB = 0),
-    seed    = seed
+go <- abm_go(
+  # the truth is A: everyone starts on "B", and with probability p is told "A"
+  abm_rules(signal ~ "A", when = runif(n()) < p),
+  abm_sequential(
+    decision ~ case_when(nA - nB >= 2  ~ "A",
+                         nA - nB <= -2 ~ "B",
+                         TRUE          ~ signal),
+    nA ~ nA + (decision == "A"),
+    nB ~ nB + (decision == "B")
   )
-  go <- abm_go(
-    abm_sequential(
-      decision ~ side(signal, nA, nB),
-      nA ~ nA + (side(signal, nA, nB) == "A"),
-      nB ~ nB + (side(signal, nA, nB) == "B")
-    )
-  )
-  abm_run(pop, go, ticks = 1, seed = seed)
-}
+)
 
-share_A <- function(p, seeds = 1:400) {
-  vapply(seeds, function(s) {
-    r <- cascade(p = p, seed = s)
-    mean(r$decision[r$tick == 1] == "A")
-  }, numeric(1))
-}
+result <- abm_run(setup, go, ticks = 1, seed = 1, reps = 400,
+                  params   = list(p = c(0.55, 0.6, 0.7, 0.8, 0.9)),
+                  measures = list(share_A = ~mean(decision == "A")),
+                  record   = "globals")
 
-sweep <- do.call(rbind, lapply(c(0.55, 0.6, 0.7, 0.8, 0.9), function(p) {
-  runs <- share_A(p)
-  row <- data.frame(p = p, observed = mean(runs > 0.5),
-                    bhw = p^2 / (p^2 + (1 - p)^2))
-  cat(sprintf("p = %.2f   correct cascades %.3f   BHW p^2/(p^2+(1-p)^2) = %.3f\n",
-              p, row$observed, row$bhw))
-  row
-}))
+sweep <- abm_measures(result) |>
+  filter(tick == 1) |>
+  summarise(observed = mean(share_A > 0.5), .by = p) |>
+  mutate(bhw = p^2 / (p^2 + (1 - p)^2))
+cat(sprintf("p = %.2f   correct cascades %.3f   BHW p^2/(p^2+(1-p)^2) = %.3f\n",
+            sweep$p, sweep$observed, sweep$bhw), sep = "")
 
 # --- figure ---------------------------------------------------------------
 # Parameter sweep: the share of runs that cascade on the right answer, against

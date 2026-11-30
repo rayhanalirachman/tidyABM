@@ -12,30 +12,27 @@
 # Covered (slice 1): literals, columns, globals and length-1 values from the
 # formula's environment; `( )`, unary `-`, `+ - * /`, `< > <= >= == !=`, `& | !`,
 # `is.na()`, dplyr's `if_else(c, t, f)` and `case_when(... , .default =)`,
-# `pmin()`/`pmax()` (no `na.rm`), `exp()`, `log(x)`, `sqrt()` (R's own, called
-# back), `sum(x)`, `mean(x)`, `n()`, `runif(n())`. FR3: values from the
+# `pmin()`/`pmax()` (no `na.rm`), `exp()`, `log(x)`, `sqrt()`, `sum(x)`, `mean(x)`, `n()`, `runif(n())`. FR3: values from the
 # formula's environment (any length), `c()` of literals, `sum`/`mean(x, na.rm =)`,
 # dplyr's `coalesce()`, `%in%` (the engine's `in_rowwise()` with an atomic
 # table), `sample(x, size, replace = TRUE)`, `runif(n(), a, b)`, `rnorm(n(), a,
-# b)`, `x[i]` (positive indices), and the base functions in `rx_call_spec`
-# (`^`, `abs`, `round`, `cumsum`, `min`/`max`, `%%`, ...), which R itself computes
-# over the evaluated arguments. FR8: base `if (c) t else f` (lazy, one condition
-# value), `runif(1, a, b)` / `rnorm(1, a, b)` (one draw), and `as.integer()` /
-# `as.numeric()` / `as.double()` of numbers, computed natively. `median()`, `sd()`
-# (with `na.rm`), `which()`, `which.min()`, `which.max()`, `unique()`, `length()`,
-# `isTRUE()`, `bitwAnd()`, `max(table(x))` and `rank(x, ties.method = )` are R's own
-# over numbers (`"random"` ties are ranked natively, with R's draws). Group 1:
-# `rev()`, `head()`/`tail()`, `diff()`, `sort()`/`order()` (one key, literal
-# `decreasing`/`na.last`; `sort()` only with `na.last = NA`, declining for values
-# with `NA`), `prod()` and `min()`/`max(na.rm =)` computed natively;
-# `var()`, `quantile()` and a `log()` base that is not a literal are R's own.
+# b)`, `x[i]` (positive indices), and the base functions in `rx_plain` (`^`, `abs`,
+# `round`, `cumsum`, `min`/`max`, `%%`, ...). FR8: base `if (c) t else f` (lazy,
+# one condition value), `runif(1, a, b)` / `rnorm(1, a, b)` (one draw), and
+# `as.integer()` / `as.numeric()` / `as.double()` of numbers. `median()`, `sd()`,
+# `var()` (with `na.rm`), `which()`, `which.min()`, `which.max()`, `unique()`,
+# `length()`, `isTRUE()`, `bitwAnd()`, `max(table(x))`, `rank(x, ties.method = )`
+# and `quantile()`. Group 1: `rev()`, `head()`/`tail()`, `diff()`,
+# `sort()`/`order()` (one key, literal `decreasing`/`na.last`; `sort()` only with
+# `na.last = NA`, declining for values with `NA`), `prod()` and `min()`/`max(na.rm =)`.
+# All of them are computed natively; `^`, `round()` and `signif()` by Rmath.
 # Group 2, computed natively:
 # `match()` (`nomatch`), `duplicated()` (`fromLast`), `union()`/`intersect()`/
 # `setdiff()` (base's, or the generics dplyr exports), `tabulate()` (`nbins`),
 # `as.logical()`, `rep()` (`times`, `each`, `length.out`), `numeric()`/`integer()`
-# and `pnorm()`/`qnorm()`/`plogis()` (Rmath; `lower.tail`, `log.p`). `sin()`,
-# `cos()`, `tan()`, `tanh()` and `log(x, base)` with a literal base are the
-# platform's math library, which may differ from R in the last bit.
+# and `pnorm()`/`qnorm()`/`plogis()` (Rmath; `lower.tail`, `log.p`). The elementary
+# functions (`exp()`, `log()`, `sin()`, ...) are the platform's math library, which
+# may differ from R in the last bit.
 # Group 3: `rbeta()` (no `ncp`), `rgamma()`
 # (`rate` or `scale`, not both) and `rgeom()`, Rmath's own draws with parameters
 # recycled. Every function name must find the standard function from the
@@ -75,7 +72,7 @@ rx_fns <- function() {
       tanh = base::tanh,
       pnorm = stats::pnorm, qnorm = stats::qnorm, plogis = stats::plogis,
       # group 3
-      rbeta = stats::rbeta, rgamma = stats::rgamma, rgeom = stats::rgeom), rx_call_fns())
+      rbeta = stats::rbeta, rgamma = stats::rgamma, rgeom = stats::rgeom), rx_plain_fns())
   }
   .rx_memo$fns
 }
@@ -116,51 +113,22 @@ rx_rng_heads_ok <- function(heads) {
   TRUE
 }
 
-# Base functions R itself computes over the evaluated (numeric) arguments: their
-# arity, and whether they can warn (then called through a guard that turns any
-# condition into a decline, so the step is replayed on the R path)
-rx_call_spec <- list(
-  "^" = c(2, 2, 0), "%%" = c(2, 2, 1), "%/%" = c(2, 2, 1), abs = c(1, 1, 0),
-  sign = c(1, 1, 0), floor = c(1, 1, 0), ceiling = c(1, 1, 0), trunc = c(1, 1, 0),
-  round = c(1, 2, 0), signif = c(1, 2, 0), cumsum = c(1, 1, 1), cumprod = c(1, 1, 1),
-  cummax = c(1, 1, 1), cummin = c(1, 1, 1), as.integer = c(1, 1, 1),
-  as.numeric = c(1, 1, 1), as.double = c(1, 1, 1), min = c(1, Inf, 1), max = c(1, Inf, 1),
-  log2 = c(1, 1, 1), log10 = c(1, 1, 1), log1p = c(1, 1, 1), expm1 = c(1, 1, 0),
-  median = c(1, 1, 1), sd = c(1, 1, 1), which = c(1, 1, 1), which.min = c(1, 1, 1),
-  which.max = c(1, 1, 1), unique = c(1, 1, 1), length = c(1, 1, 0),
-  isTRUE = c(1, 1, 0), bitwAnd = c(2, 2, 1), var = c(1, 2, 1))
+# Base functions whose arguments are compiled as they stand: their arity
+rx_plain <- list(
+  "^" = c(2, 2), "%%" = c(2, 2), "%/%" = c(2, 2), abs = c(1, 1), sign = c(1, 1),
+  floor = c(1, 1), ceiling = c(1, 1), trunc = c(1, 1), round = c(1, 2),
+  signif = c(1, 2), cumsum = c(1, 1), cumprod = c(1, 1), cummax = c(1, 1),
+  cummin = c(1, 1), as.integer = c(1, 1), as.numeric = c(1, 1), as.double = c(1, 1),
+  min = c(1, Inf), max = c(1, Inf), log2 = c(1, 1), log10 = c(1, 1), log1p = c(1, 1),
+  expm1 = c(1, 1), median = c(1, 1), sd = c(1, 1), which = c(1, 1),
+  which.min = c(1, 1), which.max = c(1, 1), unique = c(1, 1), length = c(1, 1),
+  isTRUE = c(1, 1), bitwAnd = c(2, 2), var = c(1, 2))
 
-# the forms with a fixed argument that a `call` node can also name
-rx_call_made <- list(
-  median_narm = function(x) stats::median(x, na.rm = TRUE),
-  sd_narm = function(x) stats::sd(x, na.rm = TRUE),
-  rank_average = function(x) rank(x),
-  rank_first = function(x) rank(x, ties.method = "first"),
-  rank_min = function(x) rank(x, ties.method = "min"),
-  rank_max = function(x) rank(x, ties.method = "max"),
-  max_table = function(x) max(table(x)),
-  var_narm = function(x) stats::var(x, na.rm = TRUE),
-  # names left off: `rx_program()` takes a named form only where R drops them
-  quantile = function(x, probs = seq(0, 1, 0.25)) stats::quantile(x, probs, names = FALSE),
-  quantile_narm = function(x, probs = seq(0, 1, 0.25)) {
-    stats::quantile(x, probs, na.rm = TRUE, names = FALSE)
-  },
-  log_base = function(x, base) log(x, base))
-
-rx_base_fn <- function(fn) {
-  if (fn %in% c("median", "sd", "var")) return(getExportedValue("stats", fn))
-  get(fn, envir = baseenv())
-}
-
-rx_call_fns <- function() lapply(rlang::set_names(names(rx_call_spec)), rx_base_fn)
-
-# the function a `call` node runs: R's own, or behind the guard
-rx_call_fun <- function(fn) {
-  made <- rx_call_made[[fn]]
-  f <- made %||% rx_base_fn(fn)
-  if (is.null(made) && !rx_call_spec[[fn]][[3]]) return(f)
-  function(...) tryCatch(f(...), warning = function(w) NULL, message = function(m) NULL,
-                         error = function(e) NULL)
+rx_plain_fns <- function() {
+  lapply(rlang::set_names(names(rx_plain)), function(fn) {
+    if (fn %in% c("median", "sd", "var")) return(getExportedValue("stats", fn))
+    get(fn, envir = baseenv())
+  })
 }
 
 # dplyr versions whose if_else()/case_when() semantics the evaluator was checked
@@ -308,7 +276,7 @@ rx_fr3_fns <- c("coalesce", "sum", "mean", "any", "all", "between", "ifelse",
                 "rbeta", "rgamma", "rgeom", "c", "rank", "table", "sort", "order", "rev", "prod", "diff", "head",
                 "tail", "quantile", "match", "duplicated", "union", "intersect", "setdiff",
                 "tabulate", "as.logical", "rep", "numeric", "integer", "sin", "cos", "tan", "tanh",
-                "pnorm", "qnorm", "plogis", names(rx_call_spec))
+                "pnorm", "qnorm", "plogis", names(rx_plain))
 rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
   if (fn %in% c("coalesce", "between") && !rx_dplyr_ok()) {
     no(paste0("dplyr ", utils::packageVersion("dplyr"), " is outside the verified range"))
@@ -434,7 +402,7 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
   if (fn %in% c("median", "sd", "var") && identical(nms, c("", "na.rm"))) {
     narm <- args[[2]]
     if (!(isTRUE(narm) || isFALSE(narm))) no("`na.rm` that is not TRUE or FALSE")
-    return(list("call", if (narm) paste0(fn, "_narm") else fn, walk(args[[1]])))
+    return(list(if (narm) paste0(fn, "_narm") else fn, walk(args[[1]])))
   }
   if (fn == "rank") {
     m <- tryCatch(as.list(match.call(base::rank, e))[-1], error = function(err) NULL)
@@ -445,7 +413,7 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
     if (!(rlang::is_string(ties) && ties %in% c("average", "first", "min", "max", "random"))) {
       no("`rank()` with an unsupported `ties.method`")
     }
-    if (ties != "random") return(list("call", paste0("rank_", ties), walk(m$x)))
+    if (ties != "random") return(list(paste0("rank_", ties), walk(m$x)))
     add_head("runif") # it draws
     return(list("rank_random", walk(m$x)))
   }
@@ -470,7 +438,7 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
       identical(args[[1]][[1]], quote(table)) && length(args[[1]]) == 2L &&
       is.null(names(args[[1]]))) {
     add_head("table")
-    return(list("call", "max_table", walk(args[[1]][[2]])))
+    return(list("max_table", walk(args[[1]][[2]])))
   }
   if (fn == "c") {
     # `c(-1, 1)`: a minus on a literal number is a literal
@@ -501,14 +469,17 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
     if (!length(args)) no("`coalesce()` of nothing")
     return(c(list("coalesce"), lapply(args, walk)))
   }
-  if (fn %in% names(rx_call_spec)) {
-    ar <- rx_call_spec[[fn]]
+  if (fn %in% names(rx_plain)) {
+    ar <- rx_plain[[fn]]
     if (length(args) < ar[[1]] || length(args) > ar[[2]]) {
       no(paste0("`", fn, "()` with ", length(args), " arguments"))
     }
-    # counted in place: a `call` node would copy the vector into R to count it
-    if (fn == "length") return(list("length", walk(args[[1]])))
-    return(c(list("call", fn), lapply(args, walk)))
+    out <- c(list(fn), lapply(args, walk))
+    # the documented default digits
+    if (fn %in% c("round", "signif") && length(args) == 1L) {
+      out[[3L]] <- list("const", if (fn == "round") 0 else 6)
+    }
+    return(out)
   }
   NULL
 }
@@ -554,14 +525,14 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
     log = {
       b <- m$base
       if (is.null(b)) no("`log()` without a base")
-      # a literal base is computed natively; any other calls R's `log()`
+      # a literal base is checked once, here
       if (is.numeric(b) && length(b) == 1L && is.finite(b) && b > 0 && b != 1) {
         list("logb", x, as.double(b))
       } else {
-        list("call", "log_base", x, walk(b))
+        list("log_base", x, walk(b))
       }
     },
-    quantile = structure(c(list("call", if (flag(m$na.rm, FALSE)) "quantile_narm" else "quantile", x),
+    quantile = structure(c(list(if (flag(m$na.rm, FALSE)) "quantile_narm" else "quantile", x),
                            if (!is.null(m$probs)) list(walk(m$probs))),
                          named = if (isTRUE(flag(m$names, TRUE))) TRUE))
 }
@@ -648,10 +619,6 @@ rx_bind <- function(ir, names) {
   if (!is.list(ir)) return(ir)
   if (identical(ir[[1]], "sym")) return(list("in", match(ir[[2]], names) - 1L))
   if (identical(ir[[1]], "const") || identical(ir[[1]], "constv")) return(ir)
-  if (identical(ir[[1]], "call")) {
-    ir[-(1:2)] <- lapply(ir[-(1:2)], rx_bind, names = names)
-    return(ir)
-  }
   if (identical(ir[[1]], "case_when")) {
     ir[[2]] <- lapply(ir[[2]], function(p) lapply(p, rx_bind, names = names))
     if (!is.null(ir[[3]])) ir[[3]] <- rx_bind(ir[[3]], names)
@@ -686,36 +653,10 @@ rx_new_program <- function(exprs, names, writes, irs) {
   hit <- .rx_cache[[key]]
   if (is.null(hit) || !identical(hit$exprs, exprs)) {
     if (length(.rx_cache) >= .rx_cache_max) rm(list = ls(.rx_cache), envir = .rx_cache)
-    # (numbering only a program that calls R functions: its byte code is built on
-    # first use)
-    nb <- if ("call" %in% unlist(irs, use.names = FALSE)) rx_number_calls(irs)
-          else list(irs = irs, fns = list())
-    hit <- list(exprs = exprs, prog = RxProgram$new(nb$irs, writes, nb$fns))
+    hit <- list(exprs = exprs, prog = RxProgram$new(irs, writes))
     assign(key, hit, envir = .rx_cache)
   }
   hit$prog
-}
-
-#' The `call` nodes of a program's IRs numbered: `irs` with each function name
-#' replaced by its 0-based place in `fns`, the functions `RxProgram$new()` calls
-#' @noRd
-rx_number_calls <- function(irs) {
-  fns <- character()
-  number <- function(ir) {
-    if (!is.list(ir)) return(ir)
-    if (identical(ir[[1]], "call")) {
-      if (!ir[[2]] %in% fns) fns <<- c(fns, ir[[2]])
-      ir[[2]] <- match(ir[[2]], fns) - 1L
-      ir[-(1:2)] <- lapply(ir[-(1:2)], number)
-      return(ir)
-    }
-    if (identical(ir[[1]], "const") || identical(ir[[1]], "constv")) return(ir)
-    # a node (its operator first) or a list of nodes (case_when()'s pairs)
-    if (is.character(ir[[1]])) ir[-1] <- lapply(ir[-1], number) else ir <- lapply(ir, number)
-    ir
-  }
-  irs <- lapply(irs, number)
-  list(irs = irs, fns = lapply(fns, rx_call_fun))
 }
 
 #' Where each name a program reads comes from for a group with columns `cols`:

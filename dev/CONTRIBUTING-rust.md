@@ -92,12 +92,11 @@ Rules the code follows (PLAN.md section 1):
 * **No code copied or ported from R's sources** (GPL; decision D13, the package is
   MIT). R's generator and math are reached only through R's public C API
   (`GetRNGstate`/`PutRNGstate`, `unif_rand`, `norm_rand`, `exp_rand`,
-  `R_unif_index`, the Rmath `Rf_r*` functions, `R_pow`), declared by hand in
+  `R_unif_index`, the Rmath `Rf_r*` functions, `R_pow`, `fround`, `fprec`), declared by hand in
   `rapi.rs`. Behaviour that is not in the API (the long-double sums, mean's second
   pass, `sample.int()`'s algorithms) is written from R's documentation and pinned
   down by differential tests against R, never by reading R's C sources. Where
-  neither works (weighted `sample()`, R >= 4.5's `exp`/`log` wrappers), the R path
-  is used.
+  neither works (weighted `sample()`), the R path is used.
 * R's RNG only inside `rng::with_rng()`: it loads the state with `GetRNGstate()`,
   hands out the `!Send` token `RRng`, and writes the state back with
   `PutRNGstate()` on every exit (return, error, panic). Never draw on a worker.
@@ -196,21 +195,24 @@ How it fits together:
   then always runs in R); `can(step)` tells "auto" whether a run has anything a
   kernel can take.
 
-A pure base function whose bits only R's own code gives (`^`, `abs`, `round`,
-`cumsum`, `min`/`max`, `%%`, `as.integer`, ...) is not reimplemented: list it in
-`rx_call_spec` (arity, and whether it can warn) and the evaluator calls R's own
-function on the evaluated numeric arguments (`Node::Call`); one that can warn is
-called through a guard that turns any condition into a decline (`%%` warns about
-lost accuracy for large operands: found by the property test). A guarded function
-(a closure) takes arguments of any length, R recycling them; an unguarded one only
-arguments of length 1 or `n`. A fixed form of a function (`var(x, na.rm = TRUE)`,
-`quantile(x, p, names = FALSE)`) is a function in `rx_call_made`.
+A pure base function of several arguments or of a whole vector (`^`, `%%`,
+`round`, `cumsum`, `median`, `var`, `quantile`, `rank`, ...) is a `Fun` in
+`tidyabm-core/src/calls.rs`, with its arity in `rx_plain` (`R/rust-expr.R`). The
+evaluator never calls an R function back. Bits that come from R's own code are
+reached through its C API (`R_pow`, `fround`, `fprec`). Bits that depend on how a
+loop is compiled (the long-double accumulations, the fused multiply-adds of
+`var()` and `%%`) are C loops in `src/reduce.c`. Only differential tests say they
+are R's, so run them on every new platform and R version: `var()` on Apple silicon
+spells out which multiplies R fuses (seen with CRAN's R 4.6.1), elsewhere it is the
+plain loop built with R's compiler flags. Where
+R warns or errs the function declines.
 A distribution function is Rmath's own, reached per element through
-`Host::dist()` (`pnorm`, `qnorm`, `plogis`). `sin`/`cos`/`tan`/`tanh` and `log()` with
-a literal base are the platform's math library (`Node::Libm`), the one exception
-to D13 and to bit-for-bit results (decided 2026-11-29, for speed): they may differ
-from R's in the last bit for some arguments (seen near zero on macOS arm64).
-`exp`, `log` and `sqrt` still call R back (`MathFn`).
+`Host::dist()` (`pnorm`, `qnorm`, `plogis`). The elementary functions (`exp`,
+`log`, `sqrt`, `sin`, `floor`, ...) are the platform's math library
+(`Node::Libm`), the one exception to D13 and to bit-for-bit results (decided
+2026-11-29 for the trigonometric ones, extended to the rest the next day, for
+speed): `exp`, `log1p`, `expm1`, `sin`, `cos` and `tan` may differ from R's in the
+last bit for some arguments (seen near zero on macOS arm64).
 Group 3's draws (`rbeta`, `rgamma`, `rgeom`: `Node::RDist` kinds 4-6) take
 vector parameters, recycled per draw (`RRng::fill_vec()`); they decline before
 drawing wherever R would make a NaN (the conditions measured against R, e.g. a

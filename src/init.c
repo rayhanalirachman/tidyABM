@@ -194,8 +194,8 @@ SEXP savvy_RxProgram_eval__impl(SEXP self__, SEXP c_arg__inputs, SEXP c_arg__n, 
     return handle_result(res);
 }
 
-SEXP savvy_RxProgram_new__impl(SEXP c_arg__rules, SEXP c_arg__writes, SEXP c_arg__fns) {
-    SEXP res = savvy_RxProgram_new__ffi(c_arg__rules, c_arg__writes, c_arg__fns);
+SEXP savvy_RxProgram_new__impl(SEXP c_arg__rules, SEXP c_arg__writes) {
+    SEXP res = savvy_RxProgram_new__ffi(c_arg__rules, c_arg__writes);
     return handle_result(res);
 }
 
@@ -232,7 +232,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"savvy_RunLoop_times__impl", (DL_FUNC) &savvy_RunLoop_times__impl, 1},
     {"savvy_RxProgram_draws__impl", (DL_FUNC) &savvy_RxProgram_draws__impl, 1},
     {"savvy_RxProgram_eval__impl", (DL_FUNC) &savvy_RxProgram_eval__impl, 5},
-    {"savvy_RxProgram_new__impl", (DL_FUNC) &savvy_RxProgram_new__impl, 3},
+    {"savvy_RxProgram_new__impl", (DL_FUNC) &savvy_RxProgram_new__impl, 2},
     {NULL, NULL, 0}
 };
 

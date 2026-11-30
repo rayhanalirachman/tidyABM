@@ -8,10 +8,11 @@
 //! it returns [`Decline`] and the caller runs the whole step on the R path from the
 //! state and random stream it started from, so R raises its own condition.
 //!
-//! What touches R (the random stream, R's own `exp`/`log`/`sqrt`, the long-double
-//! sums, R's `NA_real_` and `NA_character_`) goes through [`Host`], implemented by
-//! the bridge crate; tests use a plain implementation.
+//! What touches R (the random stream, Rmath, the long-double loops in C, R's
+//! `NA_real_` and `NA_character_`) goes through [`Host`], implemented by the bridge
+//! crate; tests use a plain implementation.
 
+use crate::calls::{self, Fun};
 use crate::sample::NA_INT;
 use std::borrow::Cow;
 
@@ -94,31 +95,35 @@ pub enum Bin {
     Or,
 }
 
-/// Functions R computes for us (its own code, called back through the host).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MathFn {
-    Exp,
-    Log,
-    Sqrt,
-}
-
-/// Functions computed here with the platform's math library, without calling R.
-/// R's own may differ in the last bit for some arguments (near zero on macOS).
+/// Element by element functions computed here with the platform's math library.
+/// R's own `sin()`, `cos()`, `tan()`, `exp()`, `log1p()` and `expm1()` may differ in
+/// the last bit for some arguments (near zero on macOS).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Libm {
     Sin,
     Cos,
     Tan,
     Tanh,
+    Exp,
+    /// `log(x)`
+    Ln,
+    Log2,
+    Log10,
+    Log1p,
+    Expm1,
+    Sqrt,
+    Floor,
+    Ceiling,
+    Trunc,
+    Sign,
     /// `log(x, base)` with a literal base, finite, positive and not 1
     Log(f64),
 }
 
-/// `f` over `x`: a `NaN` (or `NA`) comes back as it is, and `-0` counts as `0`
-/// (R's `sin(-0)` is `0`).
+/// `f` over `x`: a `NaN` (or `NA`) comes back as it is.
 fn libm(x: &[f64], f: impl Fn(f64) -> f64) -> Vec<f64> {
     x.iter()
-        .map(|&v| if v.is_nan() { v } else { f(v + 0.0) })
+        .map(|&v| if v.is_nan() { v } else { f(v) })
         .collect()
 }
 
@@ -196,7 +201,6 @@ pub enum Node {
     CaseWhen(Vec<(Node, Node)>, Option<Box<Node>>),
     /// base `pmin()` (`false`) / `pmax()` (`true`)
     PMinMax(bool, Vec<Node>),
-    Math(MathFn, Box<Node>),
     Libm(Libm, Box<Node>),
     /// `runif(n())`
     Runif,
@@ -205,9 +209,8 @@ pub enum Node {
     ReduceNaRm(Red, Box<Node>),
     /// a literal vector (`c(1, 2)`, `c("a", "b")`), evaluated by R at compile time
     ConstVec(Vals<'static>),
-    /// a base function R computes over the evaluated arguments (`^`, `abs()`,
-    /// `cumsum()`, ...): the host's function table entry `.0`
-    Call(usize, Vec<Node>),
+    /// `^`, `%%`, `cumsum()`, `median()`, ... of the arguments ([`calls`])
+    Fun(Fun, Vec<Node>),
     /// dplyr's `coalesce(x, y, ...)`
     Coalesce(Vec<Node>),
     /// `x %in% table` (the engine's `in_rowwise()`, base `match()` for an atomic
@@ -263,8 +266,17 @@ pub trait Host {
     fn str_ascii(&self, s: usize) -> bool;
     /// `runif(n)` from R's generator.
     fn runif(&mut self, n: usize) -> Result<Vec<f64>, Decline>;
-    /// R's own `exp(x)`, `log(x)`, `sqrt(x)`.
-    fn math(&mut self, f: MathFn, x: &[f64]) -> Result<Vec<f64>, Decline>;
+    /// Rmath over `m` rows, operands of length 1 or `m`: 0 `R_pow(x, y)`,
+    /// 1 `fround(x, y)`, 2 `fprec(x, y)`.
+    fn math2(&mut self, kind: u8, x: &[f64], y: &[f64], m: usize) -> Result<Vec<f64>, Decline>;
+    /// `x %% y`, or `x %/% y` (`div`), of doubles; declines where R warns.
+    fn modulus(&self, x: &[f64], y: &[f64], m: usize, div: bool) -> Result<Vec<f64>, Decline>;
+    /// `cumsum(x)`, or `cumprod(x)`, accumulated as R does (long double).
+    fn cum(&self, product: bool, x: &[f64]) -> Vec<f64>;
+    /// The sample covariance of `x` and `y` (equal lengths, at least 2, no `NaN`).
+    fn cov(&self, x: &[f64], y: &[f64]) -> f64;
+    /// `var(x, na.rm = TRUE)`: at least 2 values are not `NaN`.
+    fn cov_narm(&self, x: &[f64]) -> f64;
     /// `sum(x)` and `mean(x)` of doubles, accumulated as R does (long double).
     fn sum(&self, x: &[f64]) -> f64;
     fn mean(&self, x: &[f64]) -> f64;
@@ -272,10 +284,6 @@ pub trait Host {
     fn mean_int(&self, x: &[i32]) -> f64;
     /// `prod(x, na.rm =)` of doubles, accumulated as R does (long double).
     fn prod(&self, x: &[f64], na_rm: bool) -> f64;
-    /// R's function `f` (the program's table) over `args`: its value, or a
-    /// decline where it warned, erred or returned something else than a bare
-    /// vector.
-    fn call(&mut self, f: usize, args: &[Vals]) -> Result<Vals<'static>, Decline>;
     /// `n` draws of `Rf_runif(a, b)` (`norm = false`) or `Rf_rnorm(a, b)`.
     fn rand2(&mut self, norm: bool, a: f64, b: f64, n: usize) -> Result<Vec<f64>, Decline>;
     /// `n` index draws `R_unif_index(dn)`, as 1-based values.
@@ -318,7 +326,7 @@ macro_rules! typed {
 
 /// The common length of operands of length 1 or `n` (R recycles others too, with or
 /// without a warning; the engine never builds them, so they decline).
-fn common_len(lens: &[usize]) -> R<usize> {
+pub(crate) fn common_len(lens: &[usize]) -> R<usize> {
     let mut n = 1usize;
     for &l in lens {
         if l == 0 {
@@ -367,7 +375,7 @@ fn int_to_dbl(v: &[i32], na: f64) -> Vec<f64> {
         .collect()
 }
 
-fn as_dbl<'a>(v: Vals<'a>, na: f64) -> R<Cow<'a, [f64]>> {
+pub(crate) fn as_dbl<'a>(v: Vals<'a>, na: f64) -> R<Cow<'a, [f64]>> {
     match v {
         Vals::Dbl(d) => Ok(d),
         Vals::Int(i) | Vals::Lgl(i) => Ok(Cow::Owned(int_to_dbl(&i, na))),
@@ -463,34 +471,44 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             }
             pminmax(*max, vals, h)
         }
-        Node::Math(f, x) => {
-            let x = as_dbl(eval(x, inputs, n, h)?, h.na_real())?;
-            if matches!(f, MathFn::Log | MathFn::Sqrt) && any_of(&x, |v| v < 0.0) {
-                return Err(Decline("log() or sqrt() of a negative number warns"));
-            }
-            if x.is_empty() {
-                // (R's empty vector has no data pointer to copy from)
-                return Ok(Vals::Dbl(Cow::Owned(Vec::new())));
-            }
-            Ok(Vals::Dbl(Cow::Owned(h.math(*f, &x)?)))
-        }
         Node::Libm(f, x) => {
             let x = as_dbl(eval(x, inputs, n, h)?, h.na_real())?;
             let warns = match f {
                 Libm::Sin | Libm::Cos | Libm::Tan => any_of(&x, f64::is_infinite),
-                Libm::Log(_) => any_of(&x, |v| v < 0.0),
-                Libm::Tanh => false,
+                Libm::Ln | Libm::Log2 | Libm::Log10 | Libm::Log(_) | Libm::Sqrt => {
+                    any_of(&x, |v| v < 0.0)
+                }
+                Libm::Log1p => any_of(&x, |v| v < -1.0),
+                _ => false,
             };
             if warns {
-                return Err(Decline("sin(), cos(), tan() or log() where R warns"));
+                return Err(Decline("a math function where R warns"));
             }
+            // `+ 0.0`: R's sin(-0), expm1(-0) and the like are 0, not -0
             Ok(Vals::Dbl(Cow::Owned(match *f {
-                Libm::Sin => libm(&x, f64::sin),
+                Libm::Sin => libm(&x, |v| (v + 0.0).sin()),
                 Libm::Cos => libm(&x, f64::cos),
-                Libm::Tan => libm(&x, f64::tan),
-                Libm::Tanh => libm(&x, f64::tanh),
-                Libm::Log(2.0) => libm(&x, f64::log2),
-                Libm::Log(10.0) => libm(&x, f64::log10),
+                Libm::Tan => libm(&x, |v| (v + 0.0).tan()),
+                Libm::Tanh => libm(&x, |v| (v + 0.0).tanh()),
+                Libm::Exp => libm(&x, f64::exp),
+                Libm::Ln => libm(&x, f64::ln),
+                Libm::Log2 | Libm::Log(2.0) => libm(&x, f64::log2),
+                Libm::Log10 | Libm::Log(10.0) => libm(&x, f64::log10),
+                Libm::Log1p => libm(&x, |v| (v + 0.0).ln_1p()),
+                Libm::Expm1 => libm(&x, |v| (v + 0.0).exp_m1()),
+                Libm::Sqrt => libm(&x, f64::sqrt),
+                Libm::Floor => libm(&x, f64::floor),
+                Libm::Ceiling => libm(&x, f64::ceil),
+                Libm::Trunc => libm(&x, f64::trunc),
+                Libm::Sign => libm(&x, |v| {
+                    if v > 0.0 {
+                        1.0
+                    } else if v < 0.0 {
+                        -1.0
+                    } else {
+                        0.0
+                    }
+                }),
                 Libm::Log(b) => {
                     let d = b.ln();
                     libm(&x, |v| v.ln() / d)
@@ -501,12 +519,12 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         Node::Reduce(r, x) => reduce(*r, eval(x, inputs, n, h)?, h),
         Node::ReduceNaRm(r, x) => reduce_na_rm(*r, eval(x, inputs, n, h)?, h),
         Node::ConstVec(v) => Ok(v.clone()),
-        Node::Call(f, args) => {
+        Node::Fun(f, args) => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
                 vals.push(eval(a, inputs, n, h)?);
             }
-            h.call(*f, &vals)
+            calls::call(*f, vals, h)
         }
         Node::Coalesce(args) => {
             let mut vals = Vec::with_capacity(args.len());
@@ -886,7 +904,7 @@ fn vec1<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
 
 /// Group 2 over evaluated arguments, `x` first.
 #[inline(never)]
-fn vec2<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
+pub(crate) fn vec2<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
     let x = vals.remove(0);
     let na = h.na_real();
     let na_low = na.to_bits() & 0xFFFF_FFFF;
@@ -1373,7 +1391,7 @@ fn rep<'a>(
 }
 
 /// `x[rows]` as a new vector of `x`'s type.
-fn pick_rows<'a>(x: &Vals, rows: impl Iterator<Item = usize>) -> Vals<'a> {
+pub(crate) fn pick_rows<'a>(x: &Vals, rows: impl Iterator<Item = usize>) -> Vals<'a> {
     match x {
         Vals::Lgl(v) => Vals::Lgl(Cow::Owned(rows.map(|i| v[i]).collect())),
         Vals::Int(v) => Vals::Int(Cow::Owned(rows.map(|i| v[i]).collect())),
@@ -1400,7 +1418,7 @@ fn scalar_int(v: &Vals) -> R<i64> {
 /// one-key order is stable: ties (`-0` and `0`, and every `NA`/`NaN`) keep their
 /// places, also when decreasing; `na.last` puts the missing values last (1),
 /// first (0) or drops them (2).
-fn order_rows(x: &Vals, dec: bool, na: u8) -> R<Vec<usize>> {
+pub(crate) fn order_rows(x: &Vals, dec: bool, na: u8) -> R<Vec<usize>> {
     let mut keys: Vec<(u64, u32)> = Vec::with_capacity(x.len());
     let mut nas: Vec<usize> = Vec::new();
     if x.len() > u32::MAX as usize {
@@ -2499,14 +2517,32 @@ mod tests {
         fn runif(&mut self, n: usize) -> R<Vec<f64>> {
             Ok(self.draws.drain(..n).collect())
         }
-        fn math(&mut self, f: MathFn, x: &[f64]) -> R<Vec<f64>> {
-            Ok(x.iter()
-                .map(|&v| match f {
-                    MathFn::Exp => v.exp(),
-                    MathFn::Log => v.ln(),
-                    MathFn::Sqrt => v.sqrt(),
-                })
+        fn math2(&mut self, _kind: u8, x: &[f64], y: &[f64], m: usize) -> R<Vec<f64>> {
+            Ok((0..m)
+                .map(|i| x[i % x.len()].powf(y[i % y.len()]))
                 .collect())
+        }
+        fn modulus(&self, x: &[f64], y: &[f64], m: usize, _div: bool) -> R<Vec<f64>> {
+            Ok((0..m)
+                .map(|i| x[i % x.len()].rem_euclid(y[i % y.len()]))
+                .collect())
+        }
+        fn cum(&self, _product: bool, x: &[f64]) -> Vec<f64> {
+            x.iter()
+                .scan(0.0, |s, &v| {
+                    *s += v;
+                    Some(*s)
+                })
+                .collect()
+        }
+        fn cov(&self, x: &[f64], y: &[f64]) -> f64 {
+            let (mx, my) = (self.mean(x), self.mean(y));
+            let s: f64 = x.iter().zip(y).map(|(a, b)| (a - mx) * (b - my)).sum();
+            s / (x.len() - 1) as f64
+        }
+        fn cov_narm(&self, x: &[f64]) -> f64 {
+            let v: Vec<f64> = x.iter().copied().filter(|v| !v.is_nan()).collect();
+            self.cov(&v, &v)
         }
         fn sum(&self, x: &[f64]) -> f64 {
             x.iter().sum()
@@ -2519,9 +2555,6 @@ mod tests {
         }
         fn prod(&self, x: &[f64], na_rm: bool) -> f64 {
             x.iter().filter(|v| !na_rm || !v.is_nan()).product()
-        }
-        fn call(&mut self, _f: usize, _args: &[Vals]) -> R<Vals<'static>> {
-            Err(Decline("no R here"))
         }
         fn rand2(&mut self, _norm: bool, a: f64, b: f64, n: usize) -> R<Vec<f64>> {
             Ok(self.draws.drain(..n).map(|u| a + (b - a) * u).collect())

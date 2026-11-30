@@ -42,6 +42,8 @@ extern "C" {
     pub fn Rf_rgamma(shape: f64, scale: f64) -> f64;
     pub fn Rf_rgeom(p: f64) -> f64;
     pub fn R_pow(x: f64, y: f64) -> f64;
+    pub fn Rf_fround(x: f64, digits: f64) -> f64;
+    pub fn Rf_fprec(x: f64, digits: f64) -> f64;
 
     // R_ext/Utils.h ("Writing R Extensions", 6.7.2): in-place descending sort with index
     pub fn Rf_revsort(a: *mut f64, ib: *mut c_int, n: c_int);
@@ -91,7 +93,6 @@ pub unsafe fn protect_value<T: Copy, F: FnOnce() -> T + Copy>(init: T, f: F) -> 
 // allocate (ALTREP data pointers materialise, attribute copies allocate) and so may
 // raise an R error, and are called only inside `protect`.
 pub type SexpType = std::os::raw::c_uint;
-pub const CLOSXP: SexpType = 3;
 pub const LGLSXP: SexpType = 10;
 pub const INTSXP: SexpType = 13;
 pub const REALSXP: SexpType = 14;
@@ -124,10 +125,8 @@ extern "C" {
     pub fn SHALLOW_DUPLICATE_ATTRIB(to: SEXP, from: SEXP);
     pub fn R_compute_identical(x: SEXP, y: SEXP, flags: c_int) -> c_int;
 
-    // the expression evaluator (phase 5): R's own `exp`/`log`/`sqrt` called back
-    pub static R_BaseEnv: SEXP;
+    // the expression evaluator (phase 5)
     pub fn Rf_install(name: *const std::os::raw::c_char) -> SEXP;
-    pub fn Rf_lang2(f: SEXP, x: SEXP) -> SEXP;
     pub fn Rf_eval(e: SEXP, env: SEXP) -> SEXP;
     pub fn R_CHAR(x: SEXP) -> *const std::os::raw::c_char;
     pub fn LOGICAL_RO(x: SEXP) -> *const c_int;
@@ -155,6 +154,18 @@ extern "C" {
     pub fn tidyabm_ld_mean(x: *const f64, n: isize) -> f64;
     pub fn tidyabm_ld_mean_int(x: *const i32, n: isize) -> f64;
     pub fn tidyabm_ld_cumsum(x: *const f64, out: *mut f64, n: isize);
+    pub fn tidyabm_ld_cumprod(x: *const f64, out: *mut f64, n: isize);
+    pub fn tidyabm_ld_cov(x: *const f64, y: *const f64, n: isize) -> f64;
+    pub fn tidyabm_ld_cov_narm(x: *const f64, n: isize) -> f64;
+    pub fn tidyabm_mod(
+        x: *const f64,
+        nx: isize,
+        y: *const f64,
+        ny: isize,
+        out: *mut f64,
+        n: isize,
+        div: c_int,
+    ) -> c_int;
     pub fn tidyabm_ld_group_sum(
         x: *const f64,
         g: *const i32,

@@ -17,8 +17,9 @@ use savvy::ffi::SEXP;
 use savvy::{savvy, ListSexp, NullSexp, OwnedListSexp, Sexp};
 use std::borrow::Cow;
 use std::cell::Cell;
+use tidyabm_core::calls::Fun;
 use tidyabm_core::expr::{
-    self as ce, any_of, Bin, Decline, Host, Konst, Libm, MathFn, Node, Red, Un, Vals, Vec1,
+    self as ce, any_of, Bin, Decline, Host, Konst, Libm, Node, Red, Un, Vals, Vec1,
 };
 
 thread_local! {
@@ -34,11 +35,8 @@ pub struct RxProgram {
     rules: Vec<Node>,
     writes: Vec<Option<usize>>,
     draws: bool,
-    /// the R functions `Node::Call` names (kept alive by `_fns`)
-    fns: Vec<SEXP>,
     // the IR list: keeps the literal strings' CHARSXPs alive
     _ir: H,
-    _fns: H,
 }
 
 fn bad(what: &str) -> savvy::Error {
@@ -124,9 +122,17 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
             let args = (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?;
             Node::PMinMax(op == "pmax", args)
         }
-        "exp" => Node::Math(MathFn::Exp, boxed(1)?),
-        "log" => Node::Math(MathFn::Log, boxed(1)?),
-        "sqrt" => Node::Math(MathFn::Sqrt, boxed(1)?),
+        "exp" => Node::Libm(Libm::Exp, boxed(1)?),
+        "log" => Node::Libm(Libm::Ln, boxed(1)?),
+        "sqrt" => Node::Libm(Libm::Sqrt, boxed(1)?),
+        "log2" => Node::Libm(Libm::Log2, boxed(1)?),
+        "log10" => Node::Libm(Libm::Log10, boxed(1)?),
+        "log1p" => Node::Libm(Libm::Log1p, boxed(1)?),
+        "expm1" => Node::Libm(Libm::Expm1, boxed(1)?),
+        "floor" => Node::Libm(Libm::Floor, boxed(1)?),
+        "ceiling" => Node::Libm(Libm::Ceiling, boxed(1)?),
+        "trunc" => Node::Libm(Libm::Trunc, boxed(1)?),
+        "sign" => Node::Libm(Libm::Sign, boxed(1)?),
         "sum" => Node::Reduce(Red::Sum, boxed(1)?),
         "mean" => Node::Reduce(Red::Mean, boxed(1)?),
         "sum_narm" => Node::ReduceNaRm(Red::Sum, boxed(1)?),
@@ -139,11 +145,43 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
                 None => return Err(bad("constv of an unsupported type")),
             }
         }
-        "call" => {
-            let k = l.get_by_index(1).ok_or_else(|| bad("call index"))?.0;
-            let k = store::numbers_of::<i32>(k, rapi::INTSXP)?.ok_or_else(|| bad("call index"))?;
-            let k = usize::try_from(k[0]).map_err(|_| bad("call index"))?;
-            Node::Call(k, (2..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?)
+        "^" | "%%" | "%/%" | "round" | "signif" | "log_base" | "cumsum" | "cumprod" | "cummin"
+        | "cummax" | "median" | "median_narm" | "var" | "var_narm" | "sd" | "sd_narm"
+        | "quantile" | "quantile_narm" | "max_table" | "which" | "which.min" | "which.max"
+        | "unique" | "isTRUE" | "bitwAnd" | "rank_average" | "rank_first" | "rank_min"
+        | "rank_max" => {
+            let f = match op.as_str() {
+                "^" => Fun::Pow,
+                "%%" => Fun::Mod(false),
+                "%/%" => Fun::Mod(true),
+                "round" => Fun::Round(false),
+                "signif" => Fun::Round(true),
+                "log_base" => Fun::LogBase,
+                "cumsum" => Fun::CumSum,
+                "cumprod" => Fun::CumProd,
+                "cummin" => Fun::CumExtreme(false),
+                "cummax" => Fun::CumExtreme(true),
+                "median" => Fun::Median(false),
+                "median_narm" => Fun::Median(true),
+                "var" => Fun::Var(false),
+                "var_narm" => Fun::Var(true),
+                "sd" => Fun::Sd(false),
+                "sd_narm" => Fun::Sd(true),
+                "quantile" => Fun::Quantile(false),
+                "quantile_narm" => Fun::Quantile(true),
+                "max_table" => Fun::MaxTable,
+                "which" => Fun::Which,
+                "which.min" => Fun::WhichExtreme(false),
+                "which.max" => Fun::WhichExtreme(true),
+                "unique" => Fun::Unique,
+                "isTRUE" => Fun::IsTrue,
+                "bitwAnd" => Fun::BitwAnd,
+                "rank_average" => Fun::Rank(0),
+                "rank_first" => Fun::Rank(1),
+                "rank_min" => Fun::Rank(2),
+                _ => Fun::Rank(3),
+            };
+            Node::Fun(f, (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?)
         }
         "coalesce" => Node::Coalesce((1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?),
         "%in%" => Node::In(boxed(1)?, boxed(2)?),
@@ -329,7 +367,6 @@ fn draws(n: &Node) -> bool {
         | Node::RankRandom(..) => true,
         Node::Const(_) | Node::Input(_) | Node::N | Node::ConstVec(_) => false,
         Node::Unary(_, x)
-        | Node::Math(_, x)
         | Node::Libm(_, x)
         | Node::Reduce(_, x)
         | Node::ReduceNaRm(_, x)
@@ -340,7 +377,7 @@ fn draws(n: &Node) -> bool {
         | Node::SeqAlong(x)
         | Node::Length(x) => draws(x),
         Node::Bin(_, a, b) | Node::In(a, b) | Node::Index(a, b) => draws(a) || draws(b),
-        Node::Call(_, a) | Node::Coalesce(a) | Node::Extreme(_, _, a) | Node::Vec1(_, a) => {
+        Node::Fun(_, a) | Node::Coalesce(a) | Node::Extreme(_, _, a) | Node::Vec1(_, a) => {
             a.iter().any(draws)
         }
         Node::IfElse(a, b, c)
@@ -447,7 +484,6 @@ pub(crate) fn owned(v: Vals<'_>) -> Vals<'static> {
 
 struct RHost<'r> {
     rng: Option<&'r mut RRng>,
-    fns: &'r [SEXP],
     na_real: f64,
     na_str: usize,
     /// an R condition caught while calling R back, re-raised after `eval()`
@@ -480,19 +516,30 @@ impl Host for RHost<'_> {
         }
         Ok(v)
     }
-    fn math(&mut self, f: MathFn, x: &[f64]) -> Result<Vec<f64>, Decline> {
-        let name: &[u8] = match f {
-            MathFn::Exp => b"exp\0",
-            MathFn::Log => b"log\0",
-            MathFn::Sqrt => b"sqrt\0",
-        };
-        match call_math(name, x) {
+    fn math2(&mut self, kind: u8, x: &[f64], y: &[f64], m: usize) -> Result<Vec<f64>, Decline> {
+        match call_math2(kind, x, y, m) {
             Ok(v) => Ok(v),
             Err(e) => {
                 self.err = Some(e);
-                Err(Decline("an R condition in exp()/log()/sqrt()"))
+                Err(Decline("an R condition in ^, round() or signif()"))
             }
         }
+    }
+    fn modulus(&self, x: &[f64], y: &[f64], m: usize, div: bool) -> Result<Vec<f64>, Decline> {
+        reduce::modulus(x, y, m, div).ok_or(Decline("%% loses accuracy (R warns)"))
+    }
+    fn cum(&self, product: bool, x: &[f64]) -> Vec<f64> {
+        if product {
+            reduce::cumprod(x)
+        } else {
+            reduce::cumsum(x)
+        }
+    }
+    fn cov(&self, x: &[f64], y: &[f64]) -> f64 {
+        reduce::cov(x, y)
+    }
+    fn cov_narm(&self, x: &[f64]) -> f64 {
+        reduce::cov_narm(x)
     }
     fn sum(&self, x: &[f64]) -> f64 {
         reduce::sum(x, false)
@@ -505,31 +552,6 @@ impl Host for RHost<'_> {
     }
     fn prod(&self, x: &[f64], na_rm: bool) -> f64 {
         reduce::prod(x, na_rm)
-    }
-    fn call(&mut self, f: usize, args: &[Vals]) -> Result<Vals<'static>, Decline> {
-        let Some(&fun) = self.fns.get(f) else {
-            return Err(Decline("a function out of range"));
-        };
-        // numbers only: with them the functions called this way cannot err
-        if args.iter().any(|a| matches!(a, Vals::Str(_))) {
-            return Err(Decline("a string handed to an R function"));
-        }
-        // a guarded function (a closure: R's own primitives are not) recycles as R
-        // does, its warning a decline
-        // SAFETY: reading a type tag.
-        if args.len() > 1 && unsafe { rapi::TYPEOF(fun) } != rapi::CLOSXP {
-            common_len(args)?;
-        }
-        match call_fn(fun, args) {
-            Ok(Some(v)) => Ok(v),
-            Ok(None) => Err(Decline(
-                "R's function warned, erred or gave a classed value",
-            )),
-            Err(e) => {
-                self.err = Some(e);
-                Err(Decline("an R condition in a function call"))
-            }
-        }
     }
     fn rand2(&mut self, norm: bool, a: f64, b: f64, n: usize) -> Result<Vec<f64>, Decline> {
         let Some(r) = self.rng.as_deref_mut() else {
@@ -685,77 +707,28 @@ impl Host for RHost<'_> {
     }
 }
 
-/// The common length of arguments of length 1 or `n` (else a decline: R would
-/// recycle, maybe with a warning).
-fn common_len(args: &[Vals]) -> Result<usize, Decline> {
-    let mut n = 1;
-    for a in args {
-        match a.len() {
-            0 => return Err(Decline("zero-length argument")),
-            1 => {}
-            l if n == 1 || n == l => n = l,
-            _ => return Err(Decline("arguments of different lengths")),
-        }
-    }
-    Ok(n)
-}
-
-/// R function `fun` called with `args` (as new R vectors); `None` when it
-/// returned `NULL` (a guarded function caught a condition) or anything else than
-/// a bare logical, integer or double vector.
-fn call_fn(fun: SEXP, args: &[Vals]) -> savvy::Result<Option<Vals<'static>>> {
-    // the arguments as R vectors, kept in a list while the call is built
-    let mut held = OwnedListSexp::new(args.len(), false)?;
-    for (i, a) in args.iter().enumerate() {
-        held.set_value(i, to_r(a, a.len())?)?;
-    }
-    let hp = held.inner();
-    let k = args.len();
-    // SAFETY: main thread; `fun` is kept by the program, the arguments by `held`;
-    // every object allocated is protected until the result is kept; an R error
-    // longjmps to `protect` and comes back as `Err`.
-    let (x, tok) = unsafe {
-        rapi::protect_value((rapi::R_NilValue, rapi::R_NilValue), move || {
-            let mut a = rapi::R_NilValue;
-            for i in (0..k).rev() {
-                a = rapi::Rf_protect(rapi::Rf_cons(rapi::VECTOR_ELT(hp, i as isize), a));
-            }
-            let call = rapi::Rf_protect(rapi::Rf_lcons(fun, a));
-            let res = rapi::Rf_protect(rapi::Rf_eval(call, rapi::R_BaseEnv));
-            let tok = savvy::protect::insert_to_preserved_list(res);
-            rapi::Rf_unprotect(k as i32 + 2);
-            (res, tok)
-        })
-    }?;
-    let res = store::kept_from(x, tok);
-    let x = res.get();
-    // SAFETY: reading a type tag.
-    let t = unsafe { rapi::TYPEOF(x) };
-    if !matches!(t, REALSXP | rapi::INTSXP | LGLSXP) || !crate::runloop::all_bare(&[x])? {
-        return Ok(None);
-    }
-    Ok(vals_of(x, false)?.map(owned))
-}
-
-/// R's own `exp(x)` (`log`, `sqrt`) over a copy of `x`, its result copied back.
-fn call_math(name: &'static [u8], x: &[f64]) -> savvy::Result<Vec<f64>> {
-    let n = x.len();
-    let mut out = vec![0.0; n];
-    let (xp, op) = (x.as_ptr(), out.as_mut_ptr());
-    // SAFETY: main thread; everything allocated is protected until the result is
-    // copied out; `xp`/`op` describe `x`/`out` (length n); R's exp/log/sqrt of a
-    // double vector returns a double vector of the same length; no panic inside.
+/// R's exported `R_pow()` (0), `fround()` (1) or `fprec()` (2) element by element
+/// over operands of length 1 or `m`.
+fn call_math2(kind: u8, x: &[f64], y: &[f64], m: usize) -> savvy::Result<Vec<f64>> {
+    let mut out = vec![0.0; m];
+    let (xp, yp, op) = (x.as_ptr(), y.as_ptr(), out.as_mut_ptr());
+    let (nx, ny) = (x.len(), y.len());
+    // SAFETY: main thread; `protect` catches a warning R raises; the loop cannot
+    // panic and reads and writes within the three slices (`x`, `y` of length 1 or
+    // `m`, checked by the caller).
     unsafe {
         rapi::protect(move || {
-            let v = rapi::Rf_protect(rapi::Rf_allocVector(REALSXP, n as isize));
-            let dst = rapi::REAL_OR_NULL(v) as *mut f64;
-            std::ptr::copy_nonoverlapping(xp, dst, n);
-            let call = rapi::Rf_protect(rapi::Rf_lang2(rapi::Rf_install(name.as_ptr().cast()), v));
-            let res = rapi::Rf_protect(rapi::Rf_eval(call, rapi::R_BaseEnv));
-            if rapi::TYPEOF(res) == REALSXP && rapi::Rf_xlength(res) as usize == n {
-                std::ptr::copy_nonoverlapping(rapi::REAL_RO(res), op, n);
+            let f: unsafe extern "C" fn(f64, f64) -> f64 = match kind {
+                0 => rapi::R_pow,
+                1 => rapi::Rf_fround,
+                _ => rapi::Rf_fprec,
+            };
+            for i in 0..m {
+                *op.add(i) = f(
+                    *xp.add(if nx == 1 { 0 } else { i }),
+                    *yp.add(if ny == 1 { 0 } else { i }),
+                );
             }
-            rapi::Rf_unprotect(3);
         })
     }?;
     Ok(out)
@@ -818,11 +791,9 @@ pub(crate) fn to_r(v: &Vals, n: usize) -> savvy::Result<Sexp> {
 impl RxProgram {
     /// Decode the IR: `rules` a list of node trees, `writes` (integer, 0-based, -1
     /// for none) the input each rule's result replaces for the rules after it.
-    fn new(rules: ListSexp, writes: savvy::IntegerSexp, fns: ListSexp) -> savvy::Result<Self> {
+    fn new(rules: ListSexp, writes: savvy::IntegerSexp) -> savvy::Result<Self> {
         run(|| {
             let ir = store::keep(rules.inner())?;
-            let kept_fns = store::keep(fns.inner())?;
-            let fn_list: Vec<SEXP> = fns.values_iter().map(|f| f.0).collect();
             let mut out = Vec::with_capacity(rules.len());
             for r in rules.values_iter() {
                 out.push(decode(r.0)?);
@@ -840,9 +811,7 @@ impl RxProgram {
                 rules: out,
                 writes,
                 draws,
-                fns: fn_list,
                 _ir: ir,
-                _fns: kept_fns,
             })
         })
     }
@@ -911,7 +880,6 @@ impl RxProgram {
         let body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vals<'a>, Decline>> {
             let mut h = RHost {
                 rng,
-                fns: &self.fns,
                 na_real,
                 na_str,
                 err: None,
@@ -947,7 +915,6 @@ impl RxProgram {
         let mut body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
             let mut h = RHost {
                 rng,
-                fns: &self.fns,
                 na_real,
                 na_str,
                 err: None,
@@ -1002,7 +969,6 @@ impl<'r> Evaluator<'r> {
         Evaluator {
             h: RHost {
                 rng,
-                fns: &[],
                 na_real,
                 na_str,
                 err: None,
@@ -1025,7 +991,6 @@ impl<'r> Evaluator<'r> {
         n: usize,
     ) -> savvy::Result<Result<Vals<'a>, Decline>> {
         let rule = prog.rules.get(k).ok_or_else(|| bad("rule out of range"))?;
-        self.h.fns = &prog.fns;
         match ce::eval(rule, ins, n, &mut self.h) {
             Ok(v) if v.len() == n || v.len() == 1 => Ok(Ok(v)),
             Ok(_) => Ok(Err(Decline("a result of the wrong length"))),
@@ -1049,7 +1014,6 @@ pub(crate) fn assign_rows(
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
     let h = RHost {
         rng: None,
-        fns: &[],
         na_real,
         na_str,
         err: None,
@@ -1064,7 +1028,6 @@ pub(crate) fn with_host<T>(f: impl FnOnce(&dyn Host) -> T) -> T {
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
     let h = RHost {
         rng: None,
-        fns: &[],
         na_real,
         na_str,
         err: None,

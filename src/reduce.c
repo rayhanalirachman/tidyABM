@@ -12,6 +12,8 @@
  * Every loop adds left to right, the order the result depends on. No R headers:
  * NA handling that needs R's NA bit patterns stays on the Rust side.
  */
+#include <float.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
 
@@ -90,6 +92,134 @@ void tidyabm_ld_cumsum(const double *x, double *out, ptrdiff_t n) {
         s += x[i];
         out[i] = (double) s;
     }
+}
+
+/* cumprod(x) of a double vector into out. */
+void tidyabm_ld_cumprod(const double *x, double *out, ptrdiff_t n) {
+    ldouble s = 1;
+    for (ptrdiff_t i = 0; i < n; i++) {
+        s *= x[i];
+        out[i] = (double) s;
+    }
+}
+
+/* The first pass of a mean, then the mean of the residuals where it is finite;
+   kept as a double. */
+static double two_pass_mean(const double *x, ptrdiff_t n) {
+    ldouble s = 0, t = 0;
+    for (ptrdiff_t i = 0; i < n; i++) s += x[i];
+    s /= n;
+    if (!is_finite((double) s)) return (double) s;
+    for (ptrdiff_t i = 0; i < n; i++) t += x[i] - s;
+    return (double) (s + t / n);
+}
+
+/*
+ * var(x) and var(x, y) of vectors without NaN, n >= 2: the products of the
+ * deviations from the two means accumulated and divided by n - 1 (the denominator
+ * ?var gives). The last bit depends on which multiplies are fused with their add.
+ * R for Apple silicon (differential tests, R 4.6.1) rounds each product on its own
+ * for the first 8 * (n / 8) rows and fuses the rest, which is spelled out so that it
+ * does not depend on the flags this file is built with (pkgload builds with -O0).
+ * Elsewhere the plain loop is built with R's own flags.
+ */
+double tidyabm_ld_cov(const double *x, const double *y, ptrdiff_t n) {
+#if defined(__APPLE__) && defined(__aarch64__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+    double mx = two_pass_mean(x, n), my = x == y ? mx : two_pass_mean(y, n);
+    ldouble s = 0;
+#if defined(__APPLE__) && defined(__aarch64__)
+    ptrdiff_t whole = n - n % 8;
+    for (ptrdiff_t i = 0; i < whole; i++) {
+        double p = (x[i] - mx) * (y[i] - my);
+        s += p;
+    }
+    for (ptrdiff_t i = whole; i < n; i++) s = fma(x[i] - mx, y[i] - my, (double) s);
+#else
+    for (ptrdiff_t i = 0; i < n; i++) s += (x[i] - mx) * (y[i] - my);
+#endif
+    return (double) (s / (n - 1));
+}
+
+/*
+ * var(x, na.rm = TRUE): the same over the values of x that are not NaN, skipped
+ * where they stand (as R does even when none is missing; every multiply then fused
+ * on Apple silicon). At least 2 of them.
+ */
+double tidyabm_ld_cov_narm(const double *x, ptrdiff_t n) {
+    ldouble s = 0, t = 0, ss = 0;
+    ptrdiff_t m = 0;
+    for (ptrdiff_t i = 0; i < n; i++)
+        if (!is_nan(x[i])) {
+            s += x[i];
+            m++;
+        }
+    s /= m;
+    if (is_finite((double) s)) {
+        for (ptrdiff_t i = 0; i < n; i++)
+            if (!is_nan(x[i])) t += x[i] - s;
+        s += t / m;
+    }
+    double mu = (double) s;
+    for (ptrdiff_t i = 0; i < n; i++)
+        if (!is_nan(x[i])) {
+#if defined(__APPLE__) && defined(__aarch64__)
+            ss = fma(x[i] - mu, x[i] - mu, (double) ss);
+#else
+            ss += (x[i] - mu) * (x[i] - mu);
+#endif
+        }
+    return (double) (ss / (m - 1));
+}
+
+/*
+ * %% and %/% of doubles (?Arithmetic: x == (x %% y) + y * (x %/% y), the sign of the
+ * remainder that of y), the corner cases found by differential tests against R.
+ */
+/* a - floor(a / b) * b, brought into range by a second such step; *lost is set
+   where R's %% warns of lost accuracy (a finite quotient beyond 1 / DBL_EPSILON). */
+static inline double rem_step(double a, double b, int *lost) {
+    double q = a / b;
+    *lost |= (fabs(q) * DBL_EPSILON > 1) & (fabs(q) <= DBL_MAX);
+    double f = floor(q);
+    ldouble t = (ldouble) a - (ldouble) f * (ldouble) b;
+    ldouble g = floorl(t / b);
+    return (double) (t - g * b);
+}
+
+static inline double one_mod(double a, double b, int *lost) {
+    if (b == 0) return NAN;
+    if (fabs(b) * DBL_EPSILON > 1 && is_finite(a) && fabs(a) <= fabs(b))
+        return fabs(a) == fabs(b) ? 0 : ((a < 0 && b > 0) || (b < 0 && a > 0)) ? a + b : a;
+    return rem_step(a, b, lost);
+}
+
+static inline double one_div(double a, double b) {
+    double q = a / b;
+    if (b == 0 || !(fabs(q) * DBL_EPSILON <= 1)) return q;
+    if (fabs(q) < 1) return (q < 0 || (a < 0 && b > 0) || (a > 0 && b < 0)) ? -1 : 0;
+    double f = floor(q);
+    ldouble t = (ldouble) a - (ldouble) f * (ldouble) b;
+    ldouble g = floorl(t / b);
+    return (double) (f + g);
+}
+
+/* x and y have length 1 or n. Returns 1 where R's %% warns of lost accuracy. */
+int tidyabm_mod(const double *x, ptrdiff_t nx, const double *y, ptrdiff_t ny,
+                double *out, ptrdiff_t n, int div) {
+    int lost = 0;
+    ptrdiff_t sx = nx != 1, sy = ny != 1;
+    if (div)
+        for (ptrdiff_t i = 0; i < n; i++) out[i] = one_div(x[i * sx], y[i * sy]);
+    else if (sx && !sy && y[0] != 0 && fabs(y[0]) * DBL_EPSILON <= 1) {
+        /* one ordinary divisor: a loop without branches */
+        double b = y[0];
+        for (ptrdiff_t i = 0; i < n; i++) out[i] = rem_step(x[i], b, &lost);
+    } else
+        for (ptrdiff_t i = 0; i < n; i++)
+            out[i] = one_mod(x[i * sx], y[i * sy], &lost);
+    return lost;
 }
 
 /*

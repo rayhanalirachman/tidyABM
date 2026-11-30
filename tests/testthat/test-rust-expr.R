@@ -16,7 +16,9 @@ rx_r_value <- function(e, data, globals, n) {
                                   case_when = dplyr::case_when, coalesce = dplyr::coalesce,
                                   rnorm = stats::rnorm, var = stats::var, pnorm = stats::pnorm,
                                   qnorm = stats::qnorm, plogis = stats::plogis, rgamma = stats::rgamma,
-                                  rbeta = stats::rbeta, rgeom = stats::rgeom, "%in%" = in_rowwise)),
+                                  rbeta = stats::rbeta, rgeom = stats::rgeom, sd = stats::sd,
+                                  median = stats::median, quantile = stats::quantile,
+                                  "%in%" = in_rowwise)),
                   parent = baseenv())
   warned <- FALSE
   val <- tryCatch(withCallingHandlers(eval(e, data, env), warning = function(w) {
@@ -31,8 +33,7 @@ rx_rust_value <- function(e, data, globals, n) {
   cp <- rx_compile(e)
   if (is_rx_no(cp)) return(list(no = unclass(cp)))
   ins <- c(data, globals)[cp$syms]
-  nb <- rx_number_calls(list(rx_bind(cp$ir, cp$syms)))
-  prog <- RxProgram$new(nb$irs, -1L, nb$fns)
+  prog <- RxProgram$new(list(rx_bind(cp$ir, cp$syms)), -1L)
   out <- prog$eval(unname(ins), as.integer(n), as.integer(n), FALSE)
   if (is.null(out)) list(no = rs_rx_reason()) else list(value = out[[1]])
 }
@@ -380,4 +381,59 @@ test_that("weighted sample() and sample.int() match R bit-for-bit across all pat
                      error = function(e) conditionMessage(e))
     expect_identical(e_rs, e_r)
   }
+})
+
+test_that("the functions once computed by R give R's bits natively, or decline", {
+  spec <- c(NA, NaN, -NaN, 0, -0, 1, -1, 0.5, -2.5, 3, Inf, -Inf, 1e-300, 4.9e-324, 1e300,
+            -1e300, 2^53 + 2, 2^60, .Machine$double.xmax, 1e9 + 0.5)
+  forms <- c("x^y", "x^2", "i^j", "i^2L", "x %% y", "x %/% y", "i %% j", "i %/% j", "x %% 3",
+             "round(x)", "round(x, 2)", "round(x, y)", "round(x, i)", "signif(x, 3)", "signif(x, i)",
+             "log(a, a)", "log(a, i)", "log(a)", "sqrt(a)", "log2(a)", "log10(a)", "floor(x)",
+             "ceiling(x)", "trunc(x)", "sign(x)", "sign(i)", "cumsum(x)", "cumsum(i)", "cumprod(x)",
+             "cumprod(i)", "cummax(x)", "cummin(x)", "cummax(i)", "median(x)", "median(i)",
+             "median(b)", "median(x, na.rm = TRUE)", "var(x)", "var(x, y)", "var(x, na.rm = TRUE)",
+             "var(i)", "sd(x)", "sd(x, na.rm = TRUE)", "quantile(x, names = FALSE)",
+             "quantile(x, u, na.rm = TRUE, names = FALSE)", "quantile(i, 0.35, names = FALSE)",
+             "which(b)", "which.min(x)", "which.max(x)", "which.max(i)", "unique(x)", "unique(i)",
+             "isTRUE(b)", "bitwAnd(i, j)", "bitwAnd(x, 3)", "rank(x)", "rank(i, ties.method = 'min')",
+             "rank(x, ties.method = 'max')", "rank(x, ties.method = 'first')", "max(table(i))",
+             "max(table(x))")
+  # the platform's math library: within the last bit
+  loose <- c("exp(x)", "log1p(a)", "expm1(x)")
+  withr::local_seed(11)
+  native <- setNames(integer(length(forms) + 3L), c(forms, loose))
+  for (n in rep(c(0:5, 8, 9, 17, 40), 8)) {
+    pick <- function(v, p = 0.25) { k <- runif(n) < p; v[k] <- sample(spec, sum(k), TRUE); v }
+    int <- function() as.integer(sample(c(NA, -.Machine$integer.max, -7:7, 100000L), n, TRUE))
+    clean <- runif(1) < 0.5
+    d <- list(x = if (clean) runif(n, -5, 5) else pick(runif(n, -1e3, 1e3)),
+              y = if (clean) sample(-3:3, n, TRUE) + 0.5 else pick(runif(n, -5, 5)),
+              i = if (clean) sample(1:6, n, TRUE) else int(), j = int(), a = runif(n, 0, 9),
+              b = sample(c(TRUE, FALSE, if (!clean) NA), n, TRUE),
+              u = sample(c(0, 0.25, 0.9, 1, NA, runif(3)), n, TRUE))
+    for (s in names(native)) {
+      e <- str2lang(s)
+      r <- rx_r_value(e, d, list(), n)
+      cp <- rx_compile(e)
+      expect_false(is_rx_no(cp), label = s)
+      prog <- RxProgram$new(list(rx_bind(cp$ir, cp$syms)), -1L)
+      got <- prog$eval(unname(d[cp$syms]), as.integer(n),
+                       as.integer(if (is.null(r)) n else length(r)), FALSE)
+      if (is.null(got)) next
+      # a value where R warns or errs would be the failure
+      if (is.null(r)) {
+        fail(paste(s, "gives a value where R does not"))
+        next
+      }
+      native[[s]] <- native[[s]] + 1L
+      if (s %in% loose) {
+        expect_identical(got[[1]][!is.finite(r)], r[!is.finite(r)], label = s)
+        expect_equal(got[[1]], r, tolerance = 1e-15, label = s)
+      } else {
+        expect_same_as_r(got[[1]], unname(r), paste0(s, ", n = ", n))
+      }
+    }
+  }
+  # (every one of them is native for most inputs, not merely declined)
+  expect_identical(names(native)[native < 20L], character())
 })

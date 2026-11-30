@@ -46,6 +46,49 @@ pub fn cumsum(x: &[f64]) -> Vec<f64> {
     out
 }
 
+/// `cumprod(x)` for a double vector.
+pub fn cumprod(x: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; x.len()];
+    // SAFETY: as for `cumsum`.
+    unsafe { rapi::tidyabm_ld_cumprod(x.as_ptr(), out.as_mut_ptr(), x.len() as isize) };
+    out
+}
+
+/// The sample covariance of two vectors of one length (at least 2, no `NaN`).
+pub fn cov(x: &[f64], y: &[f64]) -> f64 {
+    assert_eq!(x.len(), y.len());
+    // SAFETY: both pointers are read for `x.len()` elements.
+    unsafe { rapi::tidyabm_ld_cov(x.as_ptr(), y.as_ptr(), x.len() as isize) }
+}
+
+/// `var(x, na.rm = TRUE)` of a vector with at least 2 values that are not `NaN`.
+pub fn cov_narm(x: &[f64]) -> f64 {
+    assert!(x.iter().filter(|v| !v.is_nan()).take(2).count() == 2);
+    // SAFETY: `x` is read for `x.len()` elements.
+    unsafe { rapi::tidyabm_ld_cov_narm(x.as_ptr(), x.len() as isize) }
+}
+
+/// `x %% y`, or `x %/% y` (`div`), over `m` rows, operands of length 1 or `m`;
+/// `None` where R warns of a loss of accuracy.
+pub fn modulus(x: &[f64], y: &[f64], m: usize, div: bool) -> Option<Vec<f64>> {
+    assert!(m == 0 || [x.len(), y.len()].iter().all(|&l| l == 1 || l == m));
+    let mut out = vec![0.0; m];
+    // SAFETY: the C code reads `x` and `y` at 0 (length 1) or below `m`, and writes
+    // `m` elements of `out`.
+    let warns = unsafe {
+        rapi::tidyabm_mod(
+            x.as_ptr(),
+            x.len() as isize,
+            y.as_ptr(),
+            y.len() as isize,
+            out.as_mut_ptr(),
+            m as isize,
+            i32::from(div),
+        )
+    };
+    (warns == 0).then_some(out)
+}
+
 /// Per-group sums, group `k` summed like `sum(x[g == k])`; `g` holds codes in
 /// `1..=ngroups`.
 pub fn group_sum(x: &[f64], g: &[i32], ngroups: usize, na_rm: bool) -> Result<Vec<f64>, String> {

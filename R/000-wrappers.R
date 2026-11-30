@@ -281,8 +281,9 @@ class(`AgentStore`) <- c("tidyABM::AgentStore__bundle", "savvy_tidyABM__sealed")
 #' `NULL` or `FALSE`; `seg(i, j, restore)` runs steps `i..j` (1-based) on the R
 #' path, after restoring the saved `.Random.seed` when `restore`, and `tick(done,
 #' next)` the book-keeping after tick `done` (0: none) and before tick `next` (0:
-#' none) -- both bind the new state in `ctx` and return it; `rng()` saves
-#' `.Random.seed`.
+#' none) -- both bind the new state in `ctx` and return it; `tick(-done, 0)` the
+#' R part of a tick closed natively (measures that do not compile, the progress
+#' bar), leaving the state as it is; `rng()` saves `.Random.seed`.
 `RunLoop` <- new.env(parent = emptyenv())
 
 ### associated functions for RunLoop
@@ -331,8 +332,8 @@ class(`RunLoop`) <- c("tidyABM::RunLoop__bundle", "savvy_tidyABM__sealed")
 
 ### associated functions for RxProgram
 
-`RxProgram`$`new` <- function(`rules`, `writes`, `fns`) {
-  .savvy_wrap_RxProgram(.Call(savvy_RxProgram_new__impl, `rules`, `writes`, `fns`))
+`RxProgram`$`new` <- function(`rules`, `writes`) {
+  .savvy_wrap_RxProgram(.Call(savvy_RxProgram_new__impl, `rules`, `writes`))
 }
 
 

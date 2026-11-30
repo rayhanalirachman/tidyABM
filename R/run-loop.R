@@ -1436,8 +1436,7 @@ rl_prep_birth <- function(step, state) {
   }
   # `as.integer(round(<times>))`, R's own functions over the counts
   rnd <- rx_compile_memo(quote(as.integer(round(.t))))
-  nb <- rx_number_calls(list(rx_bind(rnd$ir, ".t")))
-  round_prog <- planned(step, "rx_round", RxProgram$new(nb$irs, -1L, nb$fns))
+  round_prog <- planned(step, "rx_round", RxProgram$new(list(rx_bind(rnd$ir, ".t")), -1L))
   attach_code <- if (is.null(step$attach_via)) 0L
                  else if (identical(step$attach_via$from, "parent")) 1L
                  else if (identical(step$attach_via$from, "random_edge")) 3L

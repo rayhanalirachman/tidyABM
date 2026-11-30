@@ -35,4 +35,4 @@ SEXP savvy_RunLoop_times__ffi(SEXP self__);
 // methods and associated functions for RxProgram
 SEXP savvy_RxProgram_draws__ffi(SEXP self__);
 SEXP savvy_RxProgram_eval__ffi(SEXP self__, SEXP c_arg__inputs, SEXP c_arg__n, SEXP c_arg__out_n, SEXP c_arg__stacked);
-SEXP savvy_RxProgram_new__ffi(SEXP c_arg__rules, SEXP c_arg__writes, SEXP c_arg__fns);
+SEXP savvy_RxProgram_new__ffi(SEXP c_arg__rules, SEXP c_arg__writes);

@@ -41,6 +41,14 @@ double tidyabm_ld_sum(const double *x, ptrdiff_t n, int narm) {
     return (double) s;
 }
 
+/* prod(x, na.rm = narm) of a double vector (integers arrive as doubles). */
+double tidyabm_ld_prod(const double *x, ptrdiff_t n, int narm) {
+    ldouble s = 1;
+    for (ptrdiff_t i = 0; i < n; i++)
+        if (!narm || !is_nan(x[i])) s *= x[i];
+    return (double) s;
+}
+
 /*
  * mean(x) of a double vector without NA removal (mean.default removes them first).
  * n may be 0.

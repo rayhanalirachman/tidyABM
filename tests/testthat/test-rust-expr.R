@@ -14,7 +14,8 @@ rx_platform <- function() {
 rx_r_value <- function(e, data, globals, n) {
   env <- list2env(c(globals, list(n = function() n, if_else = dplyr::if_else, runif = stats::runif,
                                   case_when = dplyr::case_when, coalesce = dplyr::coalesce,
-                                  rnorm = stats::rnorm, "%in%" = in_rowwise)), parent = baseenv())
+                                  rnorm = stats::rnorm, var = stats::var, "%in%" = in_rowwise)),
+                  parent = baseenv())
   warned <- FALSE
   val <- tryCatch(withCallingHandlers(eval(e, data, env), warning = function(w) {
     warned <<- TRUE
@@ -49,7 +50,7 @@ rx_random_expr <- function(depth, type = sample(c("num", "lgl", "chr"), 1, prob 
   if (depth <= 0 || stats::runif(1) < 0.25) return(leaf(type))
   sub <- function(t = type) rx_random_expr(depth - 1, t)
   switch(type,
-    num = switch(sample(17, 1),
+    num = switch(sample(18, 1),
       call(sample(c("+", "-", "*", "/"), 1), sub(), sub()),
       call("-", sub()),
       call("if_else", sub("lgl"), sub(), sub()),
@@ -69,7 +70,11 @@ rx_random_expr <- function(depth, type = sample(c("num", "lgl", "chr"), 1, prob 
            replace = TRUE),
       call("[", sample(list(quote(d1), quote(i1), quote(d2)), 1)[[1]],
            quote(sample(n(), n(), replace = TRUE))),
-      call(sample(c("%%", "%/%"), 1), sub(), sub())),
+      call(sample(c("%%", "%/%"), 1), sub(), sub()),
+      # group 1 (shapes that keep the length or give one value)
+      switch(sample(7, 1), call("rev", sub()), call("sort", sub(), decreasing = TRUE),
+             call("order", sub()), call("prod", sub()), call("var", sub()),
+             call("max", sub(), sub(), na.rm = TRUE), call("log", sub(), 2))),
     lgl = switch(sample(7, 1),
       call(sample(c("<", ">", "<=", ">=", "==", "!="), 1), sub("num"), sub("num")),
       call(sample(c("==", "!="), 1), sub("chr"), sub("chr")),
@@ -193,10 +198,10 @@ test_that("errors, masked functions and uncovered formulas are the R engine's", 
   }
   # `.by` other than a name is R's (a name compiles; keys from a column are
   # left to R at run time)
-  cov <- rx_coverage(abm_go(abm_rules(y ~ rev(x)^2, z ~ rev(x)),
+  cov <- rx_coverage(abm_go(abm_rules(y ~ NROW(x)^2, z ~ NROW(x)),
                             abm_global(w ~ sum(x), .by = c(1, 2)), abm_global(w ~ sum(x), .by = j)))
   expect_identical(cov$path, c("r", "r", "r", "rust"))
-  expect_match(cov$reason[[1]], "`rev()` is not compiled yet", fixed = TRUE)
+  expect_match(cov$reason[[1]], "`NROW()` is not compiled yet", fixed = TRUE)
   expect_match(cov$reason[[3]], ".by", fixed = TRUE)
 })
 

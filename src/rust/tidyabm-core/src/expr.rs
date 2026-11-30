@@ -102,6 +102,24 @@ pub enum MathFn {
     Sqrt,
 }
 
+/// Group 1's vector functions (one `Node::Vec1` each).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vec1 {
+    /// `rev(x)`
+    Rev,
+    /// `head(x, n)` / `tail(x, n)`
+    Head,
+    Tail,
+    /// `diff(x, lag, differences)`
+    Diff,
+    /// `sort(x, decreasing)` (`na.last = NA`) of values without `NA`
+    Sort(bool),
+    /// `order(x, decreasing, na.last)`: `na.last` 0 `FALSE`, 1 `TRUE`, 2 `NA` (dropped)
+    Order(bool, u8),
+    /// `prod(x, na.rm =)`
+    Prod(bool),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Red {
     Sum,
@@ -155,8 +173,8 @@ pub enum Node {
     Cast(bool, Box<Node>),
     /// base `abs(x)` of numbers: logicals and integers as integers (FR12)
     Abs(Box<Node>),
-    /// base `min(...)` (`false`) / `max(...)` (`true`) without `na.rm` (numeric/int/lgl)
-    Extreme(bool, Vec<Node>),
+    /// base `min(...)` (`false`) / `max(...)` (`true`), `na.rm` second (numeric/int/lgl)
+    Extreme(bool, bool, Vec<Node>),
     /// base `any(x, na.rm =)` (`true`) / `all(x, na.rm =)` (`false`) on logicals
     AnyAll(bool, bool, Box<Node>),
     /// dplyr `between(x, left, right)`
@@ -172,6 +190,8 @@ pub enum Node {
     SampleInt(Box<Node>, Option<Box<Node>>, bool, Option<Box<Node>>),
     /// `rbinom` (0), `rpois` (1), `rexp` (2), `rlnorm` (3); `one` = scalar draw (1 vs n())
     RDist(u8, bool, Box<Node>, Option<Box<Node>>),
+    /// group 1: `rev`, `head`/`tail`, `diff`, `sort`/`order`, `prod` of the arguments
+    Vec1(Vec1, Vec<Node>),
 }
 
 /// What the evaluator needs from R.
@@ -192,6 +212,8 @@ pub trait Host {
     fn mean(&self, x: &[f64]) -> f64;
     /// `mean(x)` of integers without `NA`.
     fn mean_int(&self, x: &[i32]) -> f64;
+    /// `prod(x, na.rm =)` of doubles, accumulated as R does (long double).
+    fn prod(&self, x: &[f64], na_rm: bool) -> f64;
     /// R's function `f` (the program's table) over `args`: its value, or a
     /// decline where it warned, erred or returned something else than a bare
     /// vector.
@@ -444,7 +466,8 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         | Node::RankRandom(..)
         | Node::BaseIfElse(..)
         | Node::SampleInt(..)
-        | Node::RDist(..) => eval_fr8(node, inputs, n, h),
+        | Node::RDist(..)
+        | Node::Vec1(..) => eval_fr8(node, inputs, n, h),
     }
 }
 
@@ -480,7 +503,7 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             Vals::Dbl(v) => Vals::Dbl(Cow::Owned(v.iter().map(|e| e.abs()).collect())),
             Vals::Str(_) => return Err(Decline("abs() of strings")),
         }),
-        Node::Extreme(want_max, args) => {
+        Node::Extreme(want_max, na_rm, args) => {
             let mut vals = Vec::with_capacity(args.len());
             let mut is_dbl = false;
             for a in args {
@@ -496,33 +519,52 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
                 let na = h.na_real();
                 let na_low = na.to_bits() & 0xFFFF_FFFF;
                 let mut buf = Vec::new();
-                for v in &vals {
-                    match v {
-                        Vals::Dbl(x) => buf.extend_from_slice(x),
-                        Vals::Int(x) | Vals::Lgl(x) => {
-                            buf.extend(
-                                x.iter()
-                                    .map(|&e| if e == NA_INT { na } else { f64::from(e) }),
-                            );
+                // one double vector is read in place
+                let one = match vals.as_slice() {
+                    [Vals::Dbl(x)] => Some(&x[..]),
+                    _ => None,
+                };
+                if one.is_none() {
+                    for v in &vals {
+                        match v {
+                            Vals::Dbl(x) => buf.extend_from_slice(x),
+                            Vals::Int(x) | Vals::Lgl(x) => {
+                                buf.extend(x.iter().map(|&e| {
+                                    if e == NA_INT {
+                                        na
+                                    } else {
+                                        f64::from(e)
+                                    }
+                                }));
+                            }
+                            Vals::Str(_) => unreachable!(),
                         }
-                        Vals::Str(_) => unreachable!(),
                     }
                 }
-                let Some(out) = crate::reduce::extreme_f64(&buf, *want_max, false, |v| {
-                    v.is_nan() && (v.to_bits() & 0xFFFF_FFFF) == na_low
-                }) else {
+                let Some(out) =
+                    crate::reduce::extreme_f64(one.unwrap_or(&buf), *want_max, *na_rm, |v| {
+                        v.is_nan() && (v.to_bits() & 0xFFFF_FFFF) == na_low
+                    })
+                else {
                     return Err(Decline("min()/max() of empty inputs (R warns)"));
                 };
                 Ok(Vals::Dbl(Cow::Owned(vec![out])))
             } else {
                 let mut buf = Vec::new();
-                for v in &vals {
-                    match v {
-                        Vals::Int(x) | Vals::Lgl(x) => buf.extend_from_slice(x),
-                        _ => unreachable!(),
+                let one = match vals.as_slice() {
+                    [Vals::Int(x) | Vals::Lgl(x)] => Some(&x[..]),
+                    _ => None,
+                };
+                if one.is_none() {
+                    for v in &vals {
+                        match v {
+                            Vals::Int(x) | Vals::Lgl(x) => buf.extend_from_slice(x),
+                            _ => unreachable!(),
+                        }
                     }
                 }
-                let Some(out) = crate::reduce::extreme_int(&buf, *want_max, false) else {
+                let Some(out) = crate::reduce::extreme_int(one.unwrap_or(&buf), *want_max, *na_rm)
+                else {
                     return Err(Decline("min()/max() of empty inputs (R warns)"));
                 };
                 Ok(Vals::Int(Cow::Owned(vec![out])))
@@ -651,8 +693,184 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             };
             h.rdist(*kind, a, b, if *one { 1 } else { n })
         }
+        Node::Vec1(op, args) => {
+            let mut vals = Vec::with_capacity(args.len());
+            for a in args {
+                vals.push(eval(a, inputs, n, h)?);
+            }
+            vec1(*op, vals, h)
+        }
         _ => Err(Decline("not an FR8 node")),
     }
+}
+
+/// Group 1 over evaluated arguments: `x` first, then `n` / `lag, differences`.
+fn vec1<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
+    let x = vals.remove(0);
+    let len = x.len();
+    match op {
+        Vec1::Rev => Ok(pick_rows(&x, (0..len).rev())),
+        Vec1::Head | Vec1::Tail => {
+            // R: a negative n drops that many from the other end
+            let k = scalar_int(&vals[0])?;
+            let len_i = len as i64;
+            let m = if k < 0 {
+                (len_i + k).max(0)
+            } else {
+                k.min(len_i)
+            } as usize;
+            let from = if op == Vec1::Head { 0 } else { len - m };
+            Ok(pick_rows(&x, from..from + m))
+        }
+        Vec1::Diff => {
+            let (lag, d) = (scalar_int(&vals[0])?, scalar_int(&vals[1])?);
+            if lag < 1 || d < 1 {
+                return Err(Decline("diff() lag or differences < 1 (R errs)"));
+            }
+            let (lag, d) = (lag as usize, d as usize);
+            if lag.saturating_mul(d) >= len {
+                return Ok(pick_rows(&x, 0..0)); // R's `x[0L]`
+            }
+            let mut r = x;
+            for _ in 0..d {
+                let m = r.len();
+                let a = pick_rows(&r, lag..m);
+                let b = pick_rows(&r, 0..m - lag);
+                r = binary(Bin::Sub, a, b, h)?;
+            }
+            Ok(r)
+        }
+        Vec1::Sort(dec) => {
+            // R hands back an input it knows is sorted as it is, its NAs kept even
+            // for `na.last = NA`, a mark the evaluator cannot see: NAs left to R
+            let na = match &x {
+                Vals::Dbl(v) => v.iter().any(|e| e.is_nan()),
+                Vals::Int(v) | Vals::Lgl(v) => v.contains(&NA_INT),
+                Vals::Str(_) => false,
+            };
+            if na {
+                return Err(Decline("sort() of missing values"));
+            }
+            let o = order_rows(&x, dec, 1)?;
+            Ok(pick_rows(&x, o.into_iter()))
+        }
+        Vec1::Order(dec, na) => {
+            let o = order_rows(&x, dec, na)?;
+            Ok(Vals::Int(Cow::Owned(
+                o.into_iter().map(|i| i as i32 + 1).collect(),
+            )))
+        }
+        Vec1::Prod(na_rm) => {
+            let v = as_dbl(x, h.na_real())?;
+            Ok(Vals::Dbl(Cow::Owned(vec![h.prod(&v, na_rm)])))
+        }
+    }
+}
+
+/// `x[rows]` as a new vector of `x`'s type.
+fn pick_rows<'a>(x: &Vals, rows: impl Iterator<Item = usize>) -> Vals<'a> {
+    match x {
+        Vals::Lgl(v) => Vals::Lgl(Cow::Owned(rows.map(|i| v[i]).collect())),
+        Vals::Int(v) => Vals::Int(Cow::Owned(rows.map(|i| v[i]).collect())),
+        Vals::Dbl(v) => Vals::Dbl(Cow::Owned(rows.map(|i| v[i]).collect())),
+        Vals::Str(v) => Vals::Str(Cow::Owned(rows.map(|i| v[i]).collect())),
+    }
+}
+
+/// One whole number (not `NA`); anything else declines (R errs, or truncates
+/// fractions in ways left to it).
+fn scalar_int(v: &Vals) -> R<i64> {
+    let x = match v {
+        Vals::Int(x) if x.len() == 1 && x[0] != NA_INT => f64::from(x[0]),
+        Vals::Dbl(x) if x.len() == 1 => x[0],
+        _ => return Err(Decline("an argument that is not one whole number")),
+    };
+    if !(x.is_finite() && x.fract() == 0.0 && x.abs() <= 4.5e15) {
+        return Err(Decline("an argument that is not one whole number"));
+    }
+    Ok(x as i64)
+}
+
+/// The rows of `x` in `order(x, decreasing =, na.last =)` order (0-based). R's
+/// one-key order is stable: ties (`-0` and `0`, and every `NA`/`NaN`) keep their
+/// places, also when decreasing; `na.last` puts the missing values last (1),
+/// first (0) or drops them (2).
+fn order_rows(x: &Vals, dec: bool, na: u8) -> R<Vec<usize>> {
+    let mut keys: Vec<(u64, u32)> = Vec::with_capacity(x.len());
+    let mut nas: Vec<usize> = Vec::new();
+    if x.len() > u32::MAX as usize {
+        return Err(Decline("order() of a long vector"));
+    }
+    let flip = if dec { u64::MAX } else { 0 };
+    match x {
+        Vals::Dbl(v) => {
+            for (i, &e) in v.iter().enumerate() {
+                if e.is_nan() {
+                    nas.push(i);
+                    continue;
+                }
+                // monotone in the value, -0 as 0
+                let b = (if e == 0.0 { 0.0 } else { e }).to_bits();
+                let k = if b >> 63 == 1 { !b } else { b | 1 << 63 };
+                keys.push((k ^ flip, i as u32));
+            }
+        }
+        Vals::Int(v) | Vals::Lgl(v) => {
+            for (i, &e) in v.iter().enumerate() {
+                if e == NA_INT {
+                    nas.push(i);
+                    continue;
+                }
+                keys.push((u64::from((e as u32) ^ 0x8000_0000) ^ flip, i as u32));
+            }
+        }
+        Vals::Str(_) => return Err(Decline("sort()/order() of strings (locale collation)")),
+    }
+    // already in order (R's own sorted input, say): the stable order is the identity
+    let sorted = if keys.windows(2).all(|w| w[0].0 <= w[1].0) {
+        keys
+    } else {
+        radix_sort(keys)
+    };
+    let rows = sorted.into_iter().map(|(_, i)| i as usize);
+    Ok(match na {
+        0 => nas.iter().copied().chain(rows).collect(),
+        1 => rows.chain(nas.iter().copied()).collect(),
+        _ => rows.collect(),
+    })
+}
+
+/// A stable sort by key: least significant digit first, 11 bits a pass (digits
+/// every key shares skipped); short vectors by the standard library's stable sort.
+fn radix_sort(mut src: Vec<(u64, u32)>) -> Vec<(u64, u32)> {
+    let n = src.len();
+    if n < 256 {
+        src.sort_by_key(|p| p.0);
+        return src;
+    }
+    let mut dst = vec![(0u64, 0u32); n];
+    for shift in (0..64).step_by(11) {
+        let mut count = [0usize; 2048];
+        for p in &src {
+            count[((p.0 >> shift) & 2047) as usize] += 1;
+        }
+        if count.contains(&n) {
+            continue;
+        }
+        let mut at = 0;
+        for c in count.iter_mut() {
+            let k = *c;
+            *c = at;
+            at += k;
+        }
+        for p in &src {
+            let d = ((p.0 >> shift) & 2047) as usize;
+            dst[count[d]] = *p;
+            count[d] += 1;
+        }
+        std::mem::swap(&mut src, &mut dst);
+    }
+    src
 }
 
 /// The condition of base `if`: one logical or number, not `NA` (R errs on
@@ -1698,6 +1916,9 @@ mod tests {
         fn mean_int(&self, x: &[i32]) -> f64 {
             x.iter().map(|&v| v as f64).sum::<f64>() / x.len() as f64
         }
+        fn prod(&self, x: &[f64], na_rm: bool) -> f64 {
+            x.iter().filter(|v| !na_rm || !v.is_nan()).product()
+        }
         fn call(&mut self, _f: usize, _args: &[Vals]) -> R<Vals<'static>> {
             Err(Decline("no R here"))
         }
@@ -1967,6 +2188,27 @@ mod tests {
             Ok(Vals::Int(v)) => assert_eq!(v.into_owned(), [4, 2, 1, 3]),
             _ => panic!("not an integer vector"),
         }
+    }
+
+    #[test]
+    fn order_is_stable_and_radix_agrees_with_the_short_path() {
+        // -0 ties 0, NaN and NA tie at the end, also decreasing
+        let x = Vals::Dbl(Cow::Owned(vec![0.0, -0.0, na_real(), f64::NAN, 1.0, -0.0]));
+        assert_eq!(order_rows(&x, false, 1).unwrap(), [0, 1, 5, 4, 2, 3]);
+        assert_eq!(order_rows(&x, true, 1).unwrap(), [4, 0, 1, 5, 2, 3]);
+        assert_eq!(order_rows(&x, false, 0).unwrap(), [2, 3, 0, 1, 5, 4]);
+        assert_eq!(order_rows(&x, false, 2).unwrap(), [0, 1, 5, 4]);
+        // sorted already (ties included): the identity, without the radix passes
+        let s = Vals::Dbl(Cow::Owned(vec![-1.0, -0.0, 0.0, -0.0, 2.0]));
+        assert_eq!(order_rows(&s, false, 1).unwrap(), [0, 1, 2, 3, 4]);
+        // past the short path: the same order as a stable comparison sort
+        let v: Vec<i32> = (0..5000).map(|i| (i * 7919 % 211) - 100).collect();
+        let mut want: Vec<usize> = (0..v.len()).collect();
+        want.sort_by(|&a, &b| v[b].cmp(&v[a]));
+        assert_eq!(
+            order_rows(&Vals::Int(Cow::Owned(v)), true, 1).unwrap(),
+            want
+        );
     }
 
     #[test]

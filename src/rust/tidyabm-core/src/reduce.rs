@@ -49,26 +49,34 @@ pub fn extreme_f64(
     na_rm: bool,
     is_na: impl Fn(f64) -> bool,
 ) -> Option<f64> {
-    let mut best: Option<f64> = None;
-    let mut nan: Option<f64> = None;
-    for &v in x {
-        if v.is_nan() {
-            if na_rm {
-                continue;
+    // one branch-light pass (a NaN never compares greater, and the first of equal
+    // values stays: -0 before 0 gives -0); the NaNs looked at again only if kept
+    let mut nans = 0usize;
+    let best = if want_max {
+        let mut b = f64::NEG_INFINITY;
+        for &v in x {
+            nans += v.is_nan() as usize;
+            if v > b {
+                b = v;
             }
-            if is_na(v) {
-                return Some(v);
-            }
-            nan.get_or_insert(v);
-            continue;
         }
-        best = match best {
-            Some(b) if (want_max && v > b) || (!want_max && v < b) => Some(v),
-            Some(b) => Some(b),
-            None => Some(v),
-        };
+        b
+    } else {
+        let mut b = f64::INFINITY;
+        for &v in x {
+            nans += v.is_nan() as usize;
+            if v < b {
+                b = v;
+            }
+        }
+        b
+    };
+    if nans > 0 && !na_rm {
+        // an NA anywhere gives NA, else the first NaN
+        let nan = x.iter().copied().find(|v| v.is_nan());
+        return x.iter().copied().find(|&v| is_na(v)).or(nan);
     }
-    nan.or(best)
+    (nans < x.len()).then_some(best)
 }
 
 /// `max()` / `min()` of an integer vector: NA without `na_rm` if any; `None` if empty.
@@ -150,6 +158,17 @@ mod tests {
             extreme_f64(&[f64::NEG_INFINITY], true, false, is_na),
             Some(f64::NEG_INFINITY)
         );
+        // the first of equal values: -0 before 0 and 0 before -0
+        let bits = |v: Option<f64>| v.map(f64::to_bits);
+        assert_eq!(
+            bits(extreme_f64(&[-0.0, 0.0], true, false, is_na)),
+            bits(Some(-0.0))
+        );
+        assert_eq!(
+            bits(extreme_f64(&[0.0, -0.0], false, false, is_na)),
+            bits(Some(0.0))
+        );
+        assert_eq!(extreme_f64(&[nan, nan], true, true, is_na), None);
     }
 
     #[test]

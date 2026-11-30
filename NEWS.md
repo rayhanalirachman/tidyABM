@@ -1,5 +1,17 @@
 # tidyABM (development version)
 
+## More base functions compile to Rust
+
+* `rev()`, `head()`/`tail()` (any whole `n`, negative included), `diff()`
+  (`lag`, `differences`), `sort()` (`decreasing`; values without `NA`),
+  `order()` (one vector, `decreasing`, `na.last`), `prod()` (`na.rm`) and
+  `min()`/`max()` with `na.rm` now run natively in the Rust evaluator.
+  `var()` (`na.rm`, or `var(x, y)`), `quantile()` (`probs`, `na.rm`, `names`)
+  and `log(x, base)` compile too, the values computed by R's own functions.
+* Results are R's bit for bit; any other form or data (strings, `NA`s in
+  `sort()`, a fractional `n`, `quantile()` with `type =`, `sort(na.last = TRUE)`,
+  a `quantile()` whose names R would keep in a global or a measure) stays with R.
+
 ## `abm_run()` returns two tables
 
 * A result holds `$agents` (one row per agent per recorded tick, what the

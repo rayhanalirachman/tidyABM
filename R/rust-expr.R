@@ -24,8 +24,12 @@
 # `as.numeric()` / `as.double()` of numbers, computed natively. `median()`, `sd()`
 # (with `na.rm`), `which()`, `which.min()`, `which.max()`, `unique()`, `length()`,
 # `isTRUE()`, `bitwAnd()`, `max(table(x))` and `rank(x, ties.method = )` are R's own
-# over numbers (`"random"` ties are ranked natively, with R's draws). Every function
-# name must find the standard function from the formula's scope.
+# over numbers (`"random"` ties are ranked natively, with R's draws). Group 1:
+# `rev()`, `head()`/`tail()`, `diff()`, `sort()`/`order()` (one key, literal
+# `decreasing`/`na.last`; `sort()` only with `na.last = NA`, declining for values
+# with `NA`), `prod()` and `min()`/`max(na.rm =)` computed natively;
+# `var()`, `quantile()` and `log(x, base)` are R's own. Every function name must
+# find the standard function from the formula's scope.
 
 # The functions the IR takes, and what each name must find (cached per session)
 rx_fns <- function() {
@@ -48,7 +52,11 @@ rx_fns <- function() {
       rnorm = stats::rnorm, rbinom = stats::rbinom, rpois = stats::rpois,
       rexp = stats::rexp, rlnorm = stats::rlnorm, "[" = base::`[`,
       # FR8
-      "if" = base::`if`, rank = base::rank, table = base::table), rx_call_fns())
+      "if" = base::`if`, rank = base::rank, table = base::table,
+      # group 1
+      sort = base::sort, order = base::order, rev = base::rev, prod = base::prod,
+      diff = base::diff, head = utils::head, tail = utils::tail,
+      quantile = stats::quantile), rx_call_fns())
   }
   .rx_memo$fns
 }
@@ -63,7 +71,8 @@ rx_fn_names <- c(
   "signif", "cumsum", "cumprod", "cummax", "cummin", "as.integer", "as.numeric",
   "as.double", "min", "max", "log2", "log10", "log1p", "expm1", "median", "sd",
   "which", "which.min", "which.max", "unique", "length", "isTRUE", "bitwAnd",
-  "rank", "table"
+  "rank", "table", "sort", "order", "rev", "var", "prod", "diff", "head", "tail",
+  "quantile"
 )
 
 rx_draw_heads <- c("runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm")
@@ -85,7 +94,7 @@ rx_call_spec <- list(
   log2 = c(1, 1, 1), log10 = c(1, 1, 1), log1p = c(1, 1, 1), expm1 = c(1, 1, 0),
   median = c(1, 1, 1), sd = c(1, 1, 1), which = c(1, 1, 1), which.min = c(1, 1, 1),
   which.max = c(1, 1, 1), unique = c(1, 1, 1), length = c(1, 1, 0),
-  isTRUE = c(1, 1, 0), bitwAnd = c(2, 2, 1))
+  isTRUE = c(1, 1, 0), bitwAnd = c(2, 2, 1), var = c(1, 2, 1))
 
 # the forms with a fixed argument that a `call` node can also name
 rx_call_made <- list(
@@ -95,10 +104,17 @@ rx_call_made <- list(
   rank_first = function(x) rank(x, ties.method = "first"),
   rank_min = function(x) rank(x, ties.method = "min"),
   rank_max = function(x) rank(x, ties.method = "max"),
-  max_table = function(x) max(table(x)))
+  max_table = function(x) max(table(x)),
+  var_narm = function(x) stats::var(x, na.rm = TRUE),
+  # names left off: `rx_program()` takes a named form only where R drops them
+  quantile = function(x, probs = seq(0, 1, 0.25)) stats::quantile(x, probs, names = FALSE),
+  quantile_narm = function(x, probs = seq(0, 1, 0.25)) {
+    stats::quantile(x, probs, na.rm = TRUE, names = FALSE)
+  },
+  log_base = function(x, base) log(x, base))
 
 rx_base_fn <- function(fn) {
-  if (fn %in% c("median", "sd")) return(getExportedValue("stats", fn))
+  if (fn %in% c("median", "sd", "var")) return(getExportedValue("stats", fn))
   get(fn, envir = baseenv())
 }
 
@@ -162,6 +178,7 @@ rx_compile <- function(expr) {
   }
   syms <- character()
   heads <- character()
+  named <- FALSE
   no <- function(r) stop(structure(class = c("rx_stop", "error", "condition"),
                                    list(message = r, call = NULL)))
   walk <- function(e) {
@@ -214,8 +231,12 @@ rx_compile <- function(expr) {
       if (length(args) != 3L || any(nzchar(nms))) no("`if` without `else`")
       return(c(list("if"), lapply(args, walk)))
     }
-    if (fn %in% rx_fr3_fns) {
+    if (fn %in% rx_fr3_fns || (fn == "log" && length(args) == 2L)) {
       r <- rx_walk_fr3(fn, e, args, nms, walk, no, function(h) heads <<- c(heads, h))
+      if (!is.null(attr(r, "named"))) {
+        named <<- TRUE
+        attr(r, "named") <- NULL
+      }
       if (!is.null(r)) return(r)
     }
     if (any(nzchar(nms))) no(paste0("named arguments to `", fn, "()`"))
@@ -230,7 +251,7 @@ rx_compile <- function(expr) {
     op <- if (fn == "-" && k == 1L) "neg" else fn
     c(list(op), lapply(args, walk))
   }
-  tryCatch(list(ir = walk(expr), syms = unique(syms), heads = unique(heads)),
+  tryCatch(list(ir = walk(expr), syms = unique(syms), heads = unique(heads), named = named),
            rx_stop = function(e) rx_no(conditionMessage(e)))
 }
 
@@ -250,7 +271,8 @@ rx_ns_head <- function(h) {
 # start stays as short as before
 rx_fr3_fns <- c("coalesce", "sum", "mean", "any", "all", "between", "ifelse",
                 "runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm",
-                "c", "rank", "table", names(rx_call_spec))
+                "c", "rank", "table", "sort", "order", "rev", "prod", "diff", "head",
+                "tail", "quantile", names(rx_call_spec))
 rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
   if (fn %in% c("coalesce", "between") && !rx_dplyr_ok()) {
     no(paste0("dplyr ", utils::packageVersion("dplyr"), " is outside the verified range"))
@@ -351,7 +373,7 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
     b <- if (is.null(m[[p[2]]])) list("const", 1) else walk(m[[p[2]]])
     return(list(if (fn == "runif") "runif_ab" else "rnorm_ab", a, b))
   }
-  if (fn %in% c("median", "sd") && identical(nms, c("", "na.rm"))) {
+  if (fn %in% c("median", "sd", "var") && identical(nms, c("", "na.rm"))) {
     narm <- args[[2]]
     if (!(isTRUE(narm) || isFALSE(narm))) no("`na.rm` that is not TRUE or FALSE")
     return(list("call", if (narm) paste0(fn, "_narm") else fn, walk(args[[1]])))
@@ -370,6 +392,18 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
     return(list("rank_random", walk(m$x)))
   }
   if (fn == "table") no("`table()` other than in `max(table(x))`")
+  # (`switch()` and primitives: this runs for every function above, at every compile)
+  switch(fn, sort = , order = , rev = , prod = , diff = , head = , tail = , quantile = ,
+         log = return(rx_walk_g1(fn, e, args, nms, walk, no)))
+  if ((fn == "min" || fn == "max") && any(nzchar(nms))) {
+    # `na.rm` anywhere; any other name is a value to R, left to it
+    if (!identical(nms[nzchar(nms)], "na.rm") || all(nzchar(nms))) {
+      no(paste0("`", fn, "()` with a name other than `na.rm`"))
+    }
+    narm <- args[[which(nms == "na.rm")]]
+    if (!(isTRUE(narm) || isFALSE(narm))) no("`na.rm` that is not TRUE or FALSE")
+    return(c(list(if (narm) paste0(fn, "_narm") else fn), lapply(args[!nzchar(nms)], walk)))
+  }
   if (any(nzchar(nms))) no(paste0("named arguments to `", fn, "()`"))
   if (fn == "max" && length(args) == 1L && is.call(args[[1]]) &&
       identical(args[[1]][[1]], quote(table)) && length(args[[1]]) == 2L &&
@@ -414,6 +448,53 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
     return(c(list("call", fn), lapply(args, walk)))
   }
   NULL
+}
+
+# group 1: the arguments matched as the R functions match them, literal flags
+rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
+  sig <- switch(fn, rev = function(x) NULL, sort = function(x, decreasing, na.last) NULL,
+                order = function(..., na.last, decreasing) NULL,
+                prod = function(..., na.rm) NULL, diff = function(x, lag, differences) NULL,
+                head = , tail = function(x, n) NULL,
+                quantile = function(x, probs, na.rm, names) NULL,
+                log = function(x, base) NULL)
+  # `log` is a primitive: no partial names
+  if (fn == "log" && !all(nms %in% c("", "x", "base"))) no("`log()` with other names")
+  m <- tryCatch(as.list(match.call(sig, e, expand.dots = FALSE))[-1], error = function(err) NULL)
+  if (is.null(m)) no(paste0("`", fn, "()` arguments that do not match"))
+  flag <- function(v, dflt, na_ok = FALSE) {
+    v <- if (is.null(v)) dflt else v
+    if (!(isTRUE(v) || isFALSE(v) || (na_ok && identical(v, NA)))) {
+      no(paste0("`", fn, "()` with a flag that is not a literal TRUE or FALSE"))
+    }
+    v
+  }
+  if (fn %in% c("order", "prod")) {
+    if (length(m$...) != 1L || !is.null(names(m$...))) no(paste0("`", fn, "()` of other than one vector"))
+    m$x <- m$...[[1]]
+  }
+  if (is.null(m$x)) no(paste0("`", fn, "()` without `x`"))
+  x <- walk(m$x)
+  switch(fn,
+    rev = list("rev", x),
+    sort = {
+      # R marks its result sorted; a vector with NAs carrying that mark is handed
+      # back whole by a later `sort()`, NAs included: those stay with R
+      if (!identical(flag(m$na.last, NA, TRUE), NA)) no("`sort()` with `na.last` TRUE or FALSE")
+      list("sort", x, flag(m$decreasing, FALSE))
+    },
+    order = list("order", x, flag(m$decreasing, FALSE), flag(m$na.last, TRUE, TRUE)),
+    prod = list(if (flag(m$na.rm, FALSE)) "prod_narm" else "prod", x),
+    head = , tail = list(fn, x, if (is.null(m$n)) list("const", 6L) else walk(m$n)),
+    diff = list("diff", x, if (is.null(m$lag)) list("const", 1L) else walk(m$lag),
+                if (is.null(m$differences)) list("const", 1L) else walk(m$differences)),
+    log = {
+      if (is.null(m$base)) no("`log()` without a base")
+      list("call", "log_base", x, walk(m$base))
+    },
+    quantile = structure(c(list("call", if (flag(m$na.rm, FALSE)) "quantile_narm" else "quantile", x),
+                           if (!is.null(m$probs)) list(walk(m$probs))),
+                         named = if (isTRUE(flag(m$names, TRUE))) TRUE))
 }
 
 #' Does every function a formula calls find the standard one from `env`?
@@ -538,6 +619,12 @@ rx_program <- function(step, idx, cols, globals, global_step = FALSE,
   heads <- unique(unlist(lapply(comp, `[[`, "heads")))
   if (!rx_heads_ok(heads, scope)) return(rx_no("a function name is masked"))
   if (!rx_rng_heads_ok(heads)) return(rx_no("an RNG kind the Rust path was not verified under"))
+  # `quantile()`'s names, left off in Rust: only where R drops them too (a rule's column)
+  if (any(vapply(comp, .subset2, NA, "named")) &&
+      !(identical(class(step)[[1]], "abm_rules") && is.null(step$fake) &&
+        (isFALSE(global_step) || identical(global_step, "by")))) {
+    return(rx_no("`quantile()` with names R keeps here"))
+  }
   names <- unique(unlist(lapply(comp, `[[`, "syms")))
   if (rx_special_sym(names)) return(rx_no("special grammar symbol"))
   # 4: a column a standing match adds (`.partner`, `.role`, `.group_id`,

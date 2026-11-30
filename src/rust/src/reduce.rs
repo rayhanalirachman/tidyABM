@@ -32,6 +32,12 @@ pub fn mean_int(x: &[i32]) -> f64 {
     unsafe { rapi::tidyabm_ld_mean_int(x.as_ptr(), x.len() as isize) }
 }
 
+/// `prod(x, na.rm = na_rm)` for a double vector.
+pub fn prod(x: &[f64], na_rm: bool) -> f64 {
+    // SAFETY: as for `sum`.
+    unsafe { rapi::tidyabm_ld_prod(x.as_ptr(), x.len() as isize, na_rm as i32) }
+}
+
 /// `cumsum(x)` for a double vector.
 pub fn cumsum(x: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; x.len()];

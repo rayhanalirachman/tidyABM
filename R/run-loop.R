@@ -261,7 +261,10 @@ rl_tick_step <- function(quos) {
 rl_measures_native <- function(measures, checks = NULL, model = NULL) {
   if (!length(measures)) return(logical())
   cps <- rx_rules(rl_tick_step(measures))
-  nat <- vapply(cps, function(cp) !is_rx_no(cp) && !any(rx_draw_heads %in% cp$heads), NA)
+  # (a `quantile()` whose names R keeps in the table: R's)
+  nat <- vapply(cps, function(cp) {
+    !is_rx_no(cp) && !any(rx_draw_heads %in% cp$heads) && !isTRUE(cp$named)
+  }, NA)
   if (all(nat)) return(nat)
   masked <- c(names(model$globals), model_columns(model$groups))
   outer <- function(q, cp) {
@@ -1295,7 +1298,8 @@ rl_prep_match <- function(step, state) {
 # to ([condition_routes()]), reading the standing match's columns as a rule does
 rl_death_step <- function(step) {
   structure(list(rules = list(list(target = ".dead", quo = step$when)), by = NULL,
-                 plan = new.env(parent = emptyenv())), class = c("abm_rules", "abm_step"))
+                 plan = new.env(parent = emptyenv()), fake = TRUE),
+            class = c("abm_rules", "abm_step"))
 }
 rl_death_ok <- function(step) {
   !is_rx_no(rx_compile_memo(rlang::quo_get_expr(step$when)))
@@ -1336,7 +1340,7 @@ rl_prep_death <- function(step, state) {
 # to, programs for `when` (over the group), `times` and `cost` (over the
 # parents) and `inherit` (over one row per offspring)
 rl_fake_rules <- function(rules) {
-  structure(list(rules = rules, by = NULL, plan = new.env(parent = emptyenv())),
+  structure(list(rules = rules, by = NULL, plan = new.env(parent = emptyenv()), fake = TRUE),
             class = c("abm_rules", "abm_step"))
 }
 rl_birth_parts <- function(step) {

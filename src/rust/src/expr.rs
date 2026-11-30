@@ -17,7 +17,9 @@ use savvy::ffi::SEXP;
 use savvy::{savvy, ListSexp, NullSexp, OwnedListSexp, Sexp};
 use std::borrow::Cow;
 use std::cell::Cell;
-use tidyabm_core::expr::{self as ce, Bin, Decline, Host, Konst, MathFn, Node, Red, Un, Vals};
+use tidyabm_core::expr::{
+    self as ce, Bin, Decline, Host, Konst, MathFn, Node, Red, Un, Vals, Vec1,
+};
 
 thread_local! {
     /// Why the last `eval()` declined, for coverage reports (main thread only).
@@ -169,14 +171,41 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
         "as_int" => Node::Cast(true, boxed(1)?),
         "as_dbl" => Node::Cast(false, boxed(1)?),
         "abs" => Node::Abs(boxed(1)?),
-        "min" => Node::Extreme(
-            false,
+        "min" | "max" | "min_narm" | "max_narm" => Node::Extreme(
+            op.starts_with("max"),
+            op.ends_with("_narm"),
             (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?,
         ),
-        "max" => Node::Extreme(
-            true,
-            (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?,
-        ),
+        "rev" | "head" | "tail" | "diff" | "prod" | "prod_narm" => {
+            let v = match op.as_str() {
+                "rev" => Vec1::Rev,
+                "head" => Vec1::Head,
+                "tail" => Vec1::Tail,
+                "diff" => Vec1::Diff,
+                _ => Vec1::Prod(op == "prod_narm"),
+            };
+            Node::Vec1(v, (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?)
+        }
+        "sort" | "order" => {
+            let flag = |i: usize| -> savvy::Result<i32> {
+                let v = logicals_of(l.get_by_index(i).ok_or_else(|| bad("sort flag"))?.0)?;
+                v.first().copied().ok_or_else(|| bad("sort flag"))
+            };
+            let dec = flag(2)? == 1;
+            let v = if op == "sort" {
+                Vec1::Sort(dec)
+            } else {
+                Vec1::Order(
+                    dec,
+                    match flag(3)? {
+                        0 => 0,
+                        1 => 1,
+                        _ => 2,
+                    },
+                )
+            };
+            Node::Vec1(v, vec![arg(1)?])
+        }
         "any" => Node::AnyAll(true, false, boxed(1)?),
         "any_narm" => Node::AnyAll(true, true, boxed(1)?),
         "all" => Node::AnyAll(false, false, boxed(1)?),
@@ -243,7 +272,9 @@ fn draws(n: &Node) -> bool {
         | Node::SeqLen(x)
         | Node::SeqAlong(x) => draws(x),
         Node::Bin(_, a, b) | Node::In(a, b) | Node::Index(a, b) => draws(a) || draws(b),
-        Node::Call(_, a) | Node::Coalesce(a) | Node::Extreme(_, a) => a.iter().any(draws),
+        Node::Call(_, a) | Node::Coalesce(a) | Node::Extreme(_, _, a) | Node::Vec1(_, a) => {
+            a.iter().any(draws)
+        }
         Node::IfElse(a, b, c)
         | Node::If(a, b, c)
         | Node::Between(a, b, c)
@@ -404,6 +435,9 @@ impl Host for RHost<'_> {
     fn mean_int(&self, x: &[i32]) -> f64 {
         reduce::mean_int(x)
     }
+    fn prod(&self, x: &[f64], na_rm: bool) -> f64 {
+        reduce::prod(x, na_rm)
+    }
     fn call(&mut self, f: usize, args: &[Vals]) -> Result<Vals<'static>, Decline> {
         let Some(&fun) = self.fns.get(f) else {
             return Err(Decline("a function out of range"));
@@ -412,7 +446,10 @@ impl Host for RHost<'_> {
         if args.iter().any(|a| matches!(a, Vals::Str(_))) {
             return Err(Decline("a string handed to an R function"));
         }
-        if args.len() > 1 {
+        // a guarded function (a closure: R's own primitives are not) recycles as R
+        // does, its warning a decline
+        // SAFETY: reading a type tag.
+        if args.len() > 1 && unsafe { rapi::TYPEOF(fun) } != rapi::CLOSXP {
             common_len(args)?;
         }
         match call_fn(fun, args) {

@@ -1036,3 +1036,145 @@ test_that("the R built-ins taken by call are native and match R", {
   expect_native_agree(m, abm_go(abm_global(g ~ length(unique(s)))), "strings", native = FALSE)
   expect_true(is_rx_no(rx_compile(quote(sum(table(p))))))
 })
+
+# an engine's result or error (class and message), warnings and `.Random.seed` after
+run_error <- function(engine, m, go) {
+  w <- character()
+  set.seed(11)
+  r <- NULL
+  e <- tryCatch(withCallingHandlers({
+    r <- run_in(engine, m, go, ticks = 3, seed = NULL)
+    NULL
+  }, warning = function(c) {
+    w <<- c(w, conditionMessage(c))
+    invokeRestart("muffleWarning")
+  }), error = function(e) list(class(e), conditionMessage(e)))
+  list(r = r, e = e, w = w, seed = rng_get())
+}
+
+test_that("group 1 (sort, order, rev, head, tail, diff, prod, var, quantile, ...) matches R", {
+  m <- gram_model()
+  native <- list(
+    rev = abm_rules(x ~ rev(x), k ~ rev(k), s ~ rev(s), b ~ rev(b)),
+    head_tail = abm_global(g ~ sum(head(y, 3)) + head(x, 1), t ~ sum(tail(p, -50)) + tail(k, 1L)),
+    head_default = abm_global(g ~ sum(head(p)) - sum(tail(p)), t ~ sum(head(p, -100))),
+    diff = abm_global(g ~ sum(diff(p)) + sum(diff(p, 2, 2)), t ~ sum(diff(x, lag = 2), na.rm = TRUE)),
+    # -0 and 0 tie, in their places
+    sort = abm_rules(x ~ sort(if_else(is.na(x), 0, x)), y ~ sort(if_else(is.na(x), -0, x), TRUE),
+                     k ~ sort(p, decreasing = TRUE), b ~ sort(coalesce(b, TRUE))),
+    order = abm_rules(p ~ order(x), k ~ order(-y, decreasing = TRUE), b ~ order(b) > 30L),
+    order_na = abm_global(g ~ sum(order(y, na.last = NA)), t ~ order(x, na.last = FALSE)[1]),
+    sort_draws = abm_rules(x ~ sort(runif(n())), p ~ order(sample(p))),
+    prod = abm_global(g ~ prod(y), t ~ prod(y, na.rm = TRUE) + prod(p) + prod(b, na.rm = TRUE)),
+    prod_bits = abm_global(g ~ prod(x), t ~ prod(k)),
+    extremes = abm_global(g ~ max(y, na.rm = TRUE) + max(b, na.rm = TRUE),
+                          t ~ min(x, p, na.rm = TRUE) + max(na.rm = FALSE, k)),
+    var = abm_global(g ~ var(y, na.rm = TRUE) + var(p), t ~ var(p, x)),
+    quantile = abm_rules(x ~ quantile(y, 0.9, na.rm = TRUE),
+                         y ~ p > quantile(p, c(.1, .5, .9))[2] + quantile(p)[5]),
+    quantile_by = abm_rules(y ~ quantile(x, probs = 0.5, na.rm = TRUE), .by = p),
+    quantile_unnamed = abm_global(g ~ quantile(p, 0.5, names = FALSE)),
+    log_base = abm_rules(x ~ log(p, 2) + log(p, base = 10) + log(base = 3, p) + log(b, exp(1))))
+  for (nm in names(native)) expect_native_agree(m, abm_go(native[[nm]]), nm)
+  # R's own errors, warnings and names, and what the native path does not take
+  errs <- list(
+    sort_drops = abm_rules(x ~ sort(x)), # 58 values for 60 rows
+    quantile_na = abm_rules(x ~ quantile(y, 0.5)),
+    head_na = abm_global(g ~ sum(head(p, NA))),
+    head_vector = abm_global(g ~ sum(head(p, p))),
+    diff_lag0 = abm_global(g ~ sum(diff(p, lag = 0))),
+    var_lengths = abm_global(g ~ var(p, 1:2)))
+  for (nm in names(errs)) {
+    ref <- run_error("r", m, abm_go(errs[[nm]]))
+    expect_false(is.null(ref$e), label = nm)
+    for (e in c("rust", "auto", "both")) {
+      expect_identical(run_error(e, m, abm_go(errs[[nm]])), ref, label = paste(nm, e))
+    }
+  }
+  r_path <- list(
+    diff_overflow = abm_global(g ~ sum(diff(k), na.rm = TRUE)),
+    max_empty = abm_global(g ~ max(y[is.na(y)], na.rm = TRUE)),
+    quantile_names = abm_global(g ~ quantile(p, 0.5)), # a named global in R
+    quantile_type = abm_rules(x ~ quantile(p, 0.5, type = 6)),
+    log_negative = abm_rules(x ~ log(x, 2)),
+    strings = abm_global(g ~ length(sort(s)), t ~ length(order(s))),
+    # R hands back a vector it knows is sorted as it is, NAs and all
+    sort_na = abm_rules(x ~ sort(x, na.last = TRUE), y ~ sort(y, decreasing = TRUE, na.last = FALSE)),
+    sort_na_drop = abm_global(g ~ sum(sort(y)), t ~ length(sort(x, TRUE))),
+    head_fraction = abm_global(g ~ sum(head(p, 2.5)), t ~ sum(tail(p, 2.7))),
+    order_two_keys = abm_rules(p ~ order(p, x)),
+    sort_method = abm_rules(p ~ sort(p, method = "radix")),
+    flag_not_literal = abm_rules(p ~ sort(p, decreasing = g > 1)))
+  for (nm in names(r_path)) {
+    expect_native_agree(m, abm_go(r_path[[nm]]), nm, native = FALSE)
+  }
+  # a column R marked sorted, NAs last, read by a compiled sort() (not "both":
+  # that mode already differs from "r" on this model without the compiled sort)
+  go <- abm_go(abm_rules(y ~ sort(y, na.last = TRUE)), abm_global(g ~ sum(sort(y))))
+  ref <- run_error("r", m, go)
+  for (e in c("rust", "auto")) expect_identical(run_error(e, m, go), ref, label = paste("sorted mark", e))
+  for (e in list(quote(sort(x, method = "radix")), quote(order(p, x)), quote(head(x, 3, 4)),
+                 quote(quantile(x, type = 6)), quote(prod(x, y)), quote(log(x, b = 2)),
+                 quote(max(x, na = TRUE)), quote(sort(x, decreasing = d)),
+                 quote(sort(x, na.last = TRUE)))) {
+    expect_true(is_rx_no(rx_compile(e)), label = deparse(e))
+  }
+})
+
+test_that("group 1 over empty, one-row and classed inputs, and everywhere a formula goes", {
+  # every agent dies after the first tick: the functions over empty columns
+  m0 <- abm_setup(agents = abm_agents(n = 5, e = ~c(1, 2, 3, 4, 5), x = ~runif(5), k = 1:5),
+                  globals = list(g = 0, t = 0), seed = 2)
+  expect_native_agree(m0, abm_go(abm_death(e > 0),
+                                 abm_global(g ~ length(sort(x)) + length(rev(k)) + prod(x),
+                                            t ~ length(head(x, 2)) + length(diff(k)) + length(order(x)))),
+                      "empty", ticks = 3)
+  m1 <- abm_setup(agents = abm_agents(n = 1, x = 0.5, k = 3L), globals = list(g = 0, t = 0), seed = 2)
+  expect_native_agree(m1, abm_go(abm_rules(x ~ sort(x) + rev(x) + length(head(x, -1)) + max(x, na.rm = TRUE)),
+                                 abm_global(g ~ var(x) + quantile(k, 0.5, names = FALSE),
+                                            t ~ length(diff(x)) + prod(k))), "one row")
+  # classed and named values from the formula's scope or the columns go to R
+  nmd <- c(a = 3, b = 1, c = 2)
+  dates <- as.Date("2020-01-01") + 0:2
+  mc <- abm_setup(agents = abm_agents(n = 6, x = ~runif(6), d = ~as.Date("2020-01-01") + 0:5,
+                                      l = ~as.list(1:6), f = ~factor(c(2, 1, 3, 1, 2, 3))),
+                  globals = list(g = 0, t = 0), seed = 3)
+  for (go in list(abm_global(g ~ sum(rev(nmd) * 1:3), t ~ sort(nmd)[[1]]),
+                  abm_global(g ~ as.numeric(rev(dates)[1]), t ~ as.numeric(head(d, 1))),
+                  abm_global(g ~ length(rev(l)), t ~ as.integer(sort(f))[1]),
+                  abm_rules(x ~ as.integer(rev(f))))) {
+    expect_native_agree(mc, abm_go(go), "classed", native = FALSE)
+  }
+  # sequential rules (a global written there keeps quantile()'s names), `when =`,
+  # measures, checks and `until`
+  m <- gram_model(20)
+  expect_native_agree(m, abm_go(abm_sequential(x ~ x + max(p, k, na.rm = TRUE) + rev(p)[1],
+                                               t ~ t + prod(head(p, 2)), .order = p)), "sequential")
+  expect_native_agree(m, abm_go(abm_sequential(g ~ quantile(p, 0.5))), "sequential names",
+                      native = FALSE)
+  expect_native_agree(m, abm_go(abm_rules(x ~ rev(x), when = p > quantile(p, 0.5, names = FALSE))),
+                      "when")
+  ms <- list(q = ~quantile(p, 0.5), qn = ~quantile(p, 0.25, names = FALSE), v = ~var(p),
+             s = ~sum(sort(y)), mx = ~max(y, na.rm = TRUE), o = ~order(p)[1])
+  go <- abm_go(abm_rules(p ~ rev(p), y ~ sort(coalesce(y, 1))))
+  expect_engines_agree(m, go, ticks = 4, seed = 1, measures = ms,
+                       checks = list(ok = ~max(y, na.rm = TRUE) < 2), until = ~prod(p) < 0)
+  # under a standing match (per pair), and over network neighbours
+  mm <- abm_setup(agents = abm_agents(n = 21, x = ~runif(n), pay = 0), seed = 5)
+  expect_native_agree(mm, abm_go(abm_match(pair = "random"),
+                                 abm_rules(pay ~ pay + max(partner_x, x, na.rm = TRUE) - prod(rev(x)),
+                                           x ~ x + quantile(x, 0.5) / 10)), "match")
+  mn <- abm_setup(agents = abm_agents(n = 14, v = ~sample(0:7, n, TRUE)),
+                  network = abm_network(type = "complete"), seed = 1)
+  expect_native_agree(mn, abm_go(abm_neighbours(w ~ max(v, na.rm = TRUE), z ~ sum(v > own_v)),
+                                 abm_rules(v ~ head(rev(v), n()))), "neighbours")
+  j <- 1:5
+  mb <- abm_setup(agents = abm_agents(n = 30, task = ~sample(1:5, n, TRUE), x = ~runif(n)),
+                  globals = list(v = stats::setNames(rep(0, 5), 1:5)), seed = 1)
+  expect_native_agree(mb, abm_go(abm_global(v ~ max(x[task == .key], v, na.rm = TRUE) +
+                                              quantile(x[task == .key], 0.5, names = FALSE) +
+                                              prod(head(x, 2)), .by = j)),
+                      "global .by")
+  expect_native_agree(mb, abm_go(abm_global(v ~ quantile(x[task == .key], 0.5), .by = j)),
+                      "global .by names", native = FALSE)
+})

@@ -83,6 +83,7 @@ pub unsafe fn protect_value<T: Copy, F: FnOnce() -> T + Copy>(init: T, f: F) -> 
 // allocate (ALTREP data pointers materialise, attribute copies allocate) and so may
 // raise an R error, and are called only inside `protect`.
 pub type SexpType = std::os::raw::c_uint;
+pub const CLOSXP: SexpType = 3;
 pub const LGLSXP: SexpType = 10;
 pub const INTSXP: SexpType = 13;
 pub const REALSXP: SexpType = 14;
@@ -141,6 +142,7 @@ extern "C" {
 extern "C" {
     pub fn tidyabm_ld_bytes() -> c_int;
     pub fn tidyabm_ld_sum(x: *const f64, n: isize, narm: c_int) -> f64;
+    pub fn tidyabm_ld_prod(x: *const f64, n: isize, narm: c_int) -> f64;
     pub fn tidyabm_ld_mean(x: *const f64, n: isize) -> f64;
     pub fn tidyabm_ld_mean_int(x: *const i32, n: isize) -> f64;
     pub fn tidyabm_ld_cumsum(x: *const f64, out: *mut f64, n: isize);

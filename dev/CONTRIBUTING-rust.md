@@ -201,7 +201,10 @@ A pure base function whose bits only R's own code gives (`^`, `abs`, `round`,
 `rx_call_spec` (arity, and whether it can warn) and the evaluator calls R's own
 function on the evaluated numeric arguments (`Node::Call`); one that can warn is
 called through a guard that turns any condition into a decline (`%%` warns about
-lost accuracy for large operands: found by the property test).
+lost accuracy for large operands: found by the property test). A guarded function
+(a closure) takes arguments of any length, R recycling them; an unguarded one only
+arguments of length 1 or `n`. A fixed form of a function (`var(x, na.rm = TRUE)`,
+`quantile(x, p, names = FALSE)`) is a function in `rx_call_made`.
 
 Adding a function to the grammar: add it to `rx_fns()` and `rx_compile()` (R), to
 `decode()` (`src/rust/src/expr.rs`) and to `Node`/`eval()` in

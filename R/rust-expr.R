@@ -28,13 +28,15 @@
 # `rev()`, `head()`/`tail()`, `diff()`, `sort()`/`order()` (one key, literal
 # `decreasing`/`na.last`; `sort()` only with `na.last = NA`, declining for values
 # with `NA`), `prod()` and `min()`/`max(na.rm =)` computed natively;
-# `var()`, `quantile()` and `log(x, base)` are R's own. Group 2, computed natively:
+# `var()`, `quantile()` and a `log()` base that is not a literal are R's own.
+# Group 2, computed natively:
 # `match()` (`nomatch`), `duplicated()` (`fromLast`), `union()`/`intersect()`/
 # `setdiff()` (base's, or the generics dplyr exports), `tabulate()` (`nbins`),
 # `as.logical()`, `rep()` (`times`, `each`, `length.out`), `numeric()`/`integer()`
-# and `pnorm()`/`qnorm()`/`plogis()` (Rmath; `lower.tail`, `log.p`); `sin()`,
-# `cos()`, `tanh()` are R's own, called back as `exp()` is (the C library's `sin()`
-# differs from R's in the last bit). Group 3: `rbeta()` (no `ncp`), `rgamma()`
+# and `pnorm()`/`qnorm()`/`plogis()` (Rmath; `lower.tail`, `log.p`). `sin()`,
+# `cos()`, `tan()`, `tanh()` and `log(x, base)` with a literal base are the
+# platform's math library, which may differ from R in the last bit.
+# Group 3: `rbeta()` (no `ncp`), `rgamma()`
 # (`rate` or `scale`, not both) and `rgeom()`, Rmath's own draws with parameters
 # recycled. Every function name must find the standard function from the
 # formula's scope.
@@ -69,7 +71,8 @@ rx_fns <- function() {
       match = base::match, duplicated = base::duplicated, union = base::union,
       intersect = base::intersect, setdiff = base::setdiff, tabulate = base::tabulate,
       as.logical = base::as.logical, rep = base::rep, numeric = base::numeric,
-      integer = base::integer, sin = base::sin, cos = base::cos, tanh = base::tanh,
+      integer = base::integer, sin = base::sin, cos = base::cos, tan = base::tan,
+      tanh = base::tanh,
       pnorm = stats::pnorm, qnorm = stats::qnorm, plogis = stats::plogis,
       # group 3
       rbeta = stats::rbeta, rgamma = stats::rgamma, rgeom = stats::rgeom), rx_call_fns())
@@ -89,8 +92,8 @@ rx_fn_names <- c(
   "which", "which.min", "which.max", "unique", "length", "isTRUE", "bitwAnd",
   "rank", "table", "sort", "order", "rev", "var", "prod", "diff", "head", "tail",
   "quantile", "match", "duplicated", "union", "intersect", "setdiff", "tabulate",
-  "as.logical", "rep", "numeric", "integer", "sin", "cos", "tanh", "pnorm", "qnorm", "plogis",
-  "rbeta", "rgamma", "rgeom"
+  "as.logical", "rep", "numeric", "integer", "sin", "cos", "tan", "tanh", "pnorm",
+  "qnorm", "plogis", "rbeta", "rgamma", "rgeom"
 )
 
 # the set operations dplyr exports (the generics package's): for the bare vectors
@@ -304,7 +307,7 @@ rx_fr3_fns <- c("coalesce", "sum", "mean", "any", "all", "between", "ifelse",
                 "runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm",
                 "rbeta", "rgamma", "rgeom", "c", "rank", "table", "sort", "order", "rev", "prod", "diff", "head",
                 "tail", "quantile", "match", "duplicated", "union", "intersect", "setdiff",
-                "tabulate", "as.logical", "rep", "numeric", "integer", "sin", "cos", "tanh",
+                "tabulate", "as.logical", "rep", "numeric", "integer", "sin", "cos", "tan", "tanh",
                 "pnorm", "qnorm", "plogis", names(rx_call_spec))
 rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
   if (fn %in% c("coalesce", "between") && !rx_dplyr_ok()) {
@@ -451,7 +454,7 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
   switch(fn, sort = , order = , rev = , prod = , diff = , head = , tail = , quantile = ,
          log = return(rx_walk_g1(fn, e, args, nms, walk, no)),
          match = , duplicated = , union = , intersect = , setdiff = , tabulate = ,
-         as.logical = , rep = , numeric = , integer = , sin = , cos = , tanh = ,
+         as.logical = , rep = , numeric = , integer = , sin = , cos = , tan = , tanh = ,
          pnorm = , qnorm = , plogis = return(rx_walk_g2(fn, e, args, nms, walk, no)))
   if ((fn == "min" || fn == "max") && any(nzchar(nms))) {
     # `na.rm` anywhere; any other name is a value to R, left to it
@@ -549,8 +552,14 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
     diff = list("diff", x, if (is.null(m$lag)) list("const", 1L) else walk(m$lag),
                 if (is.null(m$differences)) list("const", 1L) else walk(m$differences)),
     log = {
-      if (is.null(m$base)) no("`log()` without a base")
-      list("call", "log_base", x, walk(m$base))
+      b <- m$base
+      if (is.null(b)) no("`log()` without a base")
+      # a literal base is computed natively; any other calls R's `log()`
+      if (is.numeric(b) && length(b) == 1L && is.finite(b) && b > 0 && b != 1) {
+        list("logb", x, as.double(b))
+      } else {
+        list("call", "log_base", x, walk(b))
+      }
     },
     quantile = structure(c(list("call", if (flag(m$na.rm, FALSE)) "quantile_narm" else "quantile", x),
                            if (!is.null(m$probs)) list(walk(m$probs))),
@@ -560,7 +569,7 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
 # group 2: the arguments matched as the R functions match them (a primitive takes
 # its one argument unnamed or as `x`), literal flags and `nomatch`
 rx_walk_g2 <- function(fn, e, args, nms, walk, no) {
-  if (fn %in% c("as.logical", "sin", "cos", "tanh")) {
+  if (fn %in% c("as.logical", "sin", "cos", "tan", "tanh")) {
     if (length(args) != 1L || !nms %in% c("", "x")) no(paste0("`", fn, "()` with other than one `x`"))
     return(list(if (fn == "as.logical") "as_lgl" else fn, walk(args[[1]])))
   }

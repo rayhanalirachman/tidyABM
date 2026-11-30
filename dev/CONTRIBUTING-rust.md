@@ -206,9 +206,11 @@ lost accuracy for large operands: found by the property test). A guarded functio
 arguments of length 1 or `n`. A fixed form of a function (`var(x, na.rm = TRUE)`,
 `quantile(x, p, names = FALSE)`) is a function in `rx_call_made`.
 A distribution function is Rmath's own, reached per element through
-`Host::dist()` (`pnorm`, `qnorm`, `plogis`); `sin`/`cos`/`tanh` are R's own,
-called back like `exp` (`MathFn`): the platform's C `sin()` differs from R's in the
-last bit for small arguments on macOS arm64.
+`Host::dist()` (`pnorm`, `qnorm`, `plogis`). `sin`/`cos`/`tan`/`tanh` and `log()` with
+a literal base are the platform's math library (`Node::Libm`), the one exception
+to D13 and to bit-for-bit results (decided 2026-11-29, for speed): they may differ
+from R's in the last bit for some arguments (seen near zero on macOS arm64).
+`exp`, `log` and `sqrt` still call R back (`MathFn`).
 Group 3's draws (`rbeta`, `rgamma`, `rgeom`: `Node::RDist` kinds 4-6) take
 vector parameters, recycled per draw (`RRng::fill_vec()`); they decline before
 drawing wherever R would make a NaN (the conditions measured against R, e.g. a

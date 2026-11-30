@@ -7,14 +7,18 @@
   `order()` (one vector, `decreasing`, `na.last`), `prod()` (`na.rm`) and
   `min()`/`max()` with `na.rm` now run natively in the Rust evaluator.
   `var()` (`na.rm`, or `var(x, y)`), `quantile()` (`probs`, `na.rm`, `names`)
-  and `log(x, base)` compile too, the values computed by R's own functions.
+  and `log(x, base)` compile too. `var()`, `quantile()` and a `log()` base that
+  is not a literal are computed by R's own functions.
 * `match()` (`nomatch`), `duplicated()` (`fromLast`), `union()`,
   `intersect()` and `setdiff()` (base's, or the ones dplyr exports),
   `tabulate()` (`nbins`), `as.logical()`, `rep()` (`times`, `each`,
   `length.out`), `numeric()`/`integer()` and `pnorm()`/`qnorm()`/`plogis()`
   (`mean`/`sd`, `location`/`scale`, `lower.tail`, `log.p`; R's Rmath code) run
-  natively too, for numbers (`rep()` also for strings); `sin()`, `cos()` and
-  `tanh()` compile, computed by R's own functions.
+  natively too, for numbers (`rep()` also for strings).
+* `sin()`, `cos()`, `tan()`, `tanh()` and `log(x, base)` with a literal base are
+  computed natively with the platform's math library. Their results can differ
+  from the R engine's in the last bit for some arguments (seen on macOS near
+  zero), which `options(tidyABM.engine = "both")` reports as a difference.
 * `rbeta()`, `rgamma()` (`rate` or `scale`) and `rgeom()` draw natively, with
   R's Rmath code and R's generator, parameters recycled as R recycles them
   (`rgeom()` integer while every value fits). `rbeta()` with `ncp`, `rgamma()`
@@ -29,9 +33,9 @@
   the session.
 * Faster in the Rust evaluator: `x[i]`, writing a result to its column,
   `max()`/`min()`, `length()` (no longer copied into R) and the checks before
-  `sin()`, `log()` and the draws. In a run of one or two ticks that mixes
+  `log()` and the draws. In a run of one or two ticks that mixes
   measures that compile with measures that do not, R takes them all (quicker).
-* Results are R's bit for bit; any other form or data (strings, `NA`s in
+* Other results are R's bit for bit; any other form or data (strings, `NA`s in
   `sort()`, a fractional `n`, `quantile()` with `type =`, `sort(na.last = TRUE)`,
   a `quantile()` whose names R would keep in a global or a measure, `match()`
   of strings or with `incomparables`, a fractional `rep()` count, a `nomatch`

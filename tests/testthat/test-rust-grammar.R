@@ -1379,3 +1379,28 @@ test_that("group 3 (rbeta, rgamma, rgeom) draws R's stream, and leaves R's warni
   expect_native_agree(mb, abm_go(abm_global(v ~ v + rgamma(1, .key) + sum(rbeta(n(), 2, x[task == .key])), .by = j)),
                       "global .by")
 })
+
+test_that("sin(), cos(), tan(), tanh() and log(x, base) are native, within the last bit of R's", {
+  v <- c(NA, NaN, -0, 0, 1e-300, -1e-9, 2.5e-8, -2e-4, 0.5, 3, 1e8)
+  m <- abm_setup(agents = abm_agents(n = length(v), x = ~v, p = ~abs(v), s = 0, c = 0, tg = 0, h = 0, z = 0,
+                                     l2 = 0, l10 = 0, l3 = 0), seed = 1)
+  go <- abm_go(abm_rules(s ~ sin(x), c ~ cos(x), tg ~ tan(x), h ~ tanh(x), z ~ 1 / sin(x),
+                         l2 ~ log(p, 2), l10 ~ log(p, 10),
+                         l3 ~ log(p, base = 3)))
+  ref <- run_capture("r", m, go, ticks = 1, seed = NULL)
+  got <- run_capture("rust", m, go, ticks = 1, seed = NULL)
+  expect_gt(got$stats[[1]], 0)
+  expect_identical(got$w, ref$w)
+  for (nm in c("s", "c", "tg", "h", "z", "l2", "l10", "l3")) {
+    a <- got$r$agents[[nm]]
+    b <- ref$r$agents[[nm]]
+    # NA, NaN and the infinities (the sign of 1 / sin(-0)) exactly
+    expect_identical(a[!is.finite(b)], b[!is.finite(b)], label = nm)
+    expect_equal(a, b, tolerance = 1e-15, label = nm)
+  }
+  # where R warns, R runs the step
+  for (q in c(s ~ sin(x / 0), s ~ tan(x / 0), s ~ log(x, 2))) {
+    go <- abm_go(abm_rules(q))
+    expect_identical(run_error("rust", m, go), run_error("r", m, go))
+  }
+})

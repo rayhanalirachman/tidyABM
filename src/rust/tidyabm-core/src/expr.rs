@@ -100,9 +100,26 @@ pub enum MathFn {
     Exp,
     Log,
     Sqrt,
+}
+
+/// Functions computed here with the platform's math library, without calling R.
+/// R's own may differ in the last bit for some arguments (near zero on macOS).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Libm {
     Sin,
     Cos,
+    Tan,
     Tanh,
+    /// `log(x, base)` with a literal base, finite, positive and not 1
+    Log(f64),
+}
+
+/// `f` over `x`: a `NaN` (or `NA`) comes back as it is, and `-0` counts as `0`
+/// (R's `sin(-0)` is `0`).
+fn libm(x: &[f64], f: impl Fn(f64) -> f64) -> Vec<f64> {
+    x.iter()
+        .map(|&v| if v.is_nan() { v } else { f(v + 0.0) })
+        .collect()
 }
 
 /// Group 1's vector functions (one `Node::Vec1` each).
@@ -180,6 +197,7 @@ pub enum Node {
     /// base `pmin()` (`false`) / `pmax()` (`true`)
     PMinMax(bool, Vec<Node>),
     Math(MathFn, Box<Node>),
+    Libm(Libm, Box<Node>),
     /// `runif(n())`
     Runif,
     Reduce(Red, Box<Node>),
@@ -245,7 +263,7 @@ pub trait Host {
     fn str_ascii(&self, s: usize) -> bool;
     /// `runif(n)` from R's generator.
     fn runif(&mut self, n: usize) -> Result<Vec<f64>, Decline>;
-    /// R's own `exp(x)`, `log(x)`, `sqrt(x)`, `sin(x)`, `cos(x)`, `tanh(x)`.
+    /// R's own `exp(x)`, `log(x)`, `sqrt(x)`.
     fn math(&mut self, f: MathFn, x: &[f64]) -> Result<Vec<f64>, Decline>;
     /// `sum(x)` and `mean(x)` of doubles, accumulated as R does (long double).
     fn sum(&self, x: &[f64]) -> f64;
@@ -450,14 +468,34 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             if matches!(f, MathFn::Log | MathFn::Sqrt) && any_of(&x, |v| v < 0.0) {
                 return Err(Decline("log() or sqrt() of a negative number warns"));
             }
-            if matches!(f, MathFn::Sin | MathFn::Cos) && any_of(&x, f64::is_infinite) {
-                return Err(Decline("sin() or cos() of an infinite value warns"));
-            }
             if x.is_empty() {
                 // (R's empty vector has no data pointer to copy from)
                 return Ok(Vals::Dbl(Cow::Owned(Vec::new())));
             }
             Ok(Vals::Dbl(Cow::Owned(h.math(*f, &x)?)))
+        }
+        Node::Libm(f, x) => {
+            let x = as_dbl(eval(x, inputs, n, h)?, h.na_real())?;
+            let warns = match f {
+                Libm::Sin | Libm::Cos | Libm::Tan => any_of(&x, f64::is_infinite),
+                Libm::Log(_) => any_of(&x, |v| v < 0.0),
+                Libm::Tanh => false,
+            };
+            if warns {
+                return Err(Decline("sin(), cos(), tan() or log() where R warns"));
+            }
+            Ok(Vals::Dbl(Cow::Owned(match *f {
+                Libm::Sin => libm(&x, f64::sin),
+                Libm::Cos => libm(&x, f64::cos),
+                Libm::Tan => libm(&x, f64::tan),
+                Libm::Tanh => libm(&x, f64::tanh),
+                Libm::Log(2.0) => libm(&x, f64::log2),
+                Libm::Log(10.0) => libm(&x, f64::log10),
+                Libm::Log(b) => {
+                    let d = b.ln();
+                    libm(&x, |v| v.ln() / d)
+                }
+            })))
         }
         Node::Runif => Ok(Vals::Dbl(Cow::Owned(h.runif(n)?))),
         Node::Reduce(r, x) => reduce(*r, eval(x, inputs, n, h)?, h),
@@ -2467,9 +2505,6 @@ mod tests {
                     MathFn::Exp => v.exp(),
                     MathFn::Log => v.ln(),
                     MathFn::Sqrt => v.sqrt(),
-                    MathFn::Sin => v.sin(),
-                    MathFn::Cos => v.cos(),
-                    MathFn::Tanh => v.tanh(),
                 })
                 .collect())
         }

@@ -18,7 +18,7 @@ use savvy::{savvy, ListSexp, NullSexp, OwnedListSexp, Sexp};
 use std::borrow::Cow;
 use std::cell::Cell;
 use tidyabm_core::expr::{
-    self as ce, any_of, Bin, Decline, Host, Konst, MathFn, Node, Red, Un, Vals, Vec1,
+    self as ce, any_of, Bin, Decline, Host, Konst, Libm, MathFn, Node, Red, Un, Vals, Vec1,
 };
 
 thread_local! {
@@ -220,9 +220,14 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
             let k = if op == "match" { 3 } else { 2 };
             Node::Vec1(v, (1..k).map(arg).collect::<savvy::Result<Vec<_>>>()?)
         }
-        "sin" => Node::Math(MathFn::Sin, boxed(1)?),
-        "cos" => Node::Math(MathFn::Cos, boxed(1)?),
-        "tanh" => Node::Math(MathFn::Tanh, boxed(1)?),
+        "sin" => Node::Libm(Libm::Sin, boxed(1)?),
+        "cos" => Node::Libm(Libm::Cos, boxed(1)?),
+        "tan" => Node::Libm(Libm::Tan, boxed(1)?),
+        "tanh" => Node::Libm(Libm::Tanh, boxed(1)?),
+        "logb" => {
+            let base = l.get_by_index(2).and_then(|v| f64::try_from(v).ok());
+            Node::Libm(Libm::Log(base.ok_or_else(|| bad("logb base"))?), boxed(1)?)
+        }
         "union" | "intersect" | "setdiff" | "as_lgl" | "numeric" | "integer" => {
             let v = match op.as_str() {
                 "union" => Vec1::Union,
@@ -325,6 +330,7 @@ fn draws(n: &Node) -> bool {
         Node::Const(_) | Node::Input(_) | Node::N | Node::ConstVec(_) => false,
         Node::Unary(_, x)
         | Node::Math(_, x)
+        | Node::Libm(_, x)
         | Node::Reduce(_, x)
         | Node::ReduceNaRm(_, x)
         | Node::Cast(_, x)
@@ -479,17 +485,12 @@ impl Host for RHost<'_> {
             MathFn::Exp => b"exp\0",
             MathFn::Log => b"log\0",
             MathFn::Sqrt => b"sqrt\0",
-            MathFn::Sin => b"sin\0",
-            MathFn::Cos => b"cos\0",
-            MathFn::Tanh => b"tanh\0",
         };
         match call_math(name, x) {
             Ok(v) => Ok(v),
             Err(e) => {
                 self.err = Some(e);
-                Err(Decline(
-                    "an R condition in exp()/log()/sqrt()/sin()/cos()/tanh()",
-                ))
+                Err(Decline("an R condition in exp()/log()/sqrt()"))
             }
         }
     }

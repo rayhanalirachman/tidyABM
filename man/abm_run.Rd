@@ -16,7 +16,7 @@ abm_run(
   seed = NULL,
   record = "all",
   progress = NULL,
-  cores = 1
+  cores = NULL
 )
 }
 \arguments{
@@ -69,13 +69,24 @@ nothing while knitr, pkgdown or \verb{R CMD check} is running the code, so it
 never turns up in a rendered page. \code{TRUE} forces it on from the first tick,
 \code{FALSE} off. The bar counts ticks for a single run and runs for many.}
 
-\item{cores}{How many CPU cores share the runs: a whole number, or \code{"max"}
-for all of them. Each run is forked into its own process with
-\code{\link[parallel:mclapply]{parallel::mclapply()}}, and the result is identical to \code{cores = 1} (the
-default). Windows cannot fork: there the runs go to a pool of R sessions
-started for the sweep (\code{\link[parallel:makePSOCKcluster]{parallel::makePSOCKcluster()}}), each with the
-caller's attached packages, \code{tidyABM} options and global workspace, which
-costs a second or two to start. A parallel sweep shows no progress bar.}
+\item{cores}{How many CPU cores share the runs of a sweep (\verb{params =} or
+\verb{reps =}): \code{NULL} (the default), a whole number, or \code{"max"} for all of
+them. One run always uses one core. The result is identical whatever the
+number, and the runs' warnings, messages and first error arrive in run
+order, once the workers are done. Anything else a rule does outside the
+model, such as assigning to a variable of yours, stays in the worker
+process. With a progress bar the runs go out in batches of about half a
+second, and the bar moves after each.
+
+\code{NULL} takes the option \code{tidyABM.cores}, else \code{mc.cores}, else two. Without
+either option it is one core on Windows and in an R GUI such as RStudio
+(where forking is unsafe). Use \code{cores = 1} inside workers of your own.
+
+Each worker is forked with \code{\link[parallel:mclapply]{parallel::mclapply()}} and holds its own memory.
+Windows cannot fork: there the runs go to a pool of R sessions started for
+the sweep (\code{\link[parallel:makePSOCKcluster]{parallel::makePSOCKcluster()}}), each with the caller's attached
+packages, \code{tidyABM} options and global workspace, which costs a second or
+two to start.}
 }
 \value{
 An \code{abm_result}: a tibble of one row per agent per tick, carrying

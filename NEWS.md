@@ -1,5 +1,16 @@
 # tidyABM (development version)
 
+## Sweeps use two cores by default
+
+* `abm_run(cores =)` now defaults to `NULL`: a sweep (`params =` or `reps =`)
+  uses the option `tidyABM.cores`, else `mc.cores`, else two cores, the most
+  CRAN allows. It stays at one core on Windows and in an R GUI such as RStudio.
+  Results are unchanged, but what a rule assigns outside the model stays in the
+  worker. Use `cores = 1` for the old behaviour.
+* A parallel sweep now shows the progress bar too, moving after each batch of runs.
+* Parallel sweeps now raise the runs' warnings and messages, which were lost,
+  and report the same failing run as `cores = 1`.
+
 ## Grammar refinements: spaces, `cell_<col>`, `when =`, `.tick`, and scoped matches
 
 Twenty targeted grammar refinements informed by the model corpus, all synced

@@ -168,13 +168,24 @@
 #'   nothing while knitr, pkgdown or `R CMD check` is running the code, so it
 #'   never turns up in a rendered page. `TRUE` forces it on from the first tick,
 #'   `FALSE` off. The bar counts ticks for a single run and runs for many.
-#' @param cores How many CPU cores share the runs: a whole number, or `"max"`
-#'   for all of them. Each run is forked into its own process with
-#'   [parallel::mclapply()], and the result is identical to `cores = 1` (the
-#'   default). Windows cannot fork: there the runs go to a pool of R sessions
-#'   started for the sweep ([parallel::makePSOCKcluster()]), each with the
-#'   caller's attached packages, `tidyABM` options and global workspace, which
-#'   costs a second or two to start. A parallel sweep shows no progress bar.
+#' @param cores How many CPU cores share the runs of a sweep (`params =` or
+#'   `reps =`): `NULL` (the default), a whole number, or `"max"` for all of
+#'   them. One run always uses one core. The result is identical whatever the
+#'   number, and the runs' warnings, messages and first error arrive in run
+#'   order, once the workers are done. Anything else a rule does outside the
+#'   model, such as assigning to a variable of yours, stays in the worker
+#'   process. With a progress bar the runs go out in batches of about half a
+#'   second, and the bar moves after each.
+#'
+#'   `NULL` takes the option `tidyABM.cores`, else `mc.cores`, else two. Without
+#'   either option it is one core on Windows and in an R GUI such as RStudio
+#'   (where forking is unsafe). Use `cores = 1` inside workers of your own.
+#'
+#'   Each worker is forked with [parallel::mclapply()] and holds its own memory.
+#'   Windows cannot fork: there the runs go to a pool of R sessions started for
+#'   the sweep ([parallel::makePSOCKcluster()]), each with the caller's attached
+#'   packages, `tidyABM` options and global workspace, which costs a second or
+#'   two to start.
 #'
 #' @return An `abm_result`: a tibble of one row per agent per tick, carrying
 #'   the run's globals, measures and final network as attributes. With several
@@ -197,7 +208,7 @@
 #' abm_measures(many)
 abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
                     checks = NULL, until = NULL, seed = NULL, record = "all",
-                    progress = NULL, cores = 1) {
+                    progress = NULL, cores = NULL) {
   if (!is.function(model) && !inherits(model, "abm_model")) {
     abm_abort(
       c("{.arg model} must come from {.fn abm_setup}, or be a function that returns one.",
@@ -242,6 +253,7 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
               class = "tidyABM_bad_progress")
   }
 
+  if (is.null(cores)) cores <- default_cores()
   if (identical(cores, "max")) cores <- parallel::detectCores()
   if (!rlang::is_scalar_integerish(cores) || is.na(cores) || cores < 1) {
     abm_abort("{.arg cores} must be a whole number, at least 1, or {.val max}.",
@@ -259,8 +271,7 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
   # `TRUE` overrides that and also drops cli's wait, so it shows from tick 1.
   # One run counts ticks, as it always has; many count runs, because "tick 340
   # of 500" says little when there are sixty of them.
-  # a forked worker cannot move the parent's bar, so a parallel sweep has none
-  show_progress <- (ticks > 0L || n_runs > 1L) && (cores == 1L || n_runs == 1L) &&
+  show_progress <- (ticks > 0L || n_runs > 1L) &&
     (if (is.null(progress)) rlang::is_interactive() else progress)
   if (isTRUE(progress)) {
     rlang::local_options(cli.progress_show_after = 0)
@@ -295,25 +306,14 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
                   tick = e$tick, check = e$check, run = i)
       }
     )
-    if (by_run && !is.null(bar)) cli::cli_progress_update(id = bar)
+    # in a worker the bar is a copy; [run_parallel()] moves the real one
+    if (by_run && cores == 1L && !is.null(bar)) cli::cli_progress_update(id = bar)
     o
   }
   # each run has its own seed already, so a worker process per core returns
   # exactly what the loop would: forked, or (Windows) a pool of R sessions
   if (cores > 1L && by_run) {
-    out <- if (.Platform$OS.type == "windows" || isTRUE(getOption("tidyABM.psock"))) {
-      run_psock(n_runs, one_run, cores)
-    } else {
-      # mclapply's own warnings only announce the failures handled just below
-      suppressWarnings(parallel::mclapply(seq_len(n_runs), one_run, mc.cores = cores))
-    }
-    failed <- Filter(function(o) inherits(o, "try-error"), out)
-    if (length(failed)) stop(attr(failed[[1]], "condition"))
-    # a worker killed outright (out of memory, say) returns NULL, not an error
-    if (any(vapply(out, is.null, logical(1)))) {
-      abm_abort("A parallel worker died without a result; try fewer {.arg cores}.",
-                class = "tidyABM_worker_died")
-    }
+    out <- run_parallel(n_runs, one_run, cores, bar)
   } else {
     out <- lapply(seq_len(n_runs), one_run)
   }

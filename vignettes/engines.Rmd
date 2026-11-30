@@ -92,15 +92,28 @@ rules natively and call R only for the uncompiled rules.
 
 ## Parallel sweeps (`cores`)
 
-Passing `cores > 1` to `abm_run()` parallelises across parameter combinations
-and replicates:
+`abm_run()` shares the parameter combinations and replicates of a sweep between
+CPU cores. One run always uses one core.
 
 * On Unix (macOS and Linux), workers are forked via `parallel::mclapply()`.
 * On Windows, a `parallel::makePSOCKcluster()` worker pool is started once per
   sweep.
 
 Every run receives its own deterministic seed derived from `seed`, so parallel
-sweeps return results `identical()` to `cores = 1`.
+sweeps return results `identical()` to `cores = 1`. The runs' warnings,
+messages and first error are raised in run order once the workers are done. With
+a progress bar the runs go out in batches of about half a second, and the bar
+moves after each.
+
+The default is two cores, the most CRAN allows a package to use. It is one core
+on Windows and in an R GUI such as RStudio. To choose once for a session:
+
+```r
+options(tidyABM.cores = 4)
+```
+
+More cores are not always faster: with unequal cores (Apple Silicon) or a busy
+machine, eight workers can be slower than four.
 
 ## Measured speedups
 

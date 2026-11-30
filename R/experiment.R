@@ -434,19 +434,113 @@ abm_measures <- function(x) {
   attr(x, "measures")
 }
 
-#' Runs `1:n` of a sweep on a pool of R sessions (where R cannot fork)
+#' The cores a sweep uses when `cores` is not given
 #'
-#' The workers are set up as the caller's session is: its attached packages,
-#' its `tidyABM.*` options and its global workspace, which formulas written at
-#' the console close over (a formula's environment is sent as a reference to
-#' the global one, not by value). Each run carries its own seed, so the results
-#' are those of `cores = 1`. A run's error comes back as a `try-error` holding
-#' its condition, as from [parallel::mclapply()]; a worker lost outright (its
-#' session killed) makes its runs `NULL`.
+#' The option `tidyABM.cores`, else `mc.cores`, else two, the most CRAN allows a
+#' package to use. Only forking is cheap and quiet enough to be a default, so it
+#' is one core on Windows and in a GUI (forking there is unsafe).
 #' @noRd
-run_psock <- function(n, one_run, cores) {
-  cl <- parallel::makePSOCKcluster(min(cores, n))
-  on.exit(parallel::stopCluster(cl), add = TRUE)
+default_cores <- function() {
+  set <- getOption("tidyABM.cores") %||% getOption("mc.cores")
+  if (!is.null(set)) return(set)
+  # "X11" is R in a terminal or under Rscript
+  if (.Platform$OS.type != "unix" || .Platform$GUI != "X11") 1L else 2L
+}
+
+#' `lapply()` over the runs in `cores` worker processes
+#'
+#' A worker's warnings and messages die with it, and `mclapply()` blames one
+#' error on the worker's whole share. So each run hands all three back, and they
+#' are raised here in run order, as `cores = 1` raises them. Workers report only
+#' when all they were given is done, so a progress bar has the runs go out in
+#' batches and moves after each. Forking is paid per batch, so the batches after
+#' the first are sized to take about half a second.
+#' @noRd
+run_parallel <- function(n, one_run, cores, bar = NULL) {
+  psock <- .Platform$OS.type == "windows" || isTRUE(getOption("tidyABM.psock"))
+  if (psock) {
+    cl <- psock_pool(min(cores, n))
+    on.exit(parallel::stopCluster(cl), add = TRUE)
+  }
+  caught <- catching_run(one_run)
+  done <- vector("list", n)
+  size <- if (is.null(bar)) n else cores
+  last <- 0L
+  while (last < n) {
+    ids <- last + seq_len(min(size, n - last))
+    last <- last + length(ids)
+    began <- proc.time()[["elapsed"]]
+    out <- if (psock) {
+      # `caught` catches the run's own errors, so an error here is a lost worker
+      tryCatch(parallel::parLapply(cl, ids, caught),
+               error = function(e) vector("list", length(ids)))
+    } else {
+      # mclapply's own warnings only announce the dead workers handled below
+      suppressWarnings(parallel::mclapply(ids, caught, mc.cores = cores))
+    }
+    done[ids] <- lapply(out, raise_run)
+    if (!is.null(bar)) {
+      cli::cli_progress_update(inc = length(ids), id = bar)
+      took <- max(proc.time()[["elapsed"]] - began, 0.001)
+      size <- max(cores, as.integer(min(n, length(ids) * 0.5 / took)))
+    }
+  }
+  done
+}
+
+#' `one_run()` handing back what it said and how it failed
+#'
+#' Its environment holds nothing else, since a PSOCK worker is sent all of it.
+#' @noRd
+catching_run <- function(one_run) {
+  force(one_run)
+  stopped <- FALSE # each worker has its own copy
+  function(i) {
+    # a later run of the same worker; the error before it ends the sweep
+    if (stopped) return(list())
+    said <- list()
+    keep <- function(cnd) {
+      said[[length(said) + 1L]] <<- cnd
+      tryInvokeRestart(if (inherits(cnd, "warning")) "muffleWarning" else "muffleMessage")
+    }
+    out <- tryCatch(
+      list(value = withCallingHandlers(one_run(i), warning = keep, message = keep)),
+      error = function(e) {
+        stopped <<- TRUE
+        list(error = e)
+      })
+    out$said <- said
+    out
+  }
+}
+
+#' A worker's report, raised in this session; the run's result otherwise
+#' @noRd
+raise_run <- function(o) {
+  # a worker killed outright (out of memory, say) returns nothing usable
+  if (!is.list(o)) {
+    abm_abort("A parallel worker died without a result; try fewer {.arg cores}.",
+              class = "tidyABM_worker_died")
+  }
+  for (cnd in o$said) if (inherits(cnd, "warning")) warning(cnd) else message(cnd)
+  if (!is.null(o$error)) stop(o$error)
+  o$value
+}
+
+#' A pool of R sessions for a parallel sweep, for where forking is not possible
+#'
+#' Windows has no `fork()`, so there `abm_run(cores = k)` starts `k` PSOCK
+#' workers once per sweep (`options(tidyABM.psock = TRUE)` forces the same pool
+#' elsewhere, which is how the tests exercise it). Each worker gets the caller's
+#' library paths, attached packages, `tidyABM.*` options and the global
+#' workspace, so a model whose functions live there runs as it does here; then
+#' the runs go out. Every run reseeds from its own seed, so the results are
+#' those of `cores = 1`.
+#' @noRd
+psock_pool <- function(workers) {
+  cl <- parallel::makePSOCKcluster(workers)
+  ready <- FALSE
+  on.exit(if (!ready) parallel::stopCluster(cl))
   opts <- options()
   opts <- opts[startsWith(names(opts), "tidyABM.")]
   parallel::clusterCall(cl, function(libs, pkgs, opts) {
@@ -459,10 +553,6 @@ run_psock <- function(n, one_run, cores) {
   ws <- ls(globalenv(), all.names = TRUE)
   ws <- ws[ws != ".Random.seed"]
   if (length(ws)) parallel::clusterExport(cl, ws, envir = globalenv())
-  tryCatch(
-    parallel::parLapply(cl, seq_len(n), function(i) {
-      tryCatch(one_run(i), error = function(e) structure(conditionMessage(e), class = "try-error",
-                                                         condition = e))
-    }),
-    error = function(e) vector("list", n))
+  ready <- TRUE
+  cl
 }

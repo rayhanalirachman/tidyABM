@@ -294,20 +294,84 @@ test_that("params must be arguments of the function, and it must return a model"
 test_that("a parallel sweep returns exactly the serial result", {
   go <- function(..., seed = 1) abm_run(econ(), give, ticks = 3, reps = 3,
                                         seed = seed, params = list(step = 1:2), ...)
-  expect_identical(go(cores = 2), go())
+  expect_identical(go(cores = 2), go(cores = 1))
   # no seed: each run's seed comes from the caller's stream, so cores still
   # cannot change the result
   expect_identical(withr::with_seed(5, go(cores = 2, seed = NULL)),
-                   withr::with_seed(5, go(seed = NULL)))
+                   withr::with_seed(5, go(cores = 1, seed = NULL)))
 })
 
 test_that("a function model runs in parallel, and a failed check surfaces", {
   r <- function(...) abm_run(world, count, ticks = 1, reps = 2, seed = 7,
                              record = "globals", params = list(net = "poisson"), ...)
-  expect_identical(r(cores = 2), r())
+  expect_identical(r(cores = 2), r(cores = 1))
   m <- abm_setup(agents = abm_agents(n = 5, m = 10))
   expect_error(abm_run(m, give, ticks = 1, reps = 2, cores = 2,
                        checks = list(no = ~FALSE)), class = "tidyABM_check_failed")
+})
+
+test_that("a parallel sweep raises the runs' warnings, messages and first error", {
+  loud <- abm_go(abm_rules(m ~ {
+    message("m is ", m[[1]])
+    warning("w is ", m[[1]])
+    if (m[[1]] > 1) stop("too big at ", m[[1]])
+    m
+  }))
+  heard <- function(cores, k) {
+    said <- character()
+    err <- tryCatch(withCallingHandlers({
+      abm_run(function(k) abm_setup(agents = abm_agents(n = 2, m = k)), loud, ticks = 1,
+              params = list(k = k), seed = 1, cores = cores)
+      NULL
+    }, warning = function(w) {
+      said <<- c(said, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }, message = function(m) {
+      said <<- c(said, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    }), error = conditionMessage)
+    list(said, err)
+  }
+  expect_identical(heard(2, c(0, 1, 1, 0)), heard(1, c(0, 1, 1, 0)))
+  # runs 2 and 3 both fail: the earlier one is reported, whichever worker had it
+  expect_identical(heard(2, c(0, 2, 3, 0)), heard(1, c(0, 2, 3, 0)))
+})
+
+test_that("a parallel sweep moves the progress bar, and changes nothing else", {
+  steps <- integer()
+  testthat::local_mocked_bindings(
+    cli_progress_update = function(inc = NULL, ..., id = NULL) {
+      steps <<- c(steps, as.integer(inc %||% 1L))
+      invisible(id)
+    }, .package = "cli")
+  sweep <- function(cores, progress = TRUE) {
+    abm_run(econ(), give, ticks = 2, reps = 7, seed = 3, cores = cores, progress = progress)
+  }
+  quiet <- sweep(1, FALSE)
+  expect_identical(steps, integer())
+  expect_identical(sweep(1), quiet)
+  expect_identical(steps, rep(1L, 7))
+  steps <- integer()
+  expect_identical(sweep(2), quiet)
+  expect_identical(sum(steps), 7L)
+  expect_gt(length(steps), 1L) # it moves before the sweep is over
+  # no bar, no batches: the runs are shared out once
+  steps <- integer()
+  expect_identical(sweep(2, FALSE), quiet)
+  expect_identical(steps, integer())
+})
+
+test_that("cores defaults to two, and to one where forking is no default", {
+  withr::local_options(tidyABM.cores = NULL, mc.cores = NULL)
+  forks <- .Platform$OS.type == "unix" && .Platform$GUI == "X11"
+  two <- if (forks) 2L else 1L
+  expect_identical(default_cores(), two)
+  withr::with_options(list(mc.cores = 3L), expect_identical(default_cores(), 3L))
+  withr::with_options(list(mc.cores = 3L, tidyABM.cores = 1),
+                      expect_identical(default_cores(), 1))
+  withr::with_options(list(tidyABM.cores = 0),
+                      expect_error(abm_run(econ(), give, ticks = 1),
+                                   class = "tidyABM_bad_cores"))
 })
 
 test_that("cores must be a whole number or \"max\"", {

@@ -206,6 +206,66 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
             };
             Node::Vec1(v, vec![arg(1)?])
         }
+        "match" | "duplicated" => {
+            // a literal `nomatch` / `fromLast`
+            let lit = l.get_by_index(if op == "match" { 3 } else { 2 });
+            let lit = lit.ok_or_else(|| bad("match literal"))?.0;
+            let v = if op == "match" {
+                Vec1::Match(
+                    store::numbers_of::<i32>(lit, rapi::INTSXP)?.ok_or_else(|| bad("nomatch"))?[0],
+                )
+            } else {
+                Vec1::Duplicated(logicals_of(lit)?.first() == Some(&1))
+            };
+            let k = if op == "match" { 3 } else { 2 };
+            Node::Vec1(v, (1..k).map(arg).collect::<savvy::Result<Vec<_>>>()?)
+        }
+        "sin" => Node::Math(MathFn::Sin, boxed(1)?),
+        "cos" => Node::Math(MathFn::Cos, boxed(1)?),
+        "tanh" => Node::Math(MathFn::Tanh, boxed(1)?),
+        "union" | "intersect" | "setdiff" | "as_lgl" | "numeric" | "integer" => {
+            let v = match op.as_str() {
+                "union" => Vec1::Union,
+                "intersect" => Vec1::Intersect,
+                "setdiff" => Vec1::Setdiff,
+                "as_lgl" => Vec1::AsLogical,
+                "numeric" => Vec1::Zeros(false),
+                _ => Vec1::Zeros(true),
+            };
+            Node::Vec1(v, (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?)
+        }
+        "tabulate" | "rep" => {
+            // the arguments given (`NULL`: not given) and which they are
+            let mut given = Vec::new();
+            let mut args = vec![arg(1)?];
+            for i in 2..l.len() {
+                let a = l.get_by_index(i).ok_or_else(|| bad("rep argument"))?;
+                given.push(!a.is_null());
+                if !a.is_null() {
+                    args.push(decode(a.0)?);
+                }
+            }
+            let g = |i: usize| given.get(i).copied().unwrap_or(false);
+            let v = if op == "rep" {
+                Vec1::Rep(g(0), g(1), g(2))
+            } else {
+                Vec1::Tabulate(g(0))
+            };
+            Node::Vec1(v, args)
+        }
+        "pdist" => {
+            let k = l.get_by_index(1).ok_or_else(|| bad("pdist kind"))?.0;
+            let k = store::numbers_of::<i32>(k, rapi::INTSXP)?.ok_or_else(|| bad("pdist kind"))?;
+            let flag = |i: usize| -> savvy::Result<bool> {
+                let v = logicals_of(l.get_by_index(i).ok_or_else(|| bad("pdist flag"))?.0)?;
+                Ok(v.first() == Some(&1))
+            };
+            let kind = u8::try_from(k[0]).map_err(|_| bad("pdist kind"))?;
+            Node::Vec1(
+                Vec1::Dist(kind, flag(2)?, flag(3)?),
+                (4..7).map(arg).collect::<savvy::Result<Vec<_>>>()?,
+            )
+        }
         "any" => Node::AnyAll(true, false, boxed(1)?),
         "any_narm" => Node::AnyAll(true, true, boxed(1)?),
         "all" => Node::AnyAll(false, false, boxed(1)?),
@@ -417,12 +477,17 @@ impl Host for RHost<'_> {
             MathFn::Exp => b"exp\0",
             MathFn::Log => b"log\0",
             MathFn::Sqrt => b"sqrt\0",
+            MathFn::Sin => b"sin\0",
+            MathFn::Cos => b"cos\0",
+            MathFn::Tanh => b"tanh\0",
         };
         match call_math(name, x) {
             Ok(v) => Ok(v),
             Err(e) => {
                 self.err = Some(e);
-                Err(Decline("an R condition in exp()/log()/sqrt()"))
+                Err(Decline(
+                    "an R condition in exp()/log()/sqrt()/sin()/cos()/tanh()",
+                ))
             }
         }
     }
@@ -557,6 +622,21 @@ impl Host for RHost<'_> {
             Ok(Vals::Int(Cow::Owned(v.iter().map(|&x| x as i32).collect())))
         } else {
             Ok(Vals::Dbl(Cow::Owned(v)))
+        }
+    }
+    fn nan(&self) -> f64 {
+        // SAFETY: reading a static of R's.
+        unsafe { rapi::R_NaN }
+    }
+    fn dist(&self, kind: u8, x: f64, a: f64, b: f64, lower: bool, log: bool) -> f64 {
+        let (lo, lg) = (lower as std::os::raw::c_int, log as std::os::raw::c_int);
+        // SAFETY: Rmath's distribution functions are pure computations.
+        unsafe {
+            match kind {
+                0 => rapi::Rf_pnorm5(x, a, b, lo, lg),
+                1 => rapi::Rf_qnorm5(x, a, b, lo, lg),
+                _ => rapi::Rf_plogis(x, a, b, lo, lg),
+            }
         }
     }
 }

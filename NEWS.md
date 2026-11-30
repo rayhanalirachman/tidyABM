@@ -8,9 +8,19 @@
   `min()`/`max()` with `na.rm` now run natively in the Rust evaluator.
   `var()` (`na.rm`, or `var(x, y)`), `quantile()` (`probs`, `na.rm`, `names`)
   and `log(x, base)` compile too, the values computed by R's own functions.
+* `match()` (`nomatch`), `duplicated()` (`fromLast`), `union()`,
+  `intersect()` and `setdiff()` (base's, or the ones dplyr exports),
+  `tabulate()` (`nbins`), `as.logical()`, `rep()` (`times`, `each`,
+  `length.out`), `numeric()`/`integer()` and `pnorm()`/`qnorm()`/`plogis()`
+  (`mean`/`sd`, `location`/`scale`, `lower.tail`, `log.p`; R's Rmath code) run
+  natively too, for numbers (`rep()` also for strings); `sin()`, `cos()` and
+  `tanh()` compile, computed by R's own functions.
 * Results are R's bit for bit; any other form or data (strings, `NA`s in
   `sort()`, a fractional `n`, `quantile()` with `type =`, `sort(na.last = TRUE)`,
-  a `quantile()` whose names R would keep in a global or a measure) stays with R.
+  a `quantile()` whose names R would keep in a global or a measure, `match()`
+  of strings or with `incomparables`, a fractional `rep()` count, a `nomatch`
+  or flag that is not a literal, `sin(Inf)` and other values where R warns)
+  stays with R.
 
 ## `abm_run()` returns two tables
 

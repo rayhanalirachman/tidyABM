@@ -205,6 +205,10 @@ lost accuracy for large operands: found by the property test). A guarded functio
 (a closure) takes arguments of any length, R recycling them; an unguarded one only
 arguments of length 1 or `n`. A fixed form of a function (`var(x, na.rm = TRUE)`,
 `quantile(x, p, names = FALSE)`) is a function in `rx_call_made`.
+A distribution function is Rmath's own, reached per element through
+`Host::dist()` (`pnorm`, `qnorm`, `plogis`); `sin`/`cos`/`tanh` are R's own,
+called back like `exp` (`MathFn`): the platform's C `sin()` differs from R's in the
+last bit for small arguments on macOS arm64.
 
 Adding a function to the grammar: add it to `rx_fns()` and `rx_compile()` (R), to
 `decode()` (`src/rust/src/expr.rs`) and to `Node`/`eval()` in

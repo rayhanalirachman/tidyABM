@@ -100,6 +100,9 @@ pub enum MathFn {
     Exp,
     Log,
     Sqrt,
+    Sin,
+    Cos,
+    Tanh,
 }
 
 /// Group 1's vector functions (one `Node::Vec1` each).
@@ -118,12 +121,46 @@ pub enum Vec1 {
     Order(bool, u8),
     /// `prod(x, na.rm =)`
     Prod(bool),
+    /// group 2: `match(x, table, nomatch =)`
+    Match(i32),
+    /// `duplicated(x, fromLast =)`
+    Duplicated(bool),
+    /// `union(x, y)`, `intersect(x, y)`, `setdiff(x, y)`
+    Union,
+    Intersect,
+    Setdiff,
+    /// `tabulate(bin)`, `tabulate(bin, nbins)` (`true`)
+    Tabulate(bool),
+    /// `as.logical(x)` of numbers
+    AsLogical,
+    /// `rep(x, ...)`: whether `times`, `length.out`, `each` follow `x`, in that order
+    Rep(bool, bool, bool),
+    /// `numeric(n)` (`false`) / `integer(n)` (`true`)
+    Zeros(bool),
+    /// Rmath's `pnorm` (0), `qnorm` (1), `plogis` (2) of `(x, a, b)`, `lower.tail`, `log.p`
+    Dist(u8, bool, bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Red {
     Sum,
     Mean,
+}
+
+impl Vec1 {
+    /// group 2's (out of line in `vec1()`)
+    fn group2(self) -> bool {
+        !matches!(
+            self,
+            Vec1::Rev
+                | Vec1::Head
+                | Vec1::Tail
+                | Vec1::Diff
+                | Vec1::Sort(_)
+                | Vec1::Order(..)
+                | Vec1::Prod(_)
+        )
+    }
 }
 
 /// One node of a compiled formula.
@@ -190,7 +227,7 @@ pub enum Node {
     SampleInt(Box<Node>, Option<Box<Node>>, bool, Option<Box<Node>>),
     /// `rbinom` (0), `rpois` (1), `rexp` (2), `rlnorm` (3); `one` = scalar draw (1 vs n())
     RDist(u8, bool, Box<Node>, Option<Box<Node>>),
-    /// group 1: `rev`, `head`/`tail`, `diff`, `sort`/`order`, `prod` of the arguments
+    /// groups 1 and 2 (`rev`, `sort`, `match`, `rep`, `pnorm`, ...) of the arguments
     Vec1(Vec1, Vec<Node>),
 }
 
@@ -205,7 +242,7 @@ pub trait Host {
     fn str_ascii(&self, s: usize) -> bool;
     /// `runif(n)` from R's generator.
     fn runif(&mut self, n: usize) -> Result<Vec<f64>, Decline>;
-    /// R's own `exp(x)`, `log(x)`, `sqrt(x)`.
+    /// R's own `exp(x)`, `log(x)`, `sqrt(x)`, `sin(x)`, `cos(x)`, `tanh(x)`.
     fn math(&mut self, f: MathFn, x: &[f64]) -> Result<Vec<f64>, Decline>;
     /// `sum(x)` and `mean(x)` of doubles, accumulated as R does (long double).
     fn sum(&self, x: &[f64]) -> f64;
@@ -234,6 +271,10 @@ pub trait Host {
     ) -> Result<Vec<i32>, Decline>;
     /// Rmath variate draws: 0 `rbinom(a, b)`, 1 `rpois(a)`, 2 `rexp(a)`, 3 `rlnorm(a, b)`.
     fn rdist(&mut self, kind: u8, a: f64, b: f64, n: usize) -> Result<Vals<'static>, Decline>;
+    /// R's `NaN` (`R_NaN`), read at run time.
+    fn nan(&self) -> f64;
+    /// Rmath at one point: 0 `pnorm(x, a, b)`, 1 `qnorm(x, a, b)`, 2 `plogis(x, a, b)`.
+    fn dist(&self, kind: u8, x: f64, a: f64, b: f64, lower: bool, log: bool) -> f64;
 }
 
 type R<T> = Result<T, Decline>;
@@ -402,6 +443,13 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             let x = as_dbl(eval(x, inputs, n, h)?, h.na_real())?;
             if matches!(f, MathFn::Log | MathFn::Sqrt) && x.iter().any(|&v| v < 0.0) {
                 return Err(Decline("log() or sqrt() of a negative number warns"));
+            }
+            if matches!(f, MathFn::Sin | MathFn::Cos) && x.iter().any(|v| v.is_infinite()) {
+                return Err(Decline("sin() or cos() of an infinite value warns"));
+            }
+            if x.is_empty() {
+                // (R's empty vector has no data pointer to copy from)
+                return Ok(Vals::Dbl(Cow::Owned(Vec::new())));
             }
             Ok(Vals::Dbl(Cow::Owned(h.math(*f, &x)?)))
         }
@@ -706,6 +754,9 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
 
 /// Group 1 over evaluated arguments: `x` first, then `n` / `lag, differences`.
 fn vec1<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
+    if op.group2() {
+        return vec2(op, vals, h);
+    }
     let x = vals.remove(0);
     let len = x.len();
     match op {
@@ -764,7 +815,458 @@ fn vec1<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
             let v = as_dbl(x, h.na_real())?;
             Ok(Vals::Dbl(Cow::Owned(vec![h.prod(&v, na_rm)])))
         }
+        _ => unreachable!("group 2 is vec2()'s"),
     }
+}
+
+/// Group 2 over evaluated arguments, `x` first.
+#[inline(never)]
+fn vec2<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
+    let x = vals.remove(0);
+    let na = h.na_real();
+    let na_low = na.to_bits() & 0xFFFF_FFFF;
+    match op {
+        Vec1::Match(nomatch) => {
+            let t = vals.remove(0);
+            let dbl = num_rank(&x, &t)? == 2;
+            let tk = num_keys(&t, dbl, na_low)?;
+            let mut first = FirstAt::new(tk.len())?;
+            for (i, &k) in tk.iter().enumerate() {
+                first.insert(k, i as u32);
+            }
+            let xk = num_keys(&x, dbl, na_low)?;
+            Ok(Vals::Int(Cow::Owned(
+                xk.iter()
+                    .map(|&k| first.get(k).map_or(nomatch, |i| i as i32 + 1))
+                    .collect(),
+            )))
+        }
+        Vec1::Duplicated(from_last) => {
+            let k = num_keys(&x, num_rank(&x, &x)? == 2, na_low)?;
+            let mut first = FirstAt::new(k.len())?;
+            let mut out = vec![0; k.len()];
+            let mut see = |i: usize| out[i] = (first.insert(k[i], i as u32) != i as u32) as i32;
+            if from_last {
+                (0..k.len()).rev().for_each(&mut see);
+            } else {
+                (0..k.len()).for_each(&mut see);
+            }
+            Ok(Vals::Lgl(Cow::Owned(out)))
+        }
+        Vec1::Union | Vec1::Intersect | Vec1::Setdiff => set_op(op, x, vals.remove(0), h),
+        Vec1::Tabulate(has_nbins) => {
+            // as.integer(bin) (R errs on logicals, warns out of range), then the counts
+            // of 1..nbins, nbins by default the largest bin (at least 1)
+            let bins: Cow<[i32]> = match x {
+                Vals::Int(v) => v,
+                Vals::Dbl(v) => Cow::Owned(dbl_to_int(&v)?),
+                _ => return Err(Decline("tabulate() of other than numbers")),
+            };
+            let nbins = if has_nbins {
+                let t = match &vals[0] {
+                    Vals::Int(v) if v.len() == 1 && v[0] != NA_INT => f64::from(v[0]),
+                    Vals::Dbl(v) if v.len() == 1 && v[0] <= i32::MAX as f64 => v[0].trunc(),
+                    _ => return Err(Decline("tabulate() nbins that is not one number")),
+                };
+                if t < 0.0 {
+                    return Err(Decline("tabulate() nbins that is negative or NA (R errs)"));
+                }
+                t as usize
+            } else {
+                bins.iter().fold(1, |m, &b| m.max(b)) as usize
+            };
+            let mut out = vec![0i32; nbins];
+            for &b in bins.iter() {
+                if b >= 1 && b as usize <= nbins {
+                    out[b as usize - 1] += 1;
+                }
+            }
+            Ok(Vals::Int(Cow::Owned(out)))
+        }
+        Vec1::AsLogical => Ok(Vals::Lgl(match x {
+            Vals::Lgl(v) => v,
+            Vals::Int(v) => Cow::Owned(
+                v.iter()
+                    .map(|&e| if e == NA_INT { e } else { (e != 0) as i32 })
+                    .collect(),
+            ),
+            Vals::Dbl(v) => Cow::Owned(
+                v.iter()
+                    .map(|&e| {
+                        if e.is_nan() {
+                            NA_INT
+                        } else {
+                            (e != 0.0) as i32
+                        }
+                    })
+                    .collect(),
+            ),
+            Vals::Str(_) => return Err(Decline("as.logical() of strings")),
+        })),
+        Vec1::Rep(times, len_out, each) => rep(x, times, len_out, each, vals, h),
+        Vec1::Zeros(int) => {
+            let k = whole(&x, 0.0)?;
+            Ok(if int {
+                Vals::Int(Cow::Owned(vec![0; k]))
+            } else {
+                Vals::Dbl(Cow::Owned(vec![0.0; k]))
+            })
+        }
+        Vec1::Dist(kind, lower, log) => {
+            let x = as_dbl(x, na)?;
+            let a = as_dbl(vals.remove(0), na)?;
+            let b = as_dbl(vals.remove(0), na)?;
+            if x.is_empty() || a.is_empty() || b.is_empty() {
+                return Ok(Vals::Dbl(Cow::Owned(Vec::new())));
+            }
+            let m = common_len(&[x.len(), a.len(), b.len()])?;
+            let is_na = |v: f64| v.is_nan() && (v.to_bits() & 0xFFFF_FFFF) == na_low;
+            let mut out = Vec::with_capacity(m);
+            for i in 0..m {
+                let (xi, ai, bi) = (at(&x, i), at(&a, i), at(&b, i));
+                if xi.is_nan() || ai.is_nan() || bi.is_nan() {
+                    // an NA anywhere gives NA, else R's NaN
+                    out.push(if is_na(xi) || is_na(ai) || is_na(bi) {
+                        na
+                    } else {
+                        h.nan()
+                    });
+                    continue;
+                }
+                let r = h.dist(kind, xi, ai, bi, lower, log);
+                if r.is_nan() {
+                    return Err(Decline("pnorm()/qnorm()/plogis() made NaN (R warns)"));
+                }
+                out.push(r);
+            }
+            Ok(Vals::Dbl(Cow::Owned(out)))
+        }
+        _ => unreachable!("group 1 is vec1()'s"),
+    }
+}
+
+/// The type `match()` compares `x` and `y` in: 1 integer (logicals too), 2 double.
+fn num_rank(x: &Vals, y: &Vals) -> R<u8> {
+    if matches!(x, Vals::Str(_)) || matches!(y, Vals::Str(_)) {
+        return Err(Decline("match()/duplicated()/set operations of strings"));
+    }
+    Ok(x.rank().max(y.rank()).max(1))
+}
+
+/// Each value of `v` as a key equal for the values R's `match()` finds equal: in
+/// doubles (`dbl`) `-0` is `0`, every `NA` one key and every other `NaN` another.
+fn num_keys(v: &Vals, dbl: bool, na_low: u64) -> R<Vec<u64>> {
+    const KEY_NA: u64 = 0x7ff0_0000_0000_07a2;
+    const KEY_NAN: u64 = 0x7ff8_0000_0000_0000;
+    let key = |e: f64| {
+        if e.is_nan() {
+            if e.to_bits() & 0xFFFF_FFFF == na_low {
+                KEY_NA
+            } else {
+                KEY_NAN
+            }
+        } else if e == 0.0 {
+            0
+        } else {
+            e.to_bits()
+        }
+    };
+    Ok(match v {
+        Vals::Dbl(x) => x.iter().map(|&e| key(e)).collect(),
+        Vals::Int(x) | Vals::Lgl(x) if dbl => x
+            .iter()
+            .map(|&e| {
+                if e == NA_INT {
+                    KEY_NA
+                } else {
+                    key(f64::from(e))
+                }
+            })
+            .collect(),
+        Vals::Int(x) | Vals::Lgl(x) => x.iter().map(|&e| u64::from(e as u32)).collect(),
+        Vals::Str(_) => return Err(Decline("match() of strings")),
+    })
+}
+
+/// The first position kept for each key: open addressing, linear probing.
+struct FirstAt {
+    shift: u32,
+    slots: Vec<(u64, u32)>,
+}
+
+impl FirstAt {
+    const EMPTY: u32 = u32::MAX;
+
+    fn new(n: usize) -> R<Self> {
+        if n >= (u32::MAX / 2) as usize {
+            return Err(Decline("match() of a long vector"));
+        }
+        let cap = (2 * n).next_power_of_two().max(16);
+        Ok(FirstAt {
+            shift: 64 - cap.trailing_zeros(),
+            slots: vec![(0, Self::EMPTY); cap],
+        })
+    }
+
+    #[inline]
+    fn slot(&self, k: u64) -> usize {
+        (k.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> self.shift) as usize
+    }
+
+    /// The position kept for `k`, keeping `i` if it had none.
+    #[inline]
+    fn insert(&mut self, k: u64, i: u32) -> u32 {
+        let mask = self.slots.len() - 1;
+        let mut s = self.slot(k);
+        loop {
+            let (key, at) = self.slots[s];
+            if at == Self::EMPTY {
+                self.slots[s] = (k, i);
+                return i;
+            }
+            if key == k {
+                return at;
+            }
+            s = (s + 1) & mask;
+        }
+    }
+
+    #[inline]
+    fn get(&self, k: u64) -> Option<u32> {
+        let mask = self.slots.len() - 1;
+        let mut s = self.slot(k);
+        loop {
+            let (key, at) = self.slots[s];
+            if at == Self::EMPTY {
+                return None;
+            }
+            if key == k {
+                return Some(at);
+            }
+            s = (s + 1) & mask;
+        }
+    }
+}
+
+/// `union()`, `intersect()`, `setdiff()` (R 4.x): the unique values of `x` (and
+/// of `y` for a union) kept or dropped by whether `y` (`x`) has them, in the
+/// common type (`x`'s for `setdiff()`).
+fn set_op<'a>(op: Vec1, x: Vals<'a>, y: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {
+    let na_low = h.na_real().to_bits() & 0xFFFF_FFFF;
+    let to = num_rank(&x, &y)?;
+    let to = if x.rank() == 0 && y.rank() == 0 {
+        0
+    } else {
+        to
+    };
+    let (xk, yk) = (
+        num_keys(&x, to == 2, na_low)?,
+        num_keys(&y, to == 2, na_low)?,
+    );
+    let mut sx = FirstAt::new(xk.len())?;
+    let ux = (0..xk.len()).filter(|&i| sx.insert(xk[i], i as u32) == i as u32);
+    let ux: Vec<usize> = ux.collect();
+    let mut sy = FirstAt::new(yk.len())?;
+    for (i, &k) in yk.iter().enumerate() {
+        sy.insert(k, i as u32);
+    }
+    Ok(match op {
+        Vec1::Union => {
+            let uy = (0..yk.len())
+                .filter(|&i| sy.get(yk[i]) == Some(i as u32) && sx.get(yk[i]).is_none());
+            let (a, b) = (cast(x, to, h)?, cast(y, to, h)?);
+            let (a, b) = (pick_rows(&a, ux.into_iter()), pick_rows(&b, uy));
+            match (a, b) {
+                (Vals::Lgl(mut a), Vals::Lgl(b)) => {
+                    a.to_mut().extend_from_slice(&b);
+                    Vals::Lgl(a)
+                }
+                (Vals::Int(mut a), Vals::Int(b)) => {
+                    a.to_mut().extend_from_slice(&b);
+                    Vals::Int(a)
+                }
+                (Vals::Dbl(mut a), Vals::Dbl(b)) => {
+                    a.to_mut().extend_from_slice(&b);
+                    Vals::Dbl(a)
+                }
+                _ => unreachable!("cast to one type"),
+            }
+        }
+        Vec1::Intersect => {
+            let keep = ux.into_iter().filter(|&i| sy.get(xk[i]).is_some());
+            cast(pick_rows(&x, keep), to, h)?
+        }
+        _ => pick_rows(&x, ux.into_iter().filter(|&i| sy.get(xk[i]).is_none())),
+    })
+}
+
+/// `as.integer()` of doubles (`NaN` to `NA`); out of range, where R warns, declines.
+fn dbl_to_int(v: &[f64]) -> R<Vec<i32>> {
+    v.iter()
+        .map(|&d| {
+            if d.is_nan() {
+                return Ok(NA_INT);
+            }
+            let t = d.trunc();
+            if !(-2147483647.0..=2147483647.0).contains(&t) {
+                return Err(Decline("as.integer() out of range (R warns)"));
+            }
+            Ok(t as i32)
+        })
+        .collect()
+}
+
+/// Counts for `rep()`: whole numbers `>= 0`, not `NA` (R errs, or truncates
+/// fractions and reads logicals: left to it).
+fn counts(v: &Vals) -> R<Vec<u64>> {
+    let bad = || Decline("a rep() count that is not a whole number >= 0");
+    match v {
+        Vals::Int(x) => x
+            .iter()
+            .map(|&e| if e < 0 { Err(bad()) } else { Ok(e as u64) })
+            .collect(),
+        Vals::Dbl(x) => x
+            .iter()
+            .map(|&e| {
+                if e >= 0.0 && e.fract() == 0.0 && e <= 4.5e15 {
+                    Ok(e as u64)
+                } else {
+                    Err(bad())
+                }
+            })
+            .collect(),
+        _ => Err(bad()),
+    }
+}
+
+/// `x`'s values each `e` times, over and over, `m` of them: without `each`,
+/// copied in doubling blocks (R's own `rep()` is a copy loop as fast).
+fn rep_rows<'a>(x: &Vals, e: u128, m: u128) -> Vals<'a> {
+    fn tile<T: Copy>(v: &[T], m: usize) -> Vec<T> {
+        let mut o = Vec::with_capacity(m);
+        o.extend_from_slice(&v[..v.len().min(m)]);
+        while o.len() < m && !o.is_empty() {
+            let k = o.len().min(m - o.len());
+            o.extend_from_within(..k);
+        }
+        o
+    }
+    if e != 1 {
+        return pick_rows(x, cycle_rows(x.len(), e, m));
+    }
+    let m = m as usize;
+    match x {
+        Vals::Lgl(v) => Vals::Lgl(Cow::Owned(tile(v, m))),
+        Vals::Int(v) => Vals::Int(Cow::Owned(tile(v, m))),
+        Vals::Dbl(v) => Vals::Dbl(Cow::Owned(tile(v, m))),
+        Vals::Str(v) => Vals::Str(Cow::Owned(tile(v, m))),
+    }
+}
+
+/// The first `m` of `0..len`, each `e` times, over and over (counted, not divided:
+/// a `u128` division per row is slower than R's `rep()`).
+fn cycle_rows(len: usize, e: u128, m: u128) -> impl Iterator<Item = usize> {
+    let (mut j, mut c) = (0usize, 0u128);
+    (0..m as usize).map(move |_| {
+        let r = j;
+        c += 1;
+        if c == e {
+            c = 0;
+            j += 1;
+            if j == len {
+                j = 0;
+            }
+        }
+        r
+    })
+}
+
+/// `rep(x, times, length.out, each)` with the arguments given (in that order in
+/// `args`): each value `each` times, then the whole `length.out` long (`NA`
+/// past an empty one; an `NA`/`NaN` `length.out` is none), else `times` over (one
+/// count, or one per value).
+fn rep<'a>(
+    x: Vals<'a>,
+    times: bool,
+    len_out: bool,
+    each: bool,
+    mut args: Vec<Vals<'a>>,
+    h: &dyn Host,
+) -> R<Vals<'a>> {
+    const MAX: u128 = i32::MAX as u128;
+    let t = if times { Some(args.remove(0)) } else { None };
+    let lo = if len_out { Some(args.remove(0)) } else { None };
+    let e = if each {
+        match &counts(&args.remove(0))?[..] {
+            [k] => *k as u128,
+            _ => return Err(Decline("rep() each of other than one value (R warns)")),
+        }
+    } else {
+        1
+    };
+    let lo = match lo {
+        Some(Vals::Lgl(v)) if v.len() == 1 && v[0] == NA_INT => None,
+        Some(Vals::Int(v)) if v.len() == 1 && v[0] == NA_INT => None,
+        Some(Vals::Dbl(v)) if v.len() == 1 && v[0].is_nan() => None,
+        Some(v) => match &counts(&v)?[..] {
+            [k] => Some(*k as u128),
+            _ => {
+                return Err(Decline(
+                    "rep() length.out of other than one value (R warns)",
+                ))
+            }
+        },
+        None => None,
+    };
+    let len = x.len() as u128;
+    let base = len * e; // the values each repeated
+    if let Some(m) = lo {
+        if m > MAX {
+            return Err(Decline("rep() of a long vector"));
+        }
+        if base == 0 && len > 0 && m > 0 {
+            return Err(Decline("rep() each = 0 with length.out (R errs)"));
+        }
+        if base == 0 {
+            let k = Konst::Lgl(NA_INT);
+            let na = match x {
+                Vals::Lgl(_) => k,
+                Vals::Int(_) => Konst::Int(NA_INT),
+                Vals::Dbl(_) => Konst::Dbl(h.na_real()),
+                Vals::Str(_) => Konst::Str(h.na_str()),
+            };
+            return Ok(match na {
+                Konst::Lgl(v) => Vals::Lgl(Cow::Owned(vec![v; m as usize])),
+                Konst::Int(v) => Vals::Int(Cow::Owned(vec![v; m as usize])),
+                Konst::Dbl(v) => Vals::Dbl(Cow::Owned(vec![v; m as usize])),
+                Konst::Str(v) => Vals::Str(Cow::Owned(vec![v; m as usize])),
+            });
+        }
+        return Ok(rep_rows(&x, e, m));
+    }
+    let t = match t {
+        Some(t) => counts(&t)?,
+        None => vec![1],
+    };
+    if t.len() == 1 && base != 1 {
+        let m = base * t[0] as u128;
+        if m > MAX {
+            return Err(Decline("rep() of a long vector"));
+        }
+        return Ok(rep_rows(&x, e, m));
+    }
+    if t.len() as u128 != base {
+        return Err(Decline("rep() times of the wrong length (R errs)"));
+    }
+    if t.iter().map(|&k| k as u128).sum::<u128>() > MAX {
+        return Err(Decline("rep() of a long vector"));
+    }
+    let e = e as usize; // (`len * e` is `t`'s length)
+    let rows = (0..x.len()).flat_map(|j| {
+        let t = &t;
+        (0..e).flat_map(move |c| std::iter::repeat(j).take(t[j * e + c] as usize))
+    });
+    Ok(pick_rows(&x, rows))
 }
 
 /// `x[rows]` as a new vector of `x`'s type.
@@ -1904,6 +2406,9 @@ mod tests {
                     MathFn::Exp => v.exp(),
                     MathFn::Log => v.ln(),
                     MathFn::Sqrt => v.sqrt(),
+                    MathFn::Sin => v.sin(),
+                    MathFn::Cos => v.cos(),
+                    MathFn::Tanh => v.tanh(),
                 })
                 .collect())
         }
@@ -1943,6 +2448,17 @@ mod tests {
             _prob: &[f64],
         ) -> R<Vec<i32>> {
             self.unif_index(n as f64, size)
+        }
+        fn nan(&self) -> f64 {
+            f64::NAN
+        }
+        fn dist(&self, kind: u8, x: f64, a: f64, b: f64, _lower: bool, _log: bool) -> f64 {
+            // a stand-in: the logistic distribution function (kind 1 makes NaN)
+            if kind == 1 {
+                f64::NAN
+            } else {
+                1.0 / (1.0 + (-(x - a) / b).exp())
+            }
         }
         fn rdist(&mut self, kind: u8, a: f64, _b: f64, n: usize) -> R<Vals<'static>> {
             let v: Vec<f64> = self.draws.drain(..n).map(|u| a + u).collect();
@@ -2188,6 +2704,122 @@ mod tests {
             Ok(Vals::Int(v)) => assert_eq!(v.into_owned(), [4, 2, 1, 3]),
             _ => panic!("not an integer vector"),
         }
+    }
+
+    #[test]
+    fn group2_sets_rep_tabulate_dist() {
+        let h = Plain { draws: vec![] };
+        let d = |v: Vec<f64>| Vals::Dbl(Cow::Owned(v));
+        let i = |v: Vec<i32>| Vals::Int(Cow::Owned(v));
+        let ints = |v: Vals| match v {
+            Vals::Int(x) | Vals::Lgl(x) => x.into_owned(),
+            other => panic!("{other:?}"),
+        };
+        let dbls = |v: Vals| match v {
+            Vals::Dbl(x) => x.iter().map(|e| e.to_bits()).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        // NA matches NA only, NaN NaN only, -0 matches 0
+        let x = d(vec![na_real(), f64::NAN, -0.0, 0.0, 1.0, 5.0]);
+        let t = d(vec![f64::NAN, na_real(), 0.0]);
+        assert_eq!(
+            ints(vec2(Vec1::Match(0), vec![x.clone(), t], &h).unwrap()),
+            [2, 1, 3, 3, 0, 0]
+        );
+        assert_eq!(
+            ints(
+                vec2(
+                    Vec1::Match(NA_INT),
+                    vec![i(vec![2, NA_INT]), d(vec![2.0])],
+                    &h
+                )
+                .unwrap()
+            ),
+            [1, NA_INT]
+        );
+        assert_eq!(
+            ints(vec2(Vec1::Duplicated(false), vec![x.clone()], &h).unwrap()),
+            [0, 0, 0, 1, 0, 0]
+        );
+        assert_eq!(
+            ints(vec2(Vec1::Duplicated(true), vec![x], &h).unwrap()),
+            [0, 0, 1, 0, 0, 0]
+        );
+        // the first of equal values kept (its bits), the common type
+        let u = vec2(
+            Vec1::Union,
+            vec![d(vec![-0.0, 0.0, 2.0]), i(vec![2, 3, 3])],
+            &h,
+        )
+        .unwrap();
+        assert_eq!(
+            dbls(u),
+            [(-0.0f64).to_bits(), 2f64.to_bits(), 3f64.to_bits()]
+        );
+        let s = vec2(Vec1::Setdiff, vec![i(vec![3, 1, 3, 2]), d(vec![2.0])], &h).unwrap();
+        assert_eq!(ints(s), [3, 1]);
+        let n = vec2(Vec1::Intersect, vec![i(vec![3, 1, 3]), d(vec![3.0])], &h).unwrap();
+        assert_eq!(dbls(n), [3f64.to_bits()]);
+        // as.integer() first, then counts of 1..max
+        let tb = vec2(
+            Vec1::Tabulate(false),
+            vec![d(vec![2.7, -1.0, na_real(), 3.0])],
+            &h,
+        );
+        assert_eq!(ints(tb.unwrap()), [0, 1, 1]);
+        let tb = vec2(Vec1::Tabulate(true), vec![i(vec![1, 2]), d(vec![3.9])], &h);
+        assert_eq!(ints(tb.unwrap()), [1, 1, 0]);
+        assert!(vec2(Vec1::Tabulate(false), vec![d(vec![3e9])], &h).is_err());
+        // rep(): each, then length.out or times
+        let r = |t, l, e, args: Vec<Vals<'static>>| {
+            ints(
+                vec2(
+                    Vec1::Rep(t, l, e),
+                    [vec![i(vec![1, 2, 3])], args].concat(),
+                    &h,
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            r(true, false, true, vec![i(vec![2]), i(vec![2])]),
+            [1, 1, 2, 2, 3, 3, 1, 1, 2, 2, 3, 3]
+        );
+        assert_eq!(r(false, true, false, vec![d(vec![5.0])]), [1, 2, 3, 1, 2]);
+        assert_eq!(
+            r(true, true, false, vec![i(vec![1]), d(vec![f64::NAN])]),
+            [1, 2, 3]
+        );
+        assert_eq!(r(true, false, false, vec![i(vec![0, 2, 1])]), [2, 2, 3]);
+        assert_eq!(
+            r(false, true, true, vec![d(vec![2.0]), d(vec![1e10])]),
+            [1, 1]
+        );
+        assert!(vec2(
+            Vec1::Rep(false, true, true),
+            vec![i(vec![1]), i(vec![2]), i(vec![0])],
+            &h
+        )
+        .is_err());
+        assert!(vec2(
+            Vec1::Rep(true, false, false),
+            vec![i(vec![1, 2]), i(vec![1, 2, 3])],
+            &h
+        )
+        .is_err());
+        // a NaN or NA in: NA if any is NA, else R's NaN; a new NaN declines
+        let p = vec2(
+            Vec1::Dist(0, true, false),
+            vec![d(vec![0.0, f64::NAN]), d(vec![0.0]), i(vec![NA_INT, 1])],
+            &h,
+        );
+        assert_eq!(dbls(p.unwrap()), [na_real().to_bits(), f64::NAN.to_bits()]);
+        assert!(vec2(
+            Vec1::Dist(1, true, false),
+            vec![d(vec![0.5]), d(vec![0.0]), d(vec![1.0])],
+            &h
+        )
+        .is_err());
     }
 
     #[test]

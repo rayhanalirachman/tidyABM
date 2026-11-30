@@ -28,8 +28,14 @@
 # `rev()`, `head()`/`tail()`, `diff()`, `sort()`/`order()` (one key, literal
 # `decreasing`/`na.last`; `sort()` only with `na.last = NA`, declining for values
 # with `NA`), `prod()` and `min()`/`max(na.rm =)` computed natively;
-# `var()`, `quantile()` and `log(x, base)` are R's own. Every function name must
-# find the standard function from the formula's scope.
+# `var()`, `quantile()` and `log(x, base)` are R's own. Group 2, computed natively:
+# `match()` (`nomatch`), `duplicated()` (`fromLast`), `union()`/`intersect()`/
+# `setdiff()` (base's, or the generics dplyr exports), `tabulate()` (`nbins`),
+# `as.logical()`, `rep()` (`times`, `each`, `length.out`), `numeric()`/`integer()`
+# and `pnorm()`/`qnorm()`/`plogis()` (Rmath; `lower.tail`, `log.p`); `sin()`,
+# `cos()`, `tanh()` are R's own, called back as `exp()` is (the C library's `sin()`
+# differs from R's in the last bit). Every function name must find the standard
+# function from the formula's scope.
 
 # The functions the IR takes, and what each name must find (cached per session)
 rx_fns <- function() {
@@ -56,7 +62,13 @@ rx_fns <- function() {
       # group 1
       sort = base::sort, order = base::order, rev = base::rev, prod = base::prod,
       diff = base::diff, head = utils::head, tail = utils::tail,
-      quantile = stats::quantile), rx_call_fns())
+      quantile = stats::quantile,
+      # group 2
+      match = base::match, duplicated = base::duplicated, union = base::union,
+      intersect = base::intersect, setdiff = base::setdiff, tabulate = base::tabulate,
+      as.logical = base::as.logical, rep = base::rep, numeric = base::numeric,
+      integer = base::integer, sin = base::sin, cos = base::cos, tanh = base::tanh,
+      pnorm = stats::pnorm, qnorm = stats::qnorm, plogis = stats::plogis), rx_call_fns())
   }
   .rx_memo$fns
 }
@@ -72,8 +84,17 @@ rx_fn_names <- c(
   "as.double", "min", "max", "log2", "log10", "log1p", "expm1", "median", "sd",
   "which", "which.min", "which.max", "unique", "length", "isTRUE", "bitwAnd",
   "rank", "table", "sort", "order", "rev", "var", "prod", "diff", "head", "tail",
-  "quantile"
+  "quantile", "match", "duplicated", "union", "intersect", "setdiff", "tabulate",
+  "as.logical", "rep", "numeric", "integer", "sin", "cos", "tanh", "pnorm", "qnorm", "plogis"
 )
+
+# the set operations dplyr exports (the generics package's): for the bare vectors
+# the evaluator takes, their default method calls base's
+rx_fn_is <- function(f, got) {
+  identical(got, rx_fns()[[f]]) ||
+    (f %in% c("union", "intersect", "setdiff") && isNamespaceLoaded("generics") &&
+       identical(got, getExportedValue("generics", f)))
+}
 
 rx_draw_heads <- c("runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm")
 rx_rng_heads_ok <- function(heads) {
@@ -263,7 +284,7 @@ rx_ns_head <- function(h) {
   fns <- rx_fns()
   if (!nm %in% names(fns)) return(FALSE)
   f <- tryCatch(getExportedValue(as.character(h[[2]]), nm), error = function(err) NULL)
-  identical(f, fns[[nm]])
+  rx_fn_is(nm, f)
 }
 
 # FR3's constructs, compiled apart from [rx_compile()] so their byte code is only
@@ -272,7 +293,9 @@ rx_ns_head <- function(h) {
 rx_fr3_fns <- c("coalesce", "sum", "mean", "any", "all", "between", "ifelse",
                 "runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm",
                 "c", "rank", "table", "sort", "order", "rev", "prod", "diff", "head",
-                "tail", "quantile", names(rx_call_spec))
+                "tail", "quantile", "match", "duplicated", "union", "intersect", "setdiff",
+                "tabulate", "as.logical", "rep", "numeric", "integer", "sin", "cos", "tanh",
+                "pnorm", "qnorm", "plogis", names(rx_call_spec))
 rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
   if (fn %in% c("coalesce", "between") && !rx_dplyr_ok()) {
     no(paste0("dplyr ", utils::packageVersion("dplyr"), " is outside the verified range"))
@@ -394,7 +417,10 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
   if (fn == "table") no("`table()` other than in `max(table(x))`")
   # (`switch()` and primitives: this runs for every function above, at every compile)
   switch(fn, sort = , order = , rev = , prod = , diff = , head = , tail = , quantile = ,
-         log = return(rx_walk_g1(fn, e, args, nms, walk, no)))
+         log = return(rx_walk_g1(fn, e, args, nms, walk, no)),
+         match = , duplicated = , union = , intersect = , setdiff = , tabulate = ,
+         as.logical = , rep = , numeric = , integer = , sin = , cos = , tanh = ,
+         pnorm = , qnorm = , plogis = return(rx_walk_g2(fn, e, args, nms, walk, no)))
   if ((fn == "min" || fn == "max") && any(nzchar(nms))) {
     # `na.rm` anywhere; any other name is a value to R, left to it
     if (!identical(nms[nzchar(nms)], "na.rm") || all(nzchar(nms))) {
@@ -497,6 +523,68 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
                          named = if (isTRUE(flag(m$names, TRUE))) TRUE))
 }
 
+# group 2: the arguments matched as the R functions match them (a primitive takes
+# its one argument unnamed or as `x`), literal flags and `nomatch`
+rx_walk_g2 <- function(fn, e, args, nms, walk, no) {
+  if (fn %in% c("as.logical", "sin", "cos", "tanh")) {
+    if (length(args) != 1L || !nms %in% c("", "x")) no(paste0("`", fn, "()` with other than one `x`"))
+    return(list(if (fn == "as.logical") "as_lgl" else fn, walk(args[[1]])))
+  }
+  sig <- switch(fn, match = function(x, table, nomatch, incomparables) NULL,
+                duplicated = function(x, incomparables, fromLast, nmax, ...) NULL,
+                union = , intersect = , setdiff = function(x, y) NULL,
+                rep = function(x, times, length.out, each) NULL,
+                rx_fns()[[fn]])
+  m <- tryCatch(as.list(match.call(sig, e, expand.dots = FALSE))[-1], error = function(err) NULL)
+  if (is.null(m) || length(m$...)) no(paste0("`", fn, "()` arguments that do not match"))
+  # (an argument given as `NULL` is not missing: walked, it declines)
+  has <- function(a) a %in% names(m)
+  flag <- function(a, dflt) {
+    v <- if (has(a)) m[[a]] else dflt
+    if (!(isTRUE(v) || isFALSE(v))) no(paste0("`", fn, "()` with a flag that is not a literal TRUE or FALSE"))
+    v
+  }
+  opt <- function(a, dflt = NULL) if (has(a)) walk(m[[a]]) else dflt
+  switch(fn,
+    match = {
+      nm <- if (has("nomatch")) m$nomatch else NA_integer_
+      if (!is.null(m$incomparables) || !has("x") || !has("table") ||
+          !(is.atomic(nm) && length(nm) == 1L && is.null(attributes(nm)) &&
+            (typeof(nm) %in% c("integer", "double") || identical(nm, NA)) &&
+            (is.na(nm) || (nm == trunc(nm) && abs(nm) < .Machine$integer.max)))) {
+        no("`match()` with `incomparables` or a `nomatch` that is not a literal whole number")
+      }
+      list("match", walk(m$x), walk(m$table), as.integer(nm))
+    },
+    duplicated = {
+      if (!has("x") || (has("incomparables") && !isFALSE(m$incomparables)) ||
+          (has("nmax") && !identical(m$nmax, NA))) {
+        no("`duplicated()` with `incomparables` or `nmax`")
+      }
+      list("duplicated", walk(m$x), flag("fromLast", FALSE))
+    },
+    union = , intersect = , setdiff = {
+      if (!has("x") || !has("y")) no(paste0("`", fn, "()` without `x` and `y`"))
+      list(fn, walk(m$x), walk(m$y))
+    },
+    tabulate = {
+      if (!has("bin")) no("`tabulate()` without `bin`")
+      list("tabulate", walk(m$bin), opt("nbins"))
+    },
+    rep = {
+      if (!has("x")) no("`rep()` without `x`")
+      list("rep", walk(m$x), opt("times"), opt("length.out"), opt("each"))
+    },
+    numeric = , integer = list(fn, opt("length", list("const", 0L))),
+    {
+      pn <- names(formals(sig))
+      if (!has(pn[1])) no(paste0("`", fn, "()` without `", pn[1], "`"))
+      list("pdist", match(fn, c("pnorm", "qnorm", "plogis")) - 1L, flag("lower.tail", TRUE),
+           flag("log.p", FALSE), walk(m[[pn[1]]]), opt(pn[2], list("const", 0)),
+           opt(pn[3], list("const", 1)))
+    })
+}
+
 #' Does every function a formula calls find the standard one from `env`?
 #' `n` finds the engine's own (`abm_eval_env()`), `==` may find [group_is()].
 #' @noRd
@@ -504,7 +592,7 @@ rx_heads_ok <- function(heads, env) {
   fns <- rx_fns()
   for (f in setdiff(heads, "n")) {
     got <- get0(f, envir = env, mode = "function")
-    if (!(identical(got, fns[[f]]) || (f == "==" && identical(got, group_is)))) {
+    if (!(rx_fn_is(f, got) || (f == "==" && identical(got, group_is)))) {
       return(FALSE)
     }
   }

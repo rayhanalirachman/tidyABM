@@ -1178,3 +1178,124 @@ test_that("group 1 over empty, one-row and classed inputs, and everywhere a form
   expect_native_agree(mb, abm_go(abm_global(v ~ quantile(x[task == .key], 0.5), .by = j)),
                       "global .by names", native = FALSE)
 })
+
+test_that("group 2 (match, duplicated, set operations, tabulate, rep, sin, pnorm, ...) matches R", {
+  m <- gram_model()
+  native <- list(
+    # NA matches NA only, NaN NaN only, -0 matches 0
+    match = abm_rules(p ~ match(p, c(5, 1, 3)), k ~ match(x, rev(x), nomatch = 0L),
+                      b ~ is.na(match(y, x)), a ~ match(k, p, nomatch = NA)),
+    match_na = abm_global(g ~ sum(match(x, c(NaN, NA, 0)), na.rm = TRUE), t ~ match(k, p, 0)[2]),
+    duplicated = abm_rules(b ~ duplicated(x), p ~ sum(duplicated(k, fromLast = TRUE)) + 0L,
+                           a ~ duplicated(b, fromLast = FALSE)),
+    sets = abm_global(g ~ sum(union(p, k), na.rm = TRUE) + length(intersect(x, p)),
+                      t ~ length(setdiff(y, x)) + sum(union(b, p), na.rm = TRUE) + sum(setdiff(k, p) > 3, na.rm = TRUE)),
+    sets_bits = abm_global(g ~ union(x, -0)[3], t ~ intersect(c(0, -0, NA), x)[1]),
+    tabulate = abm_rules(p ~ tabulate(p)[p], k ~ tabulate(p, nbins = 6)[p] + tabulate(p / 2, 2.5)[1]),
+    as_logical = abm_rules(b ~ as.logical(x), a ~ as.logical(k) | as.logical(b)),
+    rep = abm_rules(x ~ rep(c(1, -0, NA), length.out = n()), p ~ rep(1:5, each = 12),
+                    s ~ rep(head(s, 2), times = 30), b ~ rep(b, len = n())),
+    rep_times = abm_global(g ~ sum(rep(head(p, 3), times = c(2, 0, 1))) + length(rep(x, 2, each = 2)),
+                           t ~ sum(rep(y, l = 3), na.rm = TRUE) + length(rep(p, times = 0))),
+    zeros = abm_rules(y ~ numeric(n()), k ~ integer(n()) + p, x ~ x + numeric(1) + length(integer())),
+    trig = abm_rules(x ~ sin(y) + cos(p), y ~ tanh(x), a ~ sin(k) - cos(b)),
+    dist = abm_rules(x ~ pnorm(y) + qnorm(pnorm(p, 3, 2)), y ~ plogis(x, lower.tail = FALSE, log.p = TRUE),
+                     a ~ pnorm(k, mean = p, sd = 2) + qnorm(log(0.3), log.p = TRUE)),
+    dist_na = abm_global(g ~ sum(is.na(pnorm(c(NA, NaN, 1), c(NaN, NA, 0)))), t ~ qnorm(0.3, sd = 0)))
+  for (nm in names(native)) expect_native_agree(m, abm_go(native[[nm]]), nm)
+  errs <- list(
+    rep_times = abm_global(g ~ sum(rep(p, times = -1))),
+    rep_times_length = abm_global(g ~ sum(rep(p, times = 1:2))),
+    rep_each_zero = abm_global(g ~ length(rep(p, each = 0, length.out = 3))),
+    tabulate_lgl = abm_global(g ~ sum(tabulate(b))),
+    tabulate_nbins = abm_global(g ~ sum(tabulate(p, NA))),
+    numeric_neg = abm_global(g ~ length(numeric(-1))),
+    union_one = abm_global(g ~ length(union(p))),
+    pnorm_chr = abm_global(g ~ pnorm(s[1])))
+  for (nm in names(errs)) {
+    ref <- run_error("r", m, abm_go(errs[[nm]]))
+    expect_false(is.null(ref$e), label = nm)
+    for (e in c("rust", "auto", "both")) {
+      expect_identical(run_error(e, m, abm_go(errs[[nm]])), ref, label = paste(nm, e))
+    }
+  }
+  r_path <- list(
+    sin_inf = abm_rules(y ~ sin(x)), # NaNs produced
+    qnorm_nan = abm_rules(y ~ qnorm(p * 2)),
+    pnorm_sd = abm_rules(y ~ pnorm(y, sd = -1)),
+    tabulate_range = abm_global(g ~ sum(tabulate(c(1, 3e9)))),
+    strings = abm_global(g ~ match("a", s), t ~ sum(duplicated(s)) + length(union(s, "c"))),
+    rep_fraction = abm_global(g ~ length(rep(y, 2.5)), t ~ length(rep(y, each = NA))),
+    rep_each_vector = abm_global(g ~ length(rep(y, each = c(1, 2)))),
+    match_forms = abm_rules(p ~ match(p, 2, nomatch = g), k ~ match(k, 2, incomparables = 3L)),
+    duplicated_forms = abm_rules(b ~ duplicated(x, incomparables = NA), a ~ duplicated(x, fromLast = g > 1)),
+    numeric_fraction = abm_global(g ~ length(numeric(2.5))),
+    dist_lengths = abm_rules(y ~ pnorm(y, c(1, 2))))
+  for (nm in names(r_path)) {
+    expect_native_agree(m, abm_go(r_path[[nm]]), nm, native = FALSE)
+  }
+  for (e in list(quote(match(x, y, incomparables = 1)), quote(match(x, y, nomatch = z)),
+                 quote(match(x, y, nomatch = 1.5)), quote(duplicated(x, nmax = 2)),
+                 quote(duplicated(x, fromLast = NA)), quote(union(x, y, z)), quote(rep(x, foo = 2)),
+                 quote(rep(x, times = NULL)), quote(sin(a = x)), quote(as.logical(x, y)),
+                 quote(pnorm(x, lower.tail = l)), quote(pnorm(x, log.p = NA)), quote(tabulate(nbins = 2)))) {
+    expect_true(is_rx_no(rx_compile(e)), label = deparse(e))
+  }
+})
+
+test_that("group 2 follows the function a name finds, and runs everywhere a formula goes", {
+  m <- gram_model(20)
+  # dplyr's union() (the generics package's): for bare vectors it is base's
+  go <- local({
+    union <- dplyr::union
+    abm_go(abm_global(g ~ length(union(p, k)) + length(dplyr::setdiff(p, 2))))
+  })
+  expect_native_agree(m, go, "dplyr's union")
+  go <- local({
+    union <- function(x, y) 42
+    abm_go(abm_global(g ~ union(p, k)))
+  })
+  expect_native_agree(m, go, "a user's union", native = FALSE)
+  expect_identical(run_in("rust", m, go, ticks = 1)$model$g[[2]], 42)
+  # empty and one-row groups
+  m0 <- abm_setup(agents = abm_agents(n = 5, e = ~c(1, 2, 3, 4, 5), x = ~runif(5), k = 1:5),
+                  globals = list(g = 0, t = 0), seed = 2)
+  expect_native_agree(m0, abm_go(abm_death(e > 0),
+                                 abm_global(g ~ length(match(x, k)) + length(union(x, k)) + sum(tabulate(k)),
+                                            t ~ length(rep(x, 3)) + length(sin(x)) + length(pnorm(x)) +
+                                              sum(duplicated(k)) + length(as.logical(x)))),
+                      "empty", ticks = 3)
+  m1 <- abm_setup(agents = abm_agents(n = 1, x = 0.5, k = 3L), globals = list(g = 0, t = 0), seed = 2)
+  expect_native_agree(m1, abm_go(abm_rules(x ~ pnorm(x) + match(k, 3) + duplicated(x) + rep(x, 1)),
+                                 abm_global(g ~ sum(tabulate(k)) + length(setdiff(x, k)),
+                                            t ~ cos(x) + length(numeric(k)))), "one row")
+  # classed and named values go to R
+  nmd <- c(a = 3, b = 1, c = 2)
+  mc <- abm_setup(agents = abm_agents(n = 6, x = ~runif(6), d = ~as.Date("2020-01-01") + 0:5,
+                                      f = ~factor(c(2, 1, 3, 1, 2, 3))),
+                  globals = list(g = 0, t = 0), seed = 3)
+  for (go in list(abm_global(g ~ sum(rep(nmd, 2)), t ~ match(3, nmd)),
+                  abm_global(g ~ length(union(d, d)), t ~ sum(tabulate(f))),
+                  abm_rules(x ~ match(f, 2)), abm_global(g ~ pnorm(nmd)[[1]]))) {
+    expect_native_agree(mc, abm_go(go), "classed", native = FALSE)
+  }
+  # sequential rules, `when =`, measures, checks, `until`, `.by` rules and globals
+  expect_native_agree(m, abm_go(abm_sequential(x ~ x + pnorm(p) + match(p, 3, 0L),
+                                               t ~ t + sum(duplicated(p)), .order = p)), "sequential")
+  expect_native_agree(m, abm_go(abm_rules(x ~ sin(x), when = as.logical(match(p, c(1, 2), 0L)))), "when")
+  expect_native_agree(m, abm_go(abm_rules(y ~ rep(mean(x), n()) + tabulate(p)[p], .by = p)), "by")
+  ms <- list(u = ~length(union(p, k)), tb = ~tabulate(p, 5)[2], pn = ~pnorm(mean(p)),
+             d = ~sum(duplicated(p)), r = ~sum(rep(p, 2)))
+  go <- abm_go(abm_rules(p ~ rev(p), y ~ coalesce(y, 1) + cos(p)))
+  expect_engines_agree(m, go, ticks = 4, seed = 1, measures = ms,
+                       checks = list(ok = ~all(tabulate(p) >= 0L)), until = ~sum(tabulate(p)) > 100)
+  mm <- abm_setup(agents = abm_agents(n = 21, x = ~runif(n), pay = 0), seed = 5)
+  expect_native_agree(mm, abm_go(abm_match(pair = "random"),
+                                 abm_rules(pay ~ pay + pnorm(partner_x - x) + match(x, partner_x, 0L),
+                                           x ~ x + tanh(x) / 10)), "match")
+  j <- 1:5
+  mb <- abm_setup(agents = abm_agents(n = 30, task = ~sample(1:5, n, TRUE), x = ~runif(n)),
+                  globals = list(v = stats::setNames(rep(0, 5), 1:5)), seed = 1)
+  expect_native_agree(mb, abm_go(abm_global(v ~ v + tabulate(task, 5)[.key] + pnorm(sum(x[task == .key])) +
+                                              length(union(task, .key)), .by = j)), "global .by")
+})

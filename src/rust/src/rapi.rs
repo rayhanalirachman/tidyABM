@@ -31,6 +31,10 @@ extern "C" {
     pub fn Rf_rnorm(mu: f64, sigma: f64) -> f64;
     pub fn Rf_rlnorm(meanlog: f64, sdlog: f64) -> f64;
     pub fn Rf_rexp(scale: f64) -> f64;
+    // group 2's distribution functions (Rmath's pnorm, qnorm, plogis)
+    pub fn Rf_pnorm5(x: f64, mu: f64, sigma: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_qnorm5(p: f64, mu: f64, sigma: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_plogis(x: f64, location: f64, scale: f64, lower: c_int, log_p: c_int) -> f64;
     pub fn Rf_rpois(mu: f64) -> f64;
     pub fn Rf_rbinom(size: f64, prob: f64) -> f64;
     pub fn R_pow(x: f64, y: f64) -> f64;
@@ -93,6 +97,7 @@ pub const VECSXP: SexpType = 19;
 extern "C" {
     pub static R_NaString: SEXP;
     pub static R_NaReal: f64;
+    pub static R_NaN: f64;
     pub static R_NamesSymbol: SEXP;
 
     pub fn TYPEOF(x: SEXP) -> SexpType;

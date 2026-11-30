@@ -14,7 +14,8 @@ rx_platform <- function() {
 rx_r_value <- function(e, data, globals, n) {
   env <- list2env(c(globals, list(n = function() n, if_else = dplyr::if_else, runif = stats::runif,
                                   case_when = dplyr::case_when, coalesce = dplyr::coalesce,
-                                  rnorm = stats::rnorm, var = stats::var, "%in%" = in_rowwise)),
+                                  rnorm = stats::rnorm, var = stats::var, pnorm = stats::pnorm,
+                                  qnorm = stats::qnorm, plogis = stats::plogis, "%in%" = in_rowwise)),
                   parent = baseenv())
   warned <- FALSE
   val <- tryCatch(withCallingHandlers(eval(e, data, env), warning = function(w) {
@@ -50,7 +51,7 @@ rx_random_expr <- function(depth, type = sample(c("num", "lgl", "chr"), 1, prob 
   if (depth <= 0 || stats::runif(1) < 0.25) return(leaf(type))
   sub <- function(t = type) rx_random_expr(depth - 1, t)
   switch(type,
-    num = switch(sample(18, 1),
+    num = switch(sample(19, 1),
       call(sample(c("+", "-", "*", "/"), 1), sub(), sub()),
       call("-", sub()),
       call("if_else", sub("lgl"), sub(), sub()),
@@ -74,8 +75,13 @@ rx_random_expr <- function(depth, type = sample(c("num", "lgl", "chr"), 1, prob 
       # group 1 (shapes that keep the length or give one value)
       switch(sample(7, 1), call("rev", sub()), call("sort", sub(), decreasing = TRUE),
              call("order", sub()), call("prod", sub()), call("var", sub()),
-             call("max", sub(), sub(), na.rm = TRUE), call("log", sub(), 2))),
-    lgl = switch(sample(7, 1),
+             call("max", sub(), sub(), na.rm = TRUE), call("log", sub(), 2)),
+      # group 2
+      switch(sample(8, 1), call("match", sub(), sub()), call("sin", sub()), call("cos", sub()),
+             call("tanh", sub()), call("pnorm", sub(), sub()), call("qnorm", sub()),
+             call("plogis", sub(), sub(), sub(), lower.tail = FALSE),
+             call("rep", sub(), length.out = quote(n())))),
+    lgl = switch(sample(8, 1),
       call(sample(c("<", ">", "<=", ">=", "==", "!="), 1), sub("num"), sub("num")),
       call(sample(c("==", "!="), 1), sub("chr"), sub("chr")),
       call(sample(c("&", "|"), 1), sub(), sub()),
@@ -83,7 +89,8 @@ rx_random_expr <- function(depth, type = sample(c("num", "lgl", "chr"), 1, prob 
       call("is.na", sub(sample(c("num", "chr", "lgl"), 1))),
       call("if_else", sub(), sub(), sub()),
       call("%in%", sub(sample(c("num", "chr"), 1)), sample(list(quote(c(1, 2.5, 3)),
-           quote(c(-1L, 3L)), quote(c("a", NA)), quote(i1)), 1)[[1]])),
+           quote(c(-1L, 3L)), quote(c("a", NA)), quote(i1)), 1)[[1]]),
+      call(sample(c("as.logical", "duplicated"), 1), sub(sample(c("num", "lgl"), 1)))),
     chr = switch(sample(3, 1),
       call("coalesce", sub(), sub()),
       call("if_else", sub("lgl"), sub(), sub()),

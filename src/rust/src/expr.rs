@@ -581,10 +581,58 @@ impl Host for RHost<'_> {
         tidyabm_core::sample::sample_int_prob(r, n, size, replace, prob)
             .map_err(|_| Decline("sample() with prob failed"))
     }
-    fn rdist(&mut self, kind: u8, a: f64, b: f64, n: usize) -> Result<Vals<'static>, Decline> {
+    fn rdist(
+        &mut self,
+        kind: u8,
+        av: &[f64],
+        bv: &[f64],
+        n: usize,
+    ) -> Result<Vals<'static>, Decline> {
         let Some(r) = self.rng.as_deref_mut() else {
             return Err(Decline("a draw outside the RNG scope"));
         };
+        if kind >= 4 {
+            // group 3: R recycles the parameters; a zero-length one gives NA (R warns)
+            if n > 0 && (av.is_empty() || bv.is_empty()) {
+                return Err(Decline("rdist() with a zero-length parameter (R warns)"));
+            }
+            // where R warns (NaN), decline before any draw (measured against R: a
+            // zero shape or scale gives rgamma() 0 whatever the other's sign)
+            let (f, ok): (crate::rng::Rmath2, fn(f64, f64) -> bool) = match kind {
+                4 => (rapi::Rf_rbeta, |a, b| a >= 0.0 && b >= 0.0),
+                5 => (rapi::Rf_rgamma, |a, s| {
+                    !a.is_nan() && !s.is_nan() && ((a >= 0.0 && s >= 0.0) || a == 0.0 || s == 0.0)
+                }),
+                6 => (rgeom2, |p, _| {
+                    p > 0.0 && p <= 1.0 && ((1.0 - p) / p).is_finite()
+                }),
+                _ => return Err(Decline("unknown rdist kind")),
+            };
+            let mut v = vec![0.0; n];
+            let drawn = if let ([a], [b]) = (av, bv) {
+                // one value each (the usual form): checked once, no recycling
+                if n > 0 && !ok(*a, *b) {
+                    return Err(Decline("rdist() parameter out of range (R warns)"));
+                }
+                r.fill(&mut v, Draw::Rmath2(f, *a, *b))
+            } else {
+                if (0..n).any(|i| !ok(av[i % av.len()], bv[i % bv.len()])) {
+                    return Err(Decline("rdist() parameter out of range (R warns)"));
+                }
+                r.fill_vec(&mut v, f, av, bv)
+            };
+            if let Err(e) = drawn {
+                self.err = Some(e);
+                return Err(Decline("an R condition while drawing"));
+            }
+            // R warns "NAs produced" for any NaN (an invalid parameter); the loop
+            // replays from the saved `.Random.seed`
+            if v.iter().any(|x| x.is_nan()) {
+                return Err(Decline("rdist() made NaN (R warns)"));
+            }
+            return Ok(rdist_out(v, kind == 6));
+        }
+        let (a, b) = (av[0], bv[0]);
         let fin = a.is_finite() && b.is_finite();
         let (d, ok, as_int) = match kind {
             0 => {
@@ -615,14 +663,7 @@ impl Host for RHost<'_> {
         if v.iter().any(|x| x.is_nan()) {
             return Err(Decline("rdist() made NaN (R warns)"));
         }
-        if as_int
-            && v.iter()
-                .all(|&x| x.is_finite() && (0.0..=i32::MAX as f64).contains(&x))
-        {
-            Ok(Vals::Int(Cow::Owned(v.iter().map(|&x| x as i32).collect())))
-        } else {
-            Ok(Vals::Dbl(Cow::Owned(v)))
-        }
+        Ok(rdist_out(v, as_int))
     }
     fn nan(&self) -> f64 {
         // SAFETY: reading a static of R's.
@@ -1038,4 +1079,27 @@ fn rs_rx_reason() -> savvy::Result<Sexp> {
         let r = LAST_DECLINE.with(|c| c.get());
         savvy::OwnedStringSexp::try_from_scalar(r).map(Into::into)
     })
+}
+
+/// `rgeom(p)` in the two-parameter shape `fill_vec()` takes (`b` unused).
+unsafe extern "C" fn rgeom2(p: f64, _b: f64) -> f64 {
+    // SAFETY: called only from `RRng::fill_vec()`, inside `protect` with the RNG loaded.
+    unsafe { rapi::Rf_rgeom(p) }
+}
+
+/// What R returns for draws of an integer distribution: integers when every value
+/// fits, else doubles.
+fn rdist_out(v: Vec<f64>, as_int: bool) -> Vals<'static> {
+    if as_int {
+        // one pass, stopping at the first value that does not fit
+        let mut i = Vec::with_capacity(v.len());
+        for &x in &v {
+            if !(0.0..=i32::MAX as f64).contains(&x) {
+                return Vals::Dbl(Cow::Owned(v));
+            }
+            i.push(x as i32);
+        }
+        return Vals::Int(Cow::Owned(i));
+    }
+    Vals::Dbl(Cow::Owned(v))
 }

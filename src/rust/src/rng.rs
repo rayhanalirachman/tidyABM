@@ -40,7 +40,7 @@ pub fn with_rng<T>(body: impl FnOnce(&mut RRng) -> savvy::Result<T>) -> savvy::R
     out.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
-type Rmath2 = unsafe extern "C" fn(f64, f64) -> f64;
+pub type Rmath2 = unsafe extern "C" fn(f64, f64) -> f64;
 type Rmath1 = unsafe extern "C" fn(f64) -> f64;
 
 /// One kind of draw: R's `unif_rand`, `norm_rand`, `exp_rand`, `R_unif_index(dn)`,
@@ -73,6 +73,30 @@ impl RRng {
                         Draw::Rmath2(f, a, b) => f(a, b),
                         Draw::Rmath1(f, a) => f(a),
                     }
+                }
+            })
+        }
+    }
+}
+
+impl RRng {
+    /// Fill `out` with `f(a[i], b[i])`, the parameters recycled (each non-empty when
+    /// `out` is), as R's two-parameter variate functions recycle them.
+    pub fn fill_vec(
+        &mut self,
+        out: &mut [f64],
+        f: Rmath2,
+        a: &[f64],
+        b: &[f64],
+    ) -> savvy::Result<()> {
+        let (p, n) = (out.as_mut_ptr(), out.len());
+        let (pa, la, pb, lb) = (a.as_ptr(), a.len(), b.as_ptr(), b.len());
+        // SAFETY: as `fill`; `i % la` / `i % lb` stay inside `a` / `b`, both borrowed
+        // for this call and non-empty whenever the loop runs.
+        unsafe {
+            rapi::protect(move || {
+                for i in 0..n {
+                    *p.add(i) = f(*pa.add(i % la), *pb.add(i % lb));
                 }
             })
         }

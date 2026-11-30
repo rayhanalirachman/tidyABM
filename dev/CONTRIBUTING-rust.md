@@ -209,6 +209,18 @@ A distribution function is Rmath's own, reached per element through
 `Host::dist()` (`pnorm`, `qnorm`, `plogis`); `sin`/`cos`/`tanh` are R's own,
 called back like `exp` (`MathFn`): the platform's C `sin()` differs from R's in the
 last bit for small arguments on macOS arm64.
+Group 3's draws (`rbeta`, `rgamma`, `rgeom`: `Node::RDist` kinds 4-6) take
+vector parameters, recycled per draw (`RRng::fill_vec()`); they decline before
+drawing wherever R would make a NaN (the conditions measured against R, e.g. a
+zero shape or scale gives `rgamma()` 0 whatever the other's sign). Rmath's
+cached set-up values in `rgamma()`/`rbeta()` are shared with R's own calls (the
+same functions), so interleaving is R's stream. No compiled formula draws under
+the "Box-Muller" normal kind (`rx_rng_heads_ok()`): its kept normal is outside
+`.Random.seed`, so a replay after a decline would differ ("both" mode differs
+under it for the same reason, even on the R path). A length a user value
+decides (`seq_len`, `numeric`, `rep`, `tabulate`) is allocated with
+`try_vec()`/`filled()` (`try_reserve_exact`), so a failed allocation declines
+where Rust would abort the session.
 
 Adding a function to the grammar: add it to `rx_fns()` and `rx_compile()` (R), to
 `decode()` (`src/rust/src/expr.rs`) and to `Node`/`eval()` in

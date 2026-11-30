@@ -15,6 +15,18 @@
   (`mean`/`sd`, `location`/`scale`, `lower.tail`, `log.p`; R's Rmath code) run
   natively too, for numbers (`rep()` also for strings); `sin()`, `cos()` and
   `tanh()` compile, computed by R's own functions.
+* `rbeta()`, `rgamma()` (`rate` or `scale`) and `rgeom()` draw natively, with
+  R's Rmath code and R's generator, parameters recycled as R recycles them
+  (`rgeom()` integer while every value fits). `rbeta()` with `ncp`, `rgamma()`
+  with both `rate` and `scale`, a first argument other than `n()` or 1, and
+  parameters where R warns stay with R.
+* Under the "Box-Muller" normal kind no compiled formula draws natively: it
+  keeps a second normal outside `.Random.seed`, so a native step that drew
+  normals and was then handed back to R replayed a different stream (seen
+  with `rnorm()` followed by a rule that warns; now R's own result).
+* `numeric()`, `integer()`, `rep()`, `tabulate()` and `seq_len()` lengths too
+  large to allocate are handed to R, which raises its error, instead of ending
+  the session.
 * Results are R's bit for bit; any other form or data (strings, `NA`s in
   `sort()`, a fractional `n`, `quantile()` with `type =`, `sort(na.last = TRUE)`,
   a `quantile()` whose names R would keep in a global or a measure, `match()`

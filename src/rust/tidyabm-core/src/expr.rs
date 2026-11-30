@@ -225,7 +225,8 @@ pub enum Node {
     BaseIfElse(Box<Node>, Box<Node>, Box<Node>),
     /// base `sample.int(n, size, replace, prob)`
     SampleInt(Box<Node>, Option<Box<Node>>, bool, Option<Box<Node>>),
-    /// `rbinom` (0), `rpois` (1), `rexp` (2), `rlnorm` (3); `one` = scalar draw (1 vs n())
+    /// `rbinom` (0), `rpois` (1), `rexp` (2), `rlnorm` (3), `rbeta` (4), `rgamma` with
+    /// `scale` (5), `rgeom` (6); `one` = scalar draw (1 vs n())
     RDist(u8, bool, Box<Node>, Option<Box<Node>>),
     /// groups 1 and 2 (`rev`, `sort`, `match`, `rep`, `pnorm`, ...) of the arguments
     Vec1(Vec1, Vec<Node>),
@@ -269,8 +270,11 @@ pub trait Host {
         replace: bool,
         prob: &[f64],
     ) -> Result<Vec<i32>, Decline>;
-    /// Rmath variate draws: 0 `rbinom(a, b)`, 1 `rpois(a)`, 2 `rexp(a)`, 3 `rlnorm(a, b)`.
-    fn rdist(&mut self, kind: u8, a: f64, b: f64, n: usize) -> Result<Vals<'static>, Decline>;
+    /// Rmath variate draws: 0 `rbinom(a, b)`, 1 `rpois(a)`, 2 `rexp(a)`, 3 `rlnorm(a, b)`
+    /// (one value each), 4 `rbeta(a, b)`, 5 `rgamma(a, scale = b)`, 6 `rgeom(a)`
+    /// (parameters recycled over the `n` draws, as R recycles them).
+    fn rdist(&mut self, kind: u8, a: &[f64], b: &[f64], n: usize)
+        -> Result<Vals<'static>, Decline>;
     /// R's `NaN` (`R_NaN`), read at run time.
     fn nan(&self) -> f64;
     /// Rmath at one point: 0 `pnorm(x, a, b)`, 1 `qnorm(x, a, b)`, 2 `plogis(x, a, b)`.
@@ -640,7 +644,9 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         }
         Node::SeqLen(k) => {
             let k = whole(&eval(k, inputs, n, h)?, 0.0)?;
-            Ok(Vals::Int(Cow::Owned((1..=k as i32).collect())))
+            let mut v = try_vec(k)?;
+            v.extend(1..=k as i32);
+            Ok(Vals::Int(Cow::Owned(v)))
         }
         Node::RankRandom(x) => {
             let x = eval(x, inputs, n, h)?;
@@ -734,12 +740,21 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             Ok(Vals::Int(Cow::Owned(h.sample_int(nv, sz, *replace)?)))
         }
         Node::RDist(kind, one, a, b) => {
-            let a = scalar_dbl(eval(a, inputs, n, h)?, h)?;
+            let k = if *one { 1 } else { n };
+            if *kind < 4 {
+                let a = scalar_dbl(eval(a, inputs, n, h)?, h)?;
+                let b = match b {
+                    Some(bn) => scalar_dbl(eval(bn, inputs, n, h)?, h)?,
+                    None => 0.0,
+                };
+                return h.rdist(*kind, &[a], &[b], k);
+            }
+            let a = as_dbl(eval(a, inputs, n, h)?, h.na_real())?;
             let b = match b {
-                Some(bn) => scalar_dbl(eval(bn, inputs, n, h)?, h)?,
-                None => 0.0,
+                Some(bn) => as_dbl(eval(bn, inputs, n, h)?, h.na_real())?,
+                None => Cow::Owned(vec![0.0]),
             };
-            h.rdist(*kind, a, b, if *one { 1 } else { n })
+            h.rdist(*kind, &a, &b, k)
         }
         Node::Vec1(op, args) => {
             let mut vals = Vec::with_capacity(args.len());
@@ -875,7 +890,7 @@ fn vec2<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
             } else {
                 bins.iter().fold(1, |m, &b| m.max(b)) as usize
             };
-            let mut out = vec![0i32; nbins];
+            let mut out = filled(0i32, nbins)?;
             for &b in bins.iter() {
                 if b >= 1 && b as usize <= nbins {
                     out[b as usize - 1] += 1;
@@ -907,9 +922,9 @@ fn vec2<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
         Vec1::Zeros(int) => {
             let k = whole(&x, 0.0)?;
             Ok(if int {
-                Vals::Int(Cow::Owned(vec![0; k]))
+                Vals::Int(Cow::Owned(filled(0, k)?))
             } else {
-                Vals::Dbl(Cow::Owned(vec![0.0; k]))
+                Vals::Dbl(Cow::Owned(filled(0.0, k)?))
             })
         }
         Vec1::Dist(kind, lower, log) => {
@@ -1141,26 +1156,57 @@ fn counts(v: &Vals) -> R<Vec<u64>> {
 
 /// `x`'s values each `e` times, over and over, `m` of them: without `each`,
 /// copied in doubling blocks (R's own `rep()` is a copy loop as fast).
-fn rep_rows<'a>(x: &Vals, e: u128, m: u128) -> Vals<'a> {
-    fn tile<T: Copy>(v: &[T], m: usize) -> Vec<T> {
-        let mut o = Vec::with_capacity(m);
+fn rep_rows<'a>(x: &Vals, e: u128, m: u128) -> R<Vals<'a>> {
+    fn tile<T: Copy>(v: &[T], m: usize) -> R<Vec<T>> {
+        let mut o = try_vec(m)?;
         o.extend_from_slice(&v[..v.len().min(m)]);
         while o.len() < m && !o.is_empty() {
             let k = o.len().min(m - o.len());
             o.extend_from_within(..k);
         }
-        o
+        Ok(o)
     }
     if e != 1 {
-        return pick_rows(x, cycle_rows(x.len(), e, m));
+        return pick_rows_in(x, cycle_rows(x.len(), e, m), m as usize);
     }
     let m = m as usize;
-    match x {
-        Vals::Lgl(v) => Vals::Lgl(Cow::Owned(tile(v, m))),
-        Vals::Int(v) => Vals::Int(Cow::Owned(tile(v, m))),
-        Vals::Dbl(v) => Vals::Dbl(Cow::Owned(tile(v, m))),
-        Vals::Str(v) => Vals::Str(Cow::Owned(tile(v, m))),
+    Ok(match x {
+        Vals::Lgl(v) => Vals::Lgl(Cow::Owned(tile(v, m)?)),
+        Vals::Int(v) => Vals::Int(Cow::Owned(tile(v, m)?)),
+        Vals::Dbl(v) => Vals::Dbl(Cow::Owned(tile(v, m)?)),
+        Vals::Str(v) => Vals::Str(Cow::Owned(tile(v, m)?)),
+    })
+}
+
+/// Room for `m` values, or a decline where the allocation fails (R raises its
+/// error; Rust would abort the session): for lengths user values decide.
+fn try_vec<T>(m: usize) -> R<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(m)
+        .map_err(|_| Decline("a vector too long to allocate (R errs)"))?;
+    Ok(v)
+}
+
+/// `m` copies of `x`, allocated as [`try_vec()`] does.
+fn filled<T: Clone>(x: T, m: usize) -> R<Vec<T>> {
+    let mut v = try_vec(m)?;
+    v.resize(m, x);
+    Ok(v)
+}
+
+/// [`pick_rows()`] for `m` rows, allocated as [`try_vec()`] does.
+fn pick_rows_in<'a>(x: &Vals, rows: impl Iterator<Item = usize>, m: usize) -> R<Vals<'a>> {
+    fn take<T: Copy>(v: &[T], rows: impl Iterator<Item = usize>, m: usize) -> R<Vec<T>> {
+        let mut o = try_vec(m)?;
+        o.extend(rows.map(|i| v[i]));
+        Ok(o)
     }
+    Ok(match x {
+        Vals::Lgl(v) => Vals::Lgl(Cow::Owned(take(v, rows, m)?)),
+        Vals::Int(v) => Vals::Int(Cow::Owned(take(v, rows, m)?)),
+        Vals::Dbl(v) => Vals::Dbl(Cow::Owned(take(v, rows, m)?)),
+        Vals::Str(v) => Vals::Str(Cow::Owned(take(v, rows, m)?)),
+    })
 }
 
 /// The first `m` of `0..len`, each `e` times, over and over (counted, not divided:
@@ -1236,13 +1282,13 @@ fn rep<'a>(
                 Vals::Str(_) => Konst::Str(h.na_str()),
             };
             return Ok(match na {
-                Konst::Lgl(v) => Vals::Lgl(Cow::Owned(vec![v; m as usize])),
-                Konst::Int(v) => Vals::Int(Cow::Owned(vec![v; m as usize])),
-                Konst::Dbl(v) => Vals::Dbl(Cow::Owned(vec![v; m as usize])),
-                Konst::Str(v) => Vals::Str(Cow::Owned(vec![v; m as usize])),
+                Konst::Lgl(v) => Vals::Lgl(Cow::Owned(filled(v, m as usize)?)),
+                Konst::Int(v) => Vals::Int(Cow::Owned(filled(v, m as usize)?)),
+                Konst::Dbl(v) => Vals::Dbl(Cow::Owned(filled(v, m as usize)?)),
+                Konst::Str(v) => Vals::Str(Cow::Owned(filled(v, m as usize)?)),
             });
         }
-        return Ok(rep_rows(&x, e, m));
+        return rep_rows(&x, e, m);
     }
     let t = match t {
         Some(t) => counts(&t)?,
@@ -1253,7 +1299,7 @@ fn rep<'a>(
         if m > MAX {
             return Err(Decline("rep() of a long vector"));
         }
-        return Ok(rep_rows(&x, e, m));
+        return rep_rows(&x, e, m);
     }
     if t.len() as u128 != base {
         return Err(Decline("rep() times of the wrong length (R errs)"));
@@ -1266,7 +1312,8 @@ fn rep<'a>(
         let t = &t;
         (0..e).flat_map(move |c| std::iter::repeat(j).take(t[j * e + c] as usize))
     });
-    Ok(pick_rows(&x, rows))
+    let m = t.iter().map(|&k| k as usize).sum();
+    pick_rows_in(&x, rows, m)
 }
 
 /// `x[rows]` as a new vector of `x`'s type.
@@ -2460,8 +2507,13 @@ mod tests {
                 1.0 / (1.0 + (-(x - a) / b).exp())
             }
         }
-        fn rdist(&mut self, kind: u8, a: f64, _b: f64, n: usize) -> R<Vals<'static>> {
-            let v: Vec<f64> = self.draws.drain(..n).map(|u| a + u).collect();
+        fn rdist(&mut self, kind: u8, a: &[f64], _b: &[f64], n: usize) -> R<Vals<'static>> {
+            let v: Vec<f64> = self
+                .draws
+                .drain(..n)
+                .enumerate()
+                .map(|(i, u)| a[i % a.len()] + u)
+                .collect();
             Ok(if kind <= 1 {
                 Vals::Int(Cow::Owned(v.iter().map(|&x| x as i32).collect()))
             } else {
@@ -2855,5 +2907,39 @@ mod tests {
             panic!()
         };
         assert_eq!(*v, [1, 0]);
+    }
+
+    #[test]
+    fn failed_allocations_decline() {
+        // a capacity overflow fails without allocating anything
+        assert!(try_vec::<f64>(usize::MAX).is_err());
+        assert!(filled(0i32, usize::MAX).is_err());
+        assert_eq!(filled(1.5, 3).unwrap(), [1.5; 3]);
+    }
+
+    #[test]
+    fn group3_draws_recycle_vector_parameters() {
+        let mut h = Plain {
+            draws: vec![0.5, 0.5, 0.5, 0.5],
+        };
+        // rgamma(n(), shape = c(1, 2)): the stand-in adds the recycled parameter
+        let e = Node::RDist(
+            5,
+            false,
+            Box::new(Node::ConstVec(Vals::Dbl(Cow::Owned(vec![1.0, 2.0])))),
+            None,
+        );
+        let Vals::Dbl(v) = eval(&e, &[], 3, &mut h).unwrap() else {
+            panic!()
+        };
+        assert_eq!(*v, [1.5, 2.5, 1.5]);
+        // the old kinds still take one value only
+        let e = Node::RDist(
+            2,
+            false,
+            Box::new(Node::ConstVec(Vals::Dbl(Cow::Owned(vec![1.0, 2.0])))),
+            None,
+        );
+        assert!(eval(&e, &[], 1, &mut h).is_err());
     }
 }

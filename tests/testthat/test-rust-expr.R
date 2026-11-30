@@ -15,7 +15,8 @@ rx_r_value <- function(e, data, globals, n) {
   env <- list2env(c(globals, list(n = function() n, if_else = dplyr::if_else, runif = stats::runif,
                                   case_when = dplyr::case_when, coalesce = dplyr::coalesce,
                                   rnorm = stats::rnorm, var = stats::var, pnorm = stats::pnorm,
-                                  qnorm = stats::qnorm, plogis = stats::plogis, "%in%" = in_rowwise)),
+                                  qnorm = stats::qnorm, plogis = stats::plogis, rgamma = stats::rgamma,
+                                  rbeta = stats::rbeta, rgeom = stats::rgeom, "%in%" = in_rowwise)),
                   parent = baseenv())
   warned <- FALSE
   val <- tryCatch(withCallingHandlers(eval(e, data, env), warning = function(w) {
@@ -51,7 +52,7 @@ rx_random_expr <- function(depth, type = sample(c("num", "lgl", "chr"), 1, prob 
   if (depth <= 0 || stats::runif(1) < 0.25) return(leaf(type))
   sub <- function(t = type) rx_random_expr(depth - 1, t)
   switch(type,
-    num = switch(sample(19, 1),
+    num = switch(sample(20, 1),
       call(sample(c("+", "-", "*", "/"), 1), sub(), sub()),
       call("-", sub()),
       call("if_else", sub("lgl"), sub(), sub()),
@@ -80,7 +81,10 @@ rx_random_expr <- function(depth, type = sample(c("num", "lgl", "chr"), 1, prob 
       switch(sample(8, 1), call("match", sub(), sub()), call("sin", sub()), call("cos", sub()),
              call("tanh", sub()), call("pnorm", sub(), sub()), call("qnorm", sub()),
              call("plogis", sub(), sub(), sub(), lower.tail = FALSE),
-             call("rep", sub(), length.out = quote(n())))),
+             call("rep", sub(), length.out = quote(n()))),
+      # group 3
+      switch(sample(3, 1), call("rgamma", quote(n()), sub()), call("rbeta", quote(n()), sub(), sub()),
+             call("rgeom", quote(n()), sub()))),
     lgl = switch(sample(8, 1),
       call(sample(c("<", ">", "<=", ">=", "==", "!="), 1), sub("num"), sub("num")),
       call(sample(c("==", "!="), 1), sub("chr"), sub("chr")),

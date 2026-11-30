@@ -37,6 +37,10 @@ extern "C" {
     pub fn Rf_plogis(x: f64, location: f64, scale: f64, lower: c_int, log_p: c_int) -> f64;
     pub fn Rf_rpois(mu: f64) -> f64;
     pub fn Rf_rbinom(size: f64, prob: f64) -> f64;
+    // group 3
+    pub fn Rf_rbeta(a: f64, b: f64) -> f64;
+    pub fn Rf_rgamma(shape: f64, scale: f64) -> f64;
+    pub fn Rf_rgeom(p: f64) -> f64;
     pub fn R_pow(x: f64, y: f64) -> f64;
 
     // R_ext/Utils.h ("Writing R Extensions", 6.7.2): in-place descending sort with index

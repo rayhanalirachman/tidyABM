@@ -34,8 +34,10 @@
 # `as.logical()`, `rep()` (`times`, `each`, `length.out`), `numeric()`/`integer()`
 # and `pnorm()`/`qnorm()`/`plogis()` (Rmath; `lower.tail`, `log.p`); `sin()`,
 # `cos()`, `tanh()` are R's own, called back as `exp()` is (the C library's `sin()`
-# differs from R's in the last bit). Every function name must find the standard
-# function from the formula's scope.
+# differs from R's in the last bit). Group 3: `rbeta()` (no `ncp`), `rgamma()`
+# (`rate` or `scale`, not both) and `rgeom()`, Rmath's own draws with parameters
+# recycled. Every function name must find the standard function from the
+# formula's scope.
 
 # The functions the IR takes, and what each name must find (cached per session)
 rx_fns <- function() {
@@ -68,7 +70,9 @@ rx_fns <- function() {
       intersect = base::intersect, setdiff = base::setdiff, tabulate = base::tabulate,
       as.logical = base::as.logical, rep = base::rep, numeric = base::numeric,
       integer = base::integer, sin = base::sin, cos = base::cos, tanh = base::tanh,
-      pnorm = stats::pnorm, qnorm = stats::qnorm, plogis = stats::plogis), rx_call_fns())
+      pnorm = stats::pnorm, qnorm = stats::qnorm, plogis = stats::plogis,
+      # group 3
+      rbeta = stats::rbeta, rgamma = stats::rgamma, rgeom = stats::rgeom), rx_call_fns())
   }
   .rx_memo$fns
 }
@@ -85,7 +89,8 @@ rx_fn_names <- c(
   "which", "which.min", "which.max", "unique", "length", "isTRUE", "bitwAnd",
   "rank", "table", "sort", "order", "rev", "var", "prod", "diff", "head", "tail",
   "quantile", "match", "duplicated", "union", "intersect", "setdiff", "tabulate",
-  "as.logical", "rep", "numeric", "integer", "sin", "cos", "tanh", "pnorm", "qnorm", "plogis"
+  "as.logical", "rep", "numeric", "integer", "sin", "cos", "tanh", "pnorm", "qnorm", "plogis",
+  "rbeta", "rgamma", "rgeom"
 )
 
 # the set operations dplyr exports (the generics package's): for the bare vectors
@@ -96,10 +101,15 @@ rx_fn_is <- function(f, got) {
        identical(got, getExportedValue("generics", f)))
 }
 
-rx_draw_heads <- c("runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm")
+rx_draw_heads <- c("runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm",
+                   "rbeta", "rgamma", "rgeom")
+# Box-Muller keeps its second normal outside `.Random.seed`, so a native step that
+# drew normals (rnorm, rlnorm, rgamma, rgeom, rpois) and then declined would replay
+# from a restored seed with a stale kept value: no native draws under it
 rx_rng_heads_ok <- function(heads) {
   if ("rbinom" %in% heads && !rust_rng_ok("rbinom")) return(FALSE)
-  if (any(rx_draw_heads %in% heads) && !rust_rng_ok()) return(FALSE)
+  if (any(rx_draw_heads %in% heads) &&
+      (!rust_rng_ok() || identical(RNGkind()[[2L]], "Box-Muller"))) return(FALSE)
   TRUE
 }
 
@@ -292,7 +302,7 @@ rx_ns_head <- function(h) {
 # start stays as short as before
 rx_fr3_fns <- c("coalesce", "sum", "mean", "any", "all", "between", "ifelse",
                 "runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm",
-                "c", "rank", "table", "sort", "order", "rev", "prod", "diff", "head",
+                "rbeta", "rgamma", "rgeom", "c", "rank", "table", "sort", "order", "rev", "prod", "diff", "head",
                 "tail", "quantile", "match", "duplicated", "union", "intersect", "setdiff",
                 "tabulate", "as.logical", "rep", "numeric", "integer", "sin", "cos", "tanh",
                 "pnorm", "qnorm", "plogis", names(rx_call_spec))
@@ -333,7 +343,7 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
     pr <- if (is.null(m$prob)) NULL else walk(m$prob)
     return(list("sample_int", walk(m$n), sz, rep_flag, pr))
   }
-  if (fn %in% c("rbinom", "rpois", "rexp", "rlnorm")) {
+  if (fn %in% c("rbinom", "rpois", "rexp", "rlnorm", "rbeta", "rgamma", "rgeom")) {
     m <- tryCatch(as.list(match.call(rx_fns()[[fn]], e))[-1], error = function(err) NULL)
     if (is.null(m) || is.null(m$n)) no(paste0("`", fn, "()` arguments that do not match"))
     one <- is.numeric(m$n) && length(m$n) == 1L && is.null(attributes(m$n)) &&
@@ -342,7 +352,29 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
       no(paste0("`", fn, "()` whose first argument is not `n()` or 1"))
     }
     if (!one) add_head("n")
-    kind <- match(fn, c("rbinom", "rpois", "rexp", "rlnorm")) - 1L
+    kind <- match(fn, c("rbinom", "rpois", "rexp", "rlnorm", "rbeta", "rgamma", "rgeom")) - 1L
+    if (kind >= 4L) {
+      # group 3 (parameters recycled): `ncp` (even 0) is another algorithm, `rate`
+      # and `scale` together R's warning or error
+      if (fn == "rgeom") {
+        if (is.null(m$prob)) no("`rgeom()` without `prob`")
+        return(list("rdist", kind, one, walk(m$prob), NULL))
+      }
+      if (fn == "rbeta") {
+        if (is.null(m$shape1) || is.null(m$shape2) || !is.null(m$ncp)) {
+          no("`rbeta()` without both shapes, or with `ncp`")
+        }
+        return(list("rdist", kind, one, walk(m$shape1), walk(m$shape2)))
+      }
+      if (is.null(m$shape) || (!is.null(m$rate) && !is.null(m$scale))) {
+        no("`rgamma()` without `shape`, or with both `rate` and `scale`")
+      }
+      # `scale = 1/rate`, as R's default computes it
+      sc <- if (!is.null(m$scale)) walk(m$scale)
+            else if (!is.null(m$rate)) list("/", list("const", 1), walk(m$rate))
+            else list("const", 1)
+      return(list("rdist", kind, one, walk(m$shape), sc))
+    }
     if (fn == "rbinom") {
       if (!setequal(names(m), c("n", "size", "prob"))) no("`rbinom()` requires `(n, size, prob)`")
       return(list("rdist", kind, one, walk(m$size), walk(m$prob)))

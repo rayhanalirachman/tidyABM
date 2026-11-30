@@ -1299,3 +1299,82 @@ test_that("group 2 follows the function a name finds, and runs everywhere a form
   expect_native_agree(mb, abm_go(abm_global(v ~ v + tabulate(task, 5)[.key] + pnorm(sum(x[task == .key])) +
                                               length(union(task, .key)), .by = j)), "global .by")
 })
+
+test_that("group 3 (rbeta, rgamma, rgeom) draws R's stream, and leaves R's warnings to R", {
+  m <- gram_model()
+  native <- list(
+    # partial, reordered and positional names; rate versus scale; vector parameters
+    # recycled; the first argument 1
+    rgamma = abm_rules(x ~ rgamma(n(), 2.5) + rgamma(n(), sc = 2, sh = 0.5), y ~ rgamma(n(), p, rate = k[4] + 1L),
+                       a ~ rgamma(1, 3, 2) + rgamma(n(), c(0.2, 1, 7), scale = c(1, 0)) + rgamma(n(), 0, -1)),
+    rbeta = abm_rules(x ~ rbeta(n(), 2, p), y ~ rbeta(1, shape2 = 0.5, shape1 = 3) + rbeta(n(), 0, 0),
+                      a ~ rbeta(n(), Inf, c(1, Inf))),
+    rgeom = abm_rules(k ~ rgeom(n(), 1 / p), a ~ rgeom(1, 0.3) + 0L, x ~ rgeom(n(), c(1, 1e-11))),
+    global = abm_global(g ~ sum(rgamma(n(), p)) + rbeta(1, 2, 2), t ~ sum(rgeom(n(), 0.5))))
+  for (nm in names(native)) expect_native_agree(m, abm_go(native[[nm]]), nm)
+  # rgeom() is integer while every value fits, else double
+  r <- run_in("rust", m, abm_go(abm_rules(i ~ rgeom(n(), 0.5), d ~ rgeom(n(), c(0.5, 1e-11)))),
+              ticks = 1, seed = 1)$agents
+  expect_type(r$i, "integer")
+  expect_type(r$d, "double")
+  # NaN where R warns, zero-length parameters, `ncp`, `rate` with `scale`: R's own
+  r_path <- list(
+    gamma_neg = abm_rules(y ~ rgamma(n(), c(2.5, 1, -1))),
+    gamma_na = abm_rules(y ~ rgamma(n(), 2, rate = y)),
+    beta_neg = abm_rules(y ~ rbeta(n(), 2, p - 3)),
+    geom_out = abm_rules(y ~ rgeom(n(), p / 2)),
+    geom_tiny = abm_rules(y ~ rgeom(n(), 1e-320)),
+    zero_length = abm_rules(y ~ rgamma(n(), numeric(0))),
+    ncp = abm_rules(y ~ rbeta(n(), 2, 3, ncp = 0)),
+    rate_scale = abm_rules(y ~ rgamma(n(), 2, rate = 2, scale = 0.5)),
+    vector_n = abm_rules(y ~ rgamma(x, 2)))
+  for (nm in names(r_path)) expect_native_agree(m, abm_go(r_path[[nm]]), nm, native = FALSE)
+  ref <- run_error("r", m, abm_go(abm_rules(y ~ rgamma(n(), 2, rate = 2, scale = 1))))
+  expect_false(is.null(ref$e))
+  for (e in c("rust", "auto", "both")) {
+    expect_identical(run_error(e, m, abm_go(abm_rules(y ~ rgamma(n(), 2, rate = 2, scale = 1)))), ref)
+  }
+  for (e in list(quote(rgamma(n(), 2, rate = 1, scale = 1)), quote(rbeta(n(), 1, 2, 0)),
+                 quote(rgamma(n(), s = 2)), quote(rbeta(n(), 1)), quote(rgeom(n())),
+                 quote(rgeom(x, 0.5)), quote(rgamma(n(), 2, foo = 1)))) {
+    expect_true(is_rx_no(rx_compile(e)), label = deparse(e))
+  }
+  # Rmath's rbeta() and rgamma() keep set-up values between calls: native draws, R
+  # draws (a rule R evaluates) and a replayed decline interleaved in one stream
+  g <- function(n, a) stats::rgamma(n, a)
+  mix <- abm_go(abm_rules(x ~ rgamma(n(), 2.5), y ~ g(n(), 3.5), a ~ rgamma(n(), 2.5),
+                          k ~ rgeom(n(), 0.2), b ~ rbeta(n(), 2, 3) > 0.5),
+                abm_rules(x ~ rbeta(n(), 0.5, 0.5) + g(1, 0.7)),
+                abm_rules(y ~ rgamma(n(), c(4.5, 4.5, -1))))
+  expect_native_agree(m, mix, "interleaved")
+  # under other RNG kinds; Box-Muller keeps a normal outside `.Random.seed`, so a
+  # declined native step would replay from a stale one: no native draws under it
+  # (nor "both", which runs each step twice from one seed)
+  go <- abm_go(abm_rules(x ~ rgamma(n(), p) + rbeta(n(), 2, 0.5), k ~ rgeom(n(), 0.1)),
+               abm_rules(y ~ rgamma(n(), c(1.5, -1))))
+  for (k in list(c("Knuth-TAOCP-2002", "Ahrens-Dieter", "Rejection"), c("L'Ecuyer-CMRG", "Inversion", "Rejection"),
+                 c("Wichmann-Hill", "Kinderman-Ramage", "Rounding"))) {
+    withr::with_seed(1, expect_native_agree(m, go, paste(k, collapse = "/")),
+                     .rng_kind = k[1], .rng_normal_kind = k[2], .rng_sample_kind = k[3])
+  }
+  for (g in list(go, abm_go(abm_rules(x ~ rnorm(n()), y ~ as.integer(x * 1e10))))) {
+    withr::with_seed(1, {
+      ref <- run_capture("r", m, g, ticks = 3, seed = NULL)
+      got <- run_capture("rust", m, g, ticks = 3, seed = NULL)
+    }, .rng_kind = "Wichmann-Hill", .rng_normal_kind = "Box-Muller")
+    expect_identical(got[1:3], ref[1:3])
+    expect_identical(got$stats[[1]], 0L)
+  }
+  # sequential rules, `when =`, `.by`, global `.by`, measures, checks, `until`
+  expect_native_agree(m, abm_go(abm_sequential(x ~ rgamma(1, p), t ~ t + rgeom(1, 0.5), .order = p)), "sequential")
+  expect_native_agree(m, abm_go(abm_rules(x ~ 1, when = rbeta(n(), 2, 2) < 0.5)), "when")
+  expect_native_agree(m, abm_go(abm_rules(y ~ rgamma(n(), mean(p)), .by = p)), "by")
+  ms <- list(ga = ~mean(rgamma(n(), 2)), be = ~rbeta(1, 1, 2), ge = ~sum(rgeom(n(), 0.4)))
+  expect_engines_agree(m, abm_go(abm_rules(y ~ rgamma(n(), 1.5))), ticks = 4, seed = 1, measures = ms,
+                       checks = list(ok = ~rbeta(1, 2, 2) >= 0), until = ~rgeom(1, 0.01) > 1000)
+  j <- 1:5
+  mb <- abm_setup(agents = abm_agents(n = 30, task = ~sample(1:5, n, TRUE), x = ~runif(n)),
+                  globals = list(v = stats::setNames(rep(0, 5), 1:5)), seed = 1)
+  expect_native_agree(mb, abm_go(abm_global(v ~ v + rgamma(1, .key) + sum(rbeta(n(), 2, x[task == .key])), .by = j)),
+                      "global .by")
+})

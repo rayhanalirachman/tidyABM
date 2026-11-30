@@ -9,8 +9,8 @@
 #' Check `params` against the model's globals
 #'
 #' A parameter is a global. That is the whole rule, and the error says so,
-#' because the first thing anyone tries is `n` or `degree` -- both of which are
-#' fixed when the world is built and cannot be reached from here.
+#' because the first thing anyone tries is `n` or `degree` -- which can be
+#' swept only by naming a global in [abm_setup()].
 #' @noRd
 check_params <- function(params, model, call = rlang::caller_env()) {
   if (is.null(params)) return(NULL)
@@ -40,9 +40,9 @@ check_params <- function(params, model, call = rlang::caller_env()) {
     abm_abort(
       c("{.arg params} can only override values that are already globals.",
         "x" = "{.field {unknown}} {?is/are} not in the model's {.arg globals}.",
-        "i" = "A structural parameter such as {.arg n}, {.arg degree} or {.arg dims} is
-               fixed when {.fn abm_setup} is called, so sweeping one still needs a
-               world per value."),
+        "i" = "To sweep {.arg n}, {.arg degree} or {.arg dims}, make it a global and
+               name it in {.fn abm_setup}: {.code abm_agents(n = N)} with
+               {.code globals = list(N = 100)}."),
       class = "tidyABM_bad_params", call = call
     )
   }
@@ -91,18 +91,92 @@ apply_params <- function(model, values) {
   model
 }
 
+#' Does every run of this experiment build its world again?
+#'
+#' A sweep or replicates of a world from [abm_setup()] do, as BehaviorSpace
+#' reruns `setup` -- except that a world built under a setup seed, swept on
+#' nothing its setup reads, would come out the same, so the built one is used.
+#' A world changed by hand after it was built cannot be rebuilt without losing
+#' the change, so that is an error rather than a silent loss.
+#' @noRd
+check_rebuild <- function(model, params, reps, call = rlang::caller_env()) {
+  if (is.function(model) || (is.null(params) && reps == 1L)) return(FALSE)
+  recipe <- model$recipe
+  if (is.null(recipe)) return(FALSE)
+  shadowed <- intersect(names(params), recipe$shadowed)
+  if (length(shadowed)) {
+    abm_abort(
+      c("{.arg params} sweeps {.field {shadowed}}, but {.fn abm_setup}'s arguments read
+         the R variable{?s} of that name, not the global.",
+        "x" = "Setup would not change with the swept value.",
+        "i" = "Rename the R variable or the global, so the argument reads the global."),
+      class = "tidyABM_shadowed_param", call = call
+    )
+  }
+  if (!is.null(recipe$seed) && !any(names(params) %in% setup_reads(model))) {
+    return(FALSE)
+  }
+  if (!identical(unclass(model)[names(recipe$built)], recipe$built)) {
+    abm_abort(
+      c("This world was changed after {.fn abm_setup} built it.",
+        "x" = "A sweep or {.arg reps} builds every run's world again from
+               {.fn abm_setup}'s arguments, which would lose the change.",
+        "i" = "Make the change in {.fn abm_setup} (a column formula or a global),
+               or pass a function that builds and changes the world:
+               {.code abm_run(function(...) {{ m <- abm_setup(...); ...; m }}, ...)}."),
+      class = "tidyABM_edited_model", call = call
+    )
+  }
+  TRUE
+}
+
+#' Every name [abm_setup()] could have read a global through: the arguments as
+#' written, the column formulas and `at`, and the formula globals
+#' @noRd
+setup_reads <- function(model) {
+  r <- model$recipe
+  specs <- unlist(lapply(model$agent_specs, function(s) {
+    c(Filter(rlang::is_formula, s$cols), list(s$at))
+  }), recursive = FALSE)
+  exprs <- c(lapply(r[c("agents", "network", "space", "relations")], rlang::quo_get_expr),
+             Filter(rlang::is_formula, r$globals), specs)
+  unique(unlist(lapply(exprs, all.names)))
+}
+
+#' The world [abm_setup()] builds from the arguments `model` was built from,
+#' with `values` written into its globals first
+#' @noRd
+rebuild_model <- function(model, values) {
+  r <- model$recipe
+  globals <- r$globals
+  for (nm in names(values)) globals[[nm]] <- values[[nm]]
+  .rebuild$on <- TRUE
+  on.exit(.rebuild$on <- FALSE)
+  rlang::inject(abm_setup(!!r$agents, !!r$network, !!r$space, !!r$relations,
+                          globals = globals, seed = r$seed))
+}
+
 #' The world one run starts from, and the seed the run itself uses
 #'
 #' A world is handed over as it is, with the run's parameters written into its
-#' globals. A function is called with them instead, under the run's seed, so the
-#' world it builds is drawn fresh for that run. The run then gets a seed taken
-#' from the same stream *after* the world, not the same seed again: restarting
-#' the stream would make a rule's first `runif(n())` repeat the setup's, and a
-#' column drawn at setup would correlate with a draw made in the run.
+#' globals, unless `rebuild`: then it is built again from [abm_setup()]'s
+#' arguments with them in its globals, under the setup's own seed if it had one
+#' (the run keeps its seed, as with a world handed over), and as a function
+#' model is built otherwise. A function is called with the parameters, under the
+#' run's seed, so the world it builds is drawn fresh for that run. The run then
+#' gets a seed taken from the same stream *after* the world, not the same seed
+#' again: restarting the stream would make a rule's first `runif(n())` repeat
+#' the setup's, and a column drawn at setup would correlate with a draw made in
+#' the run.
 #' @noRd
-build_run <- function(model, values, seed) {
+build_run <- function(model, values, seed, rebuild = FALSE) {
   if (!is.function(model)) {
-    return(list(model = apply_params(model, values), seed = seed))
+    if (!rebuild) return(list(model = apply_params(model, values), seed = seed))
+    if (!is.null(model$recipe$seed)) {
+      return(list(model = rebuild_model(model, values), seed = seed))
+    }
+    world <- model
+    model <- function(...) rebuild_model(world, list(...))
   }
   if (!is.null(seed)) local_seed(seed)
   built <- do.call(model, values)
@@ -212,17 +286,19 @@ has_stochastic_setup <- function(model) {
   FALSE
 }
 
-#' Inform once per session when `reps > 1` reuses a stochastically built model
+#' Inform once per session when `reps > 1` rebuilds a stochastic world from
+#' the same setup seed, so every replicate starts from the same population
 #' @noRd
 inform_stochastic_setup <- function(model, reps) {
-  if (reps <= 1L || is.function(model) || !has_stochastic_setup(model)) {
+  if (reps <= 1L || is.function(model) || is.null(model$recipe$seed) ||
+      !has_stochastic_setup(model)) {
     return(invisible(NULL))
   }
   if (isTRUE(.setup_hint$shown)) return(invisible(NULL))
   .setup_hint$shown <- TRUE
   cli::cli_inform(
-    c("i" = "{.arg reps} = {reps} reuses the same built world across replicates.",
-      "i" = "To redraw starting columns or random networks per replicate, pass a function: {.code abm_run(function(...) abm_setup(...), ...)}.",
+    c("i" = "{.arg reps} = {reps} builds every replicate's world with {.fn abm_setup}'s {.arg seed}, so each starts from the same population.",
+      "i" = "To draw a new population and random network per replicate, drop {.arg seed} from {.fn abm_setup}; {.fn abm_run}'s {.arg seed} still reproduces the experiment.",
       "i" = "This message is shown once per session."),
     class = "tidyABM_stochastic_setup_hint"
   )

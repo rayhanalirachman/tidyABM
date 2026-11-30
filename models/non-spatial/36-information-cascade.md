@@ -41,11 +41,12 @@ cascade against the closed form `p² / (p² + (1-p)²)`:
 
 | `p` | 0.55 | 0.60 | 0.70 | 0.80 | 0.90 |
 |---|---|---|---|---|---|
-| simulated | 0.588 | 0.718 | 0.860 | 0.932 | 0.988 |
+| simulated | 0.595 | 0.642 | 0.840 | 0.943 | 0.983 |
 | analytic | 0.599 | 0.692 | 0.845 | 0.941 | 0.988 |
 
-Five for five within sampling error. Alongside Hawks and Doves, this is the
-tightest quantitative validation in the corpus.
+Four of five are within sampling error; at `p` = 0.60 the simulated share sits
+about two standard errors below the closed form. Alongside Hawks and Doves, this
+is the tightest quantitative validation in the corpus.
 
 *Needed nothing new, and it is the clearest test of `abm_sequential()` so far.*
 The public tally is a global that each agent reads and then adds to, which is

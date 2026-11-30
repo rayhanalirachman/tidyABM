@@ -26,8 +26,12 @@ new_abm_agents <- function(n, cols, at = NULL) {
 #' `globals = list(max_money = 50)`. A column of the same name wins over a
 #' global, and a global wins over an R variable of the same name. A global that is
 #' itself a formula is computed from the finished population, so no column can
-#' read it. Only a formula reaches a global: `money = max_money` is evaluated by
-#' R before the model exists.
+#' read it. Written inside the [abm_setup()] call, the plain values and `n`
+#' can read a global too (`abm_agents(n = N, money = max_money)`), which is what
+#' lets [abm_run()]'s `params` sweep them. There an R variable of the same name
+#' wins, as it always has, and a global is read only when there is none. A spec
+#' built ahead of `abm_setup()` cannot read one, since R evaluates it before
+#' the model exists.
 #'
 #' # In space
 #'
@@ -36,9 +40,10 @@ new_abm_agents <- function(n, cols, at = NULL) {
 #' (and `.x` / `.y`) on grids, or float `.x` / `.y` on continuous spaces, placed
 #' uniformly at random unless `at` says otherwise.
 #'
-#' @param n Number of agents in this group. A single positive integer. Optional,
-#'   and ignored, for the group a grid [abm_space()] is wired to, which inherits
-#'   `prod(dims)` instead.
+#' @param n Number of agents in this group. A single positive integer, or a
+#'   global named inside the [abm_setup()] call (when no R variable has that
+#'   name). Optional, and ignored, for the
+#'   group a grid [abm_space()] is wired to, which inherits `prod(dims)` instead.
 #' @param ... Named column specifications. Each is either a plain value (which
 #'   is recycled) or a one-sided formula (which is evaluated once, per group).
 #'   Names beginning with `.` or `cell_` are reserved for the package.

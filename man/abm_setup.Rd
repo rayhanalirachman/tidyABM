@@ -37,15 +37,23 @@ together. They sit alongside the network, which is unchanged. See
 \item{globals}{A named list of population-level values shared by every agent,
 for example \code{list(last_attendance = 60)}. Globals are readable inside every
 rule and are updated by \code{\link[=abm_global]{abm_global()}}. Plain values are also readable in
-setup formulas (see \code{\link[=abm_agents]{abm_agents()}}). Those formulas run here, once, so
-overriding such a global later with \code{\link[=abm_run]{abm_run()}}'s \code{params} changes what the
-rules see but not the starting population.}
+setup formulas (see \code{\link[=abm_agents]{abm_agents()}}), and in the arguments written inside
+this call, so \code{abm_agents(n = N)} or \code{abm_network("ring", degree = k)} reads
+a global \code{N} or \code{k} -- there, unlike in a formula, only when no R variable
+of that name is in scope. A sweep or replicates in \code{\link[=abm_run]{abm_run()}} build the
+world again from these arguments, with the run's \code{params} already in the
+globals, so the starting population follows a swept global. Everything
+else setup read (R variables, the functions it called) is kept as it was
+when \code{abm_setup()} was called, so changing or removing a variable later
+does not change a rebuilt world.}
 
 \item{seed}{Optional integer. Sets the random seed for setup only, so the
 starting population is reproducible independently of the run. Note that this
 and \code{\link[=abm_run]{abm_run()}}'s \code{seed} do different jobs: this one fixes \emph{who the agents
 are}, \code{abm_run()}'s fixes \emph{what happens to them}. A model whose columns are
-drawn at random needs both to be reproducible end to end.}
+drawn at random needs both to be reproducible end to end. Every world
+\code{\link[=abm_run]{abm_run()}} rebuilds for a sweep or replicates uses it too, so they all
+start from the same population except for what the parameters change.}
 }
 \value{
 An \code{abm_model} object.

@@ -22,8 +22,12 @@ test_that("a single run is unaffected by the arguments it does not use", {
   # reps = 1 and a one-value sweep are both one run, and one run uses `seed` as
   # given -- so every number pinned before these arguments existed still holds
   same <- abm_run(econ(), give, ticks = 8, seed = 42, reps = 1)
-  swept <- abm_run(econ(), give, ticks = 8, seed = 42, params = list(step = 1))
   expect_equal(as.data.frame(plain), as.data.frame(same))
+  # a one-value sweep rebuilds the world; with a setup seed that is the world a
+  # single run starts from, and the run keeps `seed` as given
+  seeded <- abm_setup(agents = abm_agents(n = 30, m = 100),
+                      globals = list(step = 1, tax = 0), seed = 3)
+  swept <- abm_run(seeded, give, ticks = 8, seed = 42, params = list(step = 1))
   expect_equal(plain$m, swept$m)
 })
 
@@ -287,6 +291,137 @@ test_that("params must be arguments of the function, and it must return a model"
                class = "tidyABM_bad_params")
   expect_error(abm_run(function() 1, count, ticks = 1), class = "tidyABM_bad_model")
   expect_error(abm_run(1, count, ticks = 1), class = "tidyABM_bad_model")
+})
+
+# a built world rebuilt per run ------------------------------------------------
+
+noop <- abm_go(abm_global(t0 ~ 0))
+
+test_that("a sweep rebuilds the world with the run's parameters in its globals", {
+  m <- abm_setup(agents = abm_agents(n = 10, sick = ~seq_len(n) <= p0 * n),
+                 globals = list(p0 = 0, a = 1, b = ~a * 3))
+  r <- abm_run(m, noop, ticks = 0, seed = 1, params = list(p0 = c(0, 0.5)))
+  expect_equal(as.vector(tapply(r$sick, r$.run, sum)), c(0, 5))
+  g <- abm_globals(abm_run(m, noop, ticks = 0, seed = 1, params = list(a = c(1, 10))))
+  expect_equal(g$b, c(3, 30))
+})
+
+test_that("n, degree and dims read globals, and so can be swept", {
+  m <- abm_setup(agents = abm_agents(n = N, x = 1),
+                 network = abm_network("ring", degree = k),
+                 globals = list(N = 10, k = 2))
+  expect_equal(n_agents(m), 10)
+  r <- abm_run(m, noop, ticks = 0, seed = 1, params = list(N = c(10, 20), k = c(2, 4)))
+  sizes <- as.data.frame(dplyr::count(r, N, k))
+  expect_equal(sizes$n, sizes$N)
+  e <- as.data.frame(dplyr::count(abm_edges(r), N, k))
+  expect_equal(e$n, e$N * e$k / 2)
+  g <- abm_setup(agents = abm_grid(dims = c(w, w)), globals = list(w = 3))
+  expect_equal(n_agents(g), 9)
+  rg <- abm_run(g, noop, ticks = 0, seed = 1, params = list(w = c(3, 4)))
+  expect_equal(as.vector(table(rg$w)), c(9, 16))
+})
+
+test_that("an R variable keeps winning over a global in setup's arguments", {
+  N <- 5
+  m <- abm_setup(agents = abm_agents(n = N, x = 1), globals = list(N = 100))
+  expect_equal(n_agents(m), 5)
+  k <- 1
+  m2 <- abm_setup(agents = abm_agents(n = 2, x = k), globals = list(k = 50))
+  expect_equal(m2$groups$agents$x, c(1, 1))
+  f <- function(k) abm_setup(agents = abm_agents(n = 2, x = k), globals = list(k = 1))
+  expect_equal(f(7)$groups$agents$x, c(7, 7))
+  # sweeping it would change nothing in setup, so it is refused
+  expect_error(abm_run(m, noop, ticks = 0, params = list(N = c(5, 10))),
+               class = "tidyABM_shadowed_param")
+  expect_error(abm_run(f(7), noop, ticks = 0, params = list(k = 1:2)),
+               class = "tidyABM_shadowed_param")
+})
+
+test_that("a rebuild sees the values setup saw, not later ones", {
+  size <- 3
+  w <- abm_setup(agents = abm_agents(n = size, x = 1))
+  size <- 8
+  expect_equal(nrow(abm_run(w, noop, ticks = 0, reps = 2, seed = 1)), 6)
+  l <- list()
+  for (k in 1:3) l[[k]] <- abm_setup(agents = abm_agents(n = 2, x = k))
+  expect_equal(abm_run(l[[1]], noop, ticks = 0, reps = 2, seed = 1)$x, rep(1, 4))
+  v0 <- 1
+  helper <- function(n) rep(v0 * mult, n)
+  mult <- 2
+  pre <- abm_agents(n = 2, y = ~helper(n))
+  w2 <- abm_setup(agents = list(a = abm_agents(n = 2, x = ~rep(v0, n)), b = pre),
+                  globals = list(p = 1, tot = ~sum(x, na.rm = TRUE) * v0))
+  v0 <- 99
+  mult <- 50
+  r <- abm_run(w2, noop, ticks = 0, reps = 2, seed = 1)
+  expect_equal(r$x[r$.group == "a"], rep(1, 4))
+  expect_equal(r$y[r$.group == "b"], rep(2, 4))
+  expect_equal(abm_globals(r)$tot, c(2, 2))
+  tmp <- 2
+  w3 <- abm_setup(agents = abm_agents(n = tmp, x = 1))
+  rm(tmp)
+  expect_equal(nrow(abm_run(w3, noop, ticks = 0, reps = 2, seed = 1)), 4)
+  # a swept global still reaches the rebuild
+  q <- 1
+  w4 <- abm_setup(agents = abm_agents(n = 2, x = ~rep(q * p, n)), globals = list(p = 1))
+  q <- 10
+  expect_equal(abm_run(w4, noop, ticks = 0, params = list(p = c(1, 3)))$x, c(1, 1, 3, 3))
+})
+
+test_that("with a setup seed, every rebuild starts from the same population", {
+  m <- abm_setup(agents = abm_agents(n = 20, w = ~runif(n), sick = ~w < p0),
+                 globals = list(p0 = 0.5, step = 1), seed = 4)
+  r <- abm_run(m, noop, ticks = 0, seed = 1, params = list(p0 = c(0.2, 0.8)))
+  expect_identical(r$w[r$.run == 1], r$w[r$.run == 2])
+  expect_identical(r$sick[r$.run == 2], r$w[r$.run == 2] < 0.8)
+  # a sweep on what setup never reads, and replicates, are the runs they were
+  go <- abm_go(abm_rules(w ~ w + runif(n()) * step))
+  r <- abm_run(m, go, ticks = 3, seed = 9, reps = 2, params = list(step = 1:2))
+  s <- tidyABM:::run_seeds(9, 4)
+  for (i in 1:4) {
+    one <- m
+    one$globals$step <- c(1, 1, 2, 2)[[i]]
+    expect_identical(r$w[r$.run == i], abm_run(one, go, ticks = 3, seed = s[[i]])$w)
+  }
+})
+
+test_that("without a setup seed, each run draws its world as a function model would", {
+  m <- abm_setup(agents = abm_agents(n = 5, w = ~runif(n)), network = abm_network("poisson", degree = 2))
+  f <- function() abm_setup(agents = abm_agents(n = 5, w = ~runif(n)),
+                            network = abm_network("poisson", degree = 2))
+  go <- abm_go(abm_rules(w ~ w + runif(n())))
+  r <- abm_run(m, go, ticks = 2, seed = 1, reps = 3)
+  expect_identical(r, abm_run(f, go, ticks = 2, seed = 1, reps = 3))
+  expect_identical(abm_edges(r), abm_edges(abm_run(f, go, ticks = 2, seed = 1, reps = 3)))
+  expect_equal(length(unique(r$w[r$tick == 0])), 15)
+  expect_identical(abm_run(m, go, ticks = 2, seed = 1, reps = 3, cores = 2), r)
+})
+
+test_that("a world changed by hand is not silently rebuilt", {
+  m <- abm_setup(agents = abm_agents(n = 5, x = 1), globals = list(s = 1))
+  m$groups$agents$x[1] <- 2
+  expect_no_error(abm_run(m, noop, ticks = 1, seed = 1))
+  expect_error(abm_run(m, noop, ticks = 1, seed = 1, reps = 2), class = "tidyABM_edited_model")
+  m2 <- abm_setup(agents = abm_agents(n = 5, x = 1), globals = list(s = 1))
+  m2$globals$s <- 3
+  expect_error(abm_run(m2, noop, ticks = 1, params = list(s = 1:2)), class = "tidyABM_edited_model")
+  # with a setup seed and nothing setup reads swept, the world is not rebuilt
+  # and keeps the change
+  m3 <- abm_setup(agents = abm_agents(n = 5, x = ~s), globals = list(s = 1, t = 0), seed = 1)
+  m3$groups$agents$x[1] <- 2
+  r <- abm_run(m3, noop, ticks = 0, seed = 1, reps = 2, params = list(t = 1:2))
+  expect_equal(r$x[r$.id == 1], rep(2, 4))
+  expect_error(abm_run(m3, noop, ticks = 0, params = list(s = 1:2)), class = "tidyABM_edited_model")
+})
+
+test_that("the reps hint says the setup seed fixes the population", {
+  rm(list = ls(tidyABM:::.setup_hint), envir = tidyABM:::.setup_hint)
+  m <- abm_setup(agents = abm_agents(n = 5, x = ~runif(n)))
+  expect_no_message(abm_run(m, noop, ticks = 1, reps = 2, seed = 1, progress = FALSE))
+  m <- abm_setup(agents = abm_agents(n = 5, x = ~runif(n)), seed = 1)
+  expect_message(abm_run(m, noop, ticks = 1, reps = 2, seed = 1, progress = FALSE),
+                 "same population", class = "tidyABM_stochastic_setup_hint")
 })
 
 # cores ----------------------------------------------------------------------

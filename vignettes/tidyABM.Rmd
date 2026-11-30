@@ -668,14 +668,16 @@ wrong in a way that is easy to miss: a global is model state, so every rule in
 the model could then read the spread of the wealth distribution. A measure goes
 to `abm_measures()` and nowhere else.
 
-Two limits are worth knowing when you pass a built `abm_model`. A parameter is a
-global, so `n`, `abm_network()`'s `degree` and `abm_space()`'s `dims` are fixed
-when `abm_setup()` builds the world; and `reps` replicates the *run*, reusing
-the same starting population across replicates. To sweep structural parameters
-or redraw stochastic starting columns and random networks on every replicate,
-pass a *function* `function(...) abm_setup(...)` as `model` instead. You can
-also pass `until = ~expr` to `abm_run()` to stop early as soon as a
-population/global condition holds.
+Every run of a sweep or of `reps` builds its world again from what
+`abm_setup()` was given, with that run's parameters already in the globals, the
+way NetLogo's BehaviorSpace reruns `setup`. So a starting column that reads a
+global follows the swept value, and `n`, `abm_network()`'s `degree` and
+`abm_space()`'s `dims` can be swept by naming a global in the `abm_setup()`
+call (`abm_agents(n = N)` with `globals = list(N = 200)`). With
+`abm_setup(seed =)` every run starts from the same population, apart from what
+the parameters change; without it each run draws its own starting columns and
+random network. You can also pass `until = ~expr` to `abm_run()` to stop early
+as soon as a population/global condition holds.
 
 ## Where to go next
 

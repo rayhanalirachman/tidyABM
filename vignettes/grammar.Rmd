@@ -108,14 +108,13 @@ Package-managed columns are dot-prefixed (`cell_` is also reserved); yours never
    `abm_match(..., <steps>)` block so the match ends automatically.
 4. **Two seeds — and replicates of a stochastic world.** `abm_setup(seed =)`
    fixes who the agents are (any `~runif(n)` column); `abm_run(seed =)` fixes
-   what happens to them. Passing a built `abm_model` to `abm_run(..., reps = k)`
-   reuses that same starting population across all `k` replicates; pass a
-   function `function(...) abm_setup(...)` to redraw starting columns or random
-   networks on every replicate.
-5. **A parameter is a global — unless `model` is a function.** With a built
-   model, `abm_run(params = list(price = c(1, 2)))` sweeps globals; pass
-   `model = function(n, degree) abm_setup(...)` to sweep structural arguments
-   like `n`, `degree`, or `dims` too.
+   what happens to them. `abm_run(..., reps = k)` builds the world again for
+   every replicate: with a setup seed all `k` start from the same population,
+   without one each draws its own starting columns and random network.
+5. **A parameter is a global.** `abm_run(params = list(price = c(1, 2)))`
+   builds each run's world with that value in the globals, so setup formulas
+   follow it. To sweep `n`, `degree` or `dims`, make it a global and name it in
+   the `abm_setup()` call: `abm_agents(n = N)` with `globals = list(N = 100)`.
 
 ## Reading the result
 

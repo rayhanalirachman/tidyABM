@@ -20,8 +20,9 @@ abm_run(
 )
 }
 \arguments{
-\item{model}{An \code{abm_model} from \code{\link[=abm_setup]{abm_setup()}}, or a function that builds one
-from a run's \code{params} and is called once per run. See \emph{A world per run}.}
+\item{model}{An \code{abm_model} from \code{\link[=abm_setup]{abm_setup()}}, built again for every run of
+a sweep or replicates, or a function that builds one from a run's \code{params}
+and is called once per run. See \emph{A world per run}.}
 
 \item{go}{An \code{abm_go} sequence.}
 
@@ -32,8 +33,9 @@ one run per combination. An entry holding several values is swept; a global
 that is itself a vector is held fixed by wrapping it in a \code{list()}, the same
 way a non-scalar global is written into the log. See \emph{Many runs} below.}
 
-\item{reps}{Number of replicates of each parameter combination. Replicates
-differ in what the run draws, not in the population they start from.}
+\item{reps}{Number of replicates of each parameter combination. Each builds
+its world again: with \code{\link[=abm_setup]{abm_setup()}}'s \code{seed} they start from the same
+population and differ in what the run draws; without it they draw their own.}
 
 \item{measures}{Optional named list of one-sided formulas, each evaluated over
 the whole population once per tick and recorded with \code{\link[=abm_measures]{abm_measures()}}. A
@@ -143,40 +145,58 @@ and \code{\link[=abm_globals]{abm_globals()}}, \code{\link[=abm_measures]{abm_me
 identifying columns. A single run is left exactly as it was: no \code{.run}, no
 \code{.rep}, and the same columns the function has always returned.
 
-A parameter is a global, and only a global. \code{n}, \code{\link[=abm_network]{abm_network()}}'s \code{degree}
-and a lattice's \code{dims} are fixed when \code{\link[=abm_setup]{abm_setup()}} builds the world, so
-sweeping one of those still means one world per value.
+A parameter is a global, and only a global. To sweep \code{n}, \code{\link[=abm_network]{abm_network()}}'s
+\code{degree} or a space's \code{dims}, make it a global and name it where
+\code{\link[=abm_setup]{abm_setup()}} is called: \code{abm_agents(n = N)} with \code{globals = list(N = 500)}.
+Such an argument reads an R variable of the same name if there is one, so
+sweeping a name it read that way is an error rather than a sweep that changes
+nothing in setup.A world per run
 
-\code{reps} replicates the \emph{run}, not the population. \code{abm_run()} is handed a world
-that has already been built, so a starting column drawn with \code{~runif(n)} was
-drawn once, before this function saw it, and every replicate begins from that
-same population. What varies across replicates is everything the run itself
-draws -- who is matched with whom, which agent acts first, what a rule
-samples. That includes a random network: a \code{"poisson"}, \code{"random"} or
-\code{"scale_free"} graph is built once, by \code{\link[=abm_setup]{abm_setup()}}, and shared by every
-replicate.A world per run
+A sweep or replicates build every run's world again from what
+\code{\link[=abm_setup]{abm_setup()}} was given, as NetLogo's BehaviorSpace reruns \code{setup}, Mesa's
+\code{batch_run} constructs a new model and Agents.jl's \code{paramscan} calls the
+initializer again. The run's parameters are already in the globals while the
+world is built, so a starting column such as \code{sick = ~seq_len(n) <= p0 * n},
+a formula global, \code{n}, \code{degree} and \code{dims} all follow a swept value. Every
+other value setup read, an R variable or a function it called, is the one
+it had when \code{\link[=abm_setup]{abm_setup()}} was called, so a world rebuilt here is the world a
+single run starts from even if those variables changed since.
 
-To vary the starting population and the network too, hand \code{abm_run()} a
-\emph{function} that builds the world instead of the world itself. It is called
-once per run, with that run's \code{params} as its arguments, under the run's
-seed, so \code{seed} reproduces the worlds as well as the runs. Because the
-parameters are arguments, \code{n}, \code{degree} and \code{dims} can be swept here, which
-they cannot when \code{model} is a built world.
+If \code{\link[=abm_setup]{abm_setup()}} was given a \code{seed}, every world is built with it, so every
+run starts from the same population except for what the parameters change,
+and replicates differ only in what the run draws. Without one, each run
+draws its own world, starting columns and random network included, from the
+run's seed, so \code{seed} here reproduces the worlds as well as the runs. A
+single run (no \code{params}, \code{reps = 1}) is handed the world as it was built, and
+so is a sweep under a setup seed of globals the setup never reads, since
+rebuilding it would give the same world. A world changed by hand after
+\code{\link[=abm_setup]{abm_setup()}} (\code{m$globals$x <- 1}) is an error where it would be rebuilt,
+since rebuilding it would lose the change.
 
-\if{html}{\out{<div class="sourceCode r">}}\preformatted{world <- function(net, qo) abm_setup(
-  agents  = abm_agents(n = 441, income = ~runif(n, 0, 100)),
-  network = abm_network(net, degree = 4),
-  globals = list(qo = qo))
+\code{model} can also be a \emph{function} that builds the world. It is called once
+per run, with that run's \code{params} as its arguments, under the run's seed,
+which is the way to build or change a world in steps \code{\link[=abm_setup]{abm_setup()}}'s
+arguments cannot express.
+
+\if{html}{\out{<div class="sourceCode r">}}\preformatted{world <- function(net, qo) \{
+  m <- abm_setup(agents  = abm_agents(n = 441, income = ~runif(n, 0, 100)),
+                 network = abm_network(net, degree = 4),
+                 globals = list(qo = qo))
+  m$groups$agents$income[1] <- 1000  # one rich agent, placed by hand
+  m
+\}
 abm_run(world, go, ticks = 40, reps = 25, seed = 1, record = "globals",
         params = list(net = c("random", "ring", "scale_free"),
                       qo = c(0.02, 0.1)))
 }\if{html}{\out{</div>}}
 
-The run draws from a stream that continues after the world's, not from the
-same seed again, so a rule's random numbers are independent of the setup's.
-A function given a single run gets \code{seed} for the world, and the run uses a
-seed derived from it, which is not \code{seed}: a model pinned to a number with a
-built world will not return that number if it is rebuilt as a function.
+A world drawn from the run's seed, by a function or by a rebuild without a
+setup seed, leaves the run a stream that continues after the world's, not
+the same seed again, so a rule's random numbers are independent of the
+setup's. A function given a single run gets \code{seed} for the world, and the run
+uses a seed derived from it, which is not \code{seed}: a model pinned to a number
+with a built world will not return that number if it is rebuilt as a
+function, nor as a one-value sweep without a setup seed.
 }
 
 \section{Measures}{

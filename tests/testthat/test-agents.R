@@ -96,11 +96,11 @@ test_that("formula globals stay out of setup formulas, and say why", {
   expect_match(conditionMessage(err), "formula global")
 })
 
-test_that("params changes a global but not the population built from it", {
+test_that("params changes a global and the population built from it", {
   m <- abm_setup(abm_agents(n = 2, x = ~rep(base, n), y = 0),
                  globals = list(base = 1))
   r <- abm_run(m, abm_go(abm_rules(y ~ base)), ticks = 1,
                params = list(base = c(5, 9)))
-  expect_equal(unique(r$x), 1)
+  expect_equal(r$x[r$tick == 0], c(5, 5, 9, 9))
   expect_setequal(r$y[r$tick == 1], c(5, 9))
 })

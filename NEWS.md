@@ -1,5 +1,28 @@
 # tidyABM (development version)
 
+## Sweeps and replicates rebuild the world
+
+* A sweep (`params =`, even one value) or `reps > 1` on a model from
+  `abm_setup()` now builds every run's world again from `abm_setup()`'s
+  arguments, with the run's parameters already in the globals, as NetLogo's
+  BehaviorSpace reruns `setup`. Setup formulas and formula globals follow a swept
+  global; before, only the rules saw it.
+* `n`, `degree`, `dims` and the other arguments written inside the
+  `abm_setup()` call can read a plain global (`abm_agents(n = N)`), so they can
+  be swept without a function model. An R variable of the same name still
+  wins there, and sweeping such a name is an error (`tidyABM_shadowed_param`).
+* A rebuild uses the values of the R variables and functions setup read as they
+  were when `abm_setup()` was called, so changing or removing one afterwards
+  does not change it.
+* With `abm_setup(seed =)` every rebuild uses that seed, and results are
+  unchanged unless a swept global is read by setup. Without it, each run now
+  draws its own population and random network from the run's seed, as a
+  function model does, so those replicates and sweeps give new numbers.
+* A world changed by hand after `abm_setup()` is an error
+  (`tidyABM_edited_model`) where it would be rebuilt, rather than silently lost.
+  Under a setup seed, a world swept only on globals its setup never reads is
+  not rebuilt, as it would come out the same.
+
 ## Sweeps use two cores by default
 
 * `abm_run(cores =)` now defaults to `NULL`: a sweep (`params =` or `reps =`)

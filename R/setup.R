@@ -42,14 +42,22 @@ new_abm_model <- function(groups, globals, edges, network_spec,
 #' @param globals A named list of population-level values shared by every agent,
 #'   for example `list(last_attendance = 60)`. Globals are readable inside every
 #'   rule and are updated by [abm_global()]. Plain values are also readable in
-#'   setup formulas (see [abm_agents()]). Those formulas run here, once, so
-#'   overriding such a global later with [abm_run()]'s `params` changes what the
-#'   rules see but not the starting population.
+#'   setup formulas (see [abm_agents()]), and in the arguments written inside
+#'   this call, so `abm_agents(n = N)` or `abm_network("ring", degree = k)` reads
+#'   a global `N` or `k` -- there, unlike in a formula, only when no R variable
+#'   of that name is in scope. A sweep or replicates in [abm_run()] build the
+#'   world again from these arguments, with the run's `params` already in the
+#'   globals, so the starting population follows a swept global. Everything
+#'   else setup read (R variables, the functions it called) is kept as it was
+#'   when `abm_setup()` was called, so changing or removing a variable later
+#'   does not change a rebuilt world.
 #' @param seed Optional integer. Sets the random seed for setup only, so the
 #'   starting population is reproducible independently of the run. Note that this
 #'   and [abm_run()]'s `seed` do different jobs: this one fixes *who the agents
 #'   are*, `abm_run()`'s fixes *what happens to them*. A model whose columns are
-#'   drawn at random needs both to be reproducible end to end.
+#'   drawn at random needs both to be reproducible end to end. Every world
+#'   [abm_run()] rebuilds for a sweep or replicates uses it too, so they all
+#'   start from the same population except for what the parameters change.
 #'
 #' @return An `abm_model` object.
 #' @export
@@ -77,6 +85,37 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
     }
     local_seed(seed)
   }
+  if (!is.list(globals) || (length(globals) && !rlang::is_named(globals))) {
+    abm_abort("{.arg globals} must be a named list.",
+              class = "tidyABM_bad_globals")
+  }
+  # kept unevaluated, so `abm_run()` can build the world again per run, and
+  # able to read a plain global, so `n = N` or `degree = k` can be swept
+  recipe <- list(agents = rlang::enquo(agents), network = rlang::enquo(network),
+                 space = rlang::enquo(space), relations = rlang::enquo(relations),
+                 globals = globals, seed = seed)
+  if (rlang::quo_is_missing(recipe$agents)) force(agents)
+  plain <- Filter(Negate(rlang::is_formula), globals)
+  # base eval, so a column formula's environment is what it always was. An R
+  # variable wins, as it always did; a global is found only where none is
+  arg <- function(q) {
+    env <- rlang::quo_get_env(q)
+    free <- plain[!vapply(names(plain), exists, NA, envir = env)]
+    if (length(free)) env <- list2env(free, parent = env)
+    eval(rlang::quo_get_expr(q), env)
+  }
+  agents <- arg(recipe$agents)
+  network <- arg(recipe$network)
+  space <- arg(recipe$space)
+  # forced last, as a promise would be: a relation drawn at random draws after the agents
+  relations <- function() arg(recipe$relations)
+  # what was built, to tell a hand-edited world from this one (`check_rebuild()`)
+  finish <- function(model) {
+    if (isTRUE(.rebuild$on)) return(model)
+    recipe$built <- unclass(model)
+    model$recipe <- freeze_recipe(recipe, names(plain))
+    model
+  }
 
   # `abm_grid()` is sugar for a group plus the grid wired to it
   expanded <- expand_abm_grid(agents, network, space)
@@ -85,11 +124,6 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
   space <- expanded$space
 
   specs <- normalise_agent_specs(agents)
-
-  if (!is.list(globals) || (length(globals) && !rlang::is_named(globals))) {
-    abm_abort("{.arg globals} must be a named list.",
-              class = "tidyABM_bad_globals")
-  }
 
   if (!is.null(network) && !inherits(network, "abm_network")) {
     abm_abort("{.arg network} must be built with {.fn abm_network}.",
@@ -113,7 +147,7 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
     model <- with_agent_specs(setup_continuous(specs, space, network, globals), specs)
     model$had_formula_globals <- had_fg
     model$globals <- materialise_globals(model$globals, model$groups)
-    return(attach_relations(model, relations))
+    return(finish(attach_relations(model, relations())))
   }
 
   # A lattice (`space = abm_space("grid", ...)` or deprecated `network = abm_network("grid"|"line")`)
@@ -128,7 +162,7 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
     )
     model$had_formula_globals <- had_fg
     model$globals <- materialise_globals(model$globals, model$groups)
-    return(attach_relations(model, relations))
+    return(finish(attach_relations(model, relations())))
   }
 
   groups <- list()
@@ -161,7 +195,102 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
   model <- with_agent_specs(new_abm_model(groups, globals, edges, network),
                             specs)
   model$had_formula_globals <- had_fg
-  attach_relations(model, relations)
+  finish(attach_relations(model, relations()))
+}
+
+# Freezing what setup read ----------------------------------------------------
+#
+# A rebuild must see the values `abm_setup()` saw, not whatever the caller's
+# variables hold by the time `abm_run()` gets to it. So each name setup could
+# read (the arguments as written, the formulas in them or in a spec built
+# beforehand, and the user functions they call, recursively) is copied, by
+# reference, into a small environment whose parent skips every user frame and
+# attached package and is the first namespace or base environment above. A name that copy
+# missed is then not found at all, which fails loudly rather than reading a
+# later value.
+
+.rebuild <- new.env(parent = emptyenv())
+
+#' Is `env` one whose bindings a user does not change: a namespace or base?
+#'
+#' An attached package is not, so a function found there is copied like any
+#' other value, and a frozen environment never hangs off the search path
+#' (which `saveRDS()` and a PSOCK worker could not restore).
+#' @noRd
+stable_env <- function(env) {
+  identical(env, emptyenv()) || identical(env, baseenv()) || isNamespace(env) ||
+    startsWith(environmentName(env), "imports:")
+}
+
+#' The first stable environment at or above `env`
+#' @noRd
+stable_parent <- function(env) {
+  while (!stable_env(env)) env <- parent.env(env)
+  env
+}
+
+#' `into`, holding the current value of each of `names` that `from` finds below
+#' its stable parent, each frozen in turn
+#' @noRd
+freeze_env <- function(names, from, memo, into = new.env(parent = stable_parent(from))) {
+  for (nm in unique(names)) {
+    e <- from
+    while (!stable_env(e) && !exists(nm, envir = e, inherits = FALSE)) e <- parent.env(e)
+    if (stable_env(e)) next
+    # an argument never supplied is not a value; a rebuild that needs it says so
+    val <- tryCatch(list(get(nm, envir = e, inherits = FALSE)), error = function(c) NULL)
+    if (!is.null(val)) assign(nm, freeze_value(val[[1]], memo), envir = into)
+  }
+  into
+}
+
+#' `x` with every formula, quosure and user function in it reading frozen values
+#' @noRd
+freeze_value <- function(x, memo) {
+  if (rlang::is_quosure(x)) {
+    return(rlang::quo_set_env(x, freeze_env(all.names(rlang::quo_get_expr(x)),
+                                            rlang::quo_get_env(x), memo)))
+  }
+  if (rlang::is_formula(x)) {
+    environment(x) <- freeze_env(all.names(x), environment(x), memo)
+    return(x)
+  }
+  if (is.function(x) && !is.primitive(x)) {
+    env <- environment(x)
+    if (stable_env(env)) return(x)
+    key <- rlang::obj_address(x)
+    if (!is.null(memo[[key]])) return(memo[[key]])
+    # the copy is memoised before its names are, so a recursive function ends
+    into <- new.env(parent = stable_parent(env))
+    environment(x) <- into
+    memo[[key]] <- x
+    reads <- c(all.names(body(x)), unlist(lapply(formals(x), all.names)))
+    freeze_env(setdiff(reads, names(formals(x))), env, memo, into)
+    return(x)
+  }
+  if (is.list(x) && (!is.object(x) ||
+                     inherits(x, c("abm_agents", "abm_grid", "abm_relation")))) {
+    x[] <- lapply(x, freeze_value, memo)
+  }
+  x
+}
+
+#' The recipe with setup's arguments and formula globals reading frozen values,
+#' and the globals an argument read an R variable for instead (`shadowed`)
+#' @noRd
+freeze_recipe <- function(recipe, plain_names) {
+  memo <- new.env(parent = emptyenv())
+  for (a in c("agents", "network", "space", "relations")) {
+    expr <- rlang::quo_get_expr(recipe[[a]])
+    # an object spliced in whole, as `do.call()` does
+    if (!is.call(expr) && !is.symbol(expr)) expr <- freeze_value(expr, memo)
+    env <- freeze_env(all.names(expr), rlang::quo_get_env(recipe[[a]]), memo)
+    recipe$shadowed <- union(recipe$shadowed, intersect(ls(env, all.names = TRUE), plain_names))
+    recipe[[a]] <- rlang::new_quosure(expr, env)
+  }
+  is_f <- vapply(recipe$globals, rlang::is_formula, NA)
+  recipe$globals[is_f] <- lapply(recipe$globals[is_f], freeze_value, memo)
+  recipe
 }
 
 #' Evaluate any one-sided formula entries in `globals` over the tick-0 population

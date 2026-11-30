@@ -7,9 +7,10 @@
 abm_agents(n = NULL, ..., at = NULL)
 }
 \arguments{
-\item{n}{Number of agents in this group. A single positive integer. Optional,
-and ignored, for the group a grid \code{\link[=abm_space]{abm_space()}} is wired to, which inherits
-\code{prod(dims)} instead.}
+\item{n}{Number of agents in this group. A single positive integer, or a
+global named inside the \code{\link[=abm_setup]{abm_setup()}} call (when no R variable has that
+name). Optional, and ignored, for the
+group a grid \code{\link[=abm_space]{abm_space()}} is wired to, which inherits \code{prod(dims)} instead.}
 
 \item{...}{Named column specifications. Each is either a plain value (which
 is recycled) or a one-sided formula (which is evaluated once, per group).
@@ -46,8 +47,12 @@ Formulas, \code{at} included, can also read the plain values in \code{\link[=abm
 \code{globals = list(max_money = 50)}. A column of the same name wins over a
 global, and a global wins over an R variable of the same name. A global that is
 itself a formula is computed from the finished population, so no column can
-read it. Only a formula reaches a global: \code{money = max_money} is evaluated by
-R before the model exists.
+read it. Written inside the \code{\link[=abm_setup]{abm_setup()}} call, the plain values and \code{n}
+can read a global too (\code{abm_agents(n = N, money = max_money)}), which is what
+lets \code{\link[=abm_run]{abm_run()}}'s \code{params} sweep them. There an R variable of the same name
+wins, as it always has, and a global is read only when there is none. A spec
+built ahead of \code{abm_setup()} cannot read one, since R evaluates it before
+the model exists.
 }
 \section{In space}{
 When the model has a spatial geometry (see \code{\link[=abm_space]{abm_space()}}), a grid-wired

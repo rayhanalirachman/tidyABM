@@ -503,6 +503,8 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
     if (length(args) < ar[[1]] || length(args) > ar[[2]]) {
       no(paste0("`", fn, "()` with ", length(args), " arguments"))
     }
+    # counted in place: a `call` node would copy the vector into R to count it
+    if (fn == "length") return(list("length", walk(args[[1]])))
     return(c(list("call", fn), lapply(args, walk)))
   }
   NULL

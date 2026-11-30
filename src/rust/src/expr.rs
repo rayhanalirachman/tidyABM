@@ -18,7 +18,7 @@ use savvy::{savvy, ListSexp, NullSexp, OwnedListSexp, Sexp};
 use std::borrow::Cow;
 use std::cell::Cell;
 use tidyabm_core::expr::{
-    self as ce, Bin, Decline, Host, Konst, MathFn, Node, Red, Un, Vals, Vec1,
+    self as ce, any_of, Bin, Decline, Host, Konst, MathFn, Node, Red, Un, Vals, Vec1,
 };
 
 thread_local! {
@@ -274,6 +274,7 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
         "ifelse" => Node::BaseIfElse(boxed(1)?, boxed(2)?, boxed(3)?),
         "seq_len" => Node::SeqLen(boxed(1)?),
         "seq_along" => Node::SeqAlong(boxed(1)?),
+        "length" => Node::Length(boxed(1)?),
         "rank_random" => Node::RankRandom(boxed(1)?),
         "sample_int" => {
             let sz = match l.get_by_index(2) {
@@ -330,7 +331,8 @@ fn draws(n: &Node) -> bool {
         | Node::Abs(x)
         | Node::AnyAll(_, _, x)
         | Node::SeqLen(x)
-        | Node::SeqAlong(x) => draws(x),
+        | Node::SeqAlong(x)
+        | Node::Length(x) => draws(x),
         Node::Bin(_, a, b) | Node::In(a, b) | Node::Index(a, b) => draws(a) || draws(b),
         Node::Call(_, a) | Node::Coalesce(a) | Node::Extreme(_, _, a) | Node::Vec1(_, a) => {
             a.iter().any(draws)
@@ -627,7 +629,7 @@ impl Host for RHost<'_> {
             }
             // R warns "NAs produced" for any NaN (an invalid parameter); the loop
             // replays from the saved `.Random.seed`
-            if v.iter().any(|x| x.is_nan()) {
+            if any_of(&v, f64::is_nan) {
                 return Err(Decline("rdist() made NaN (R warns)"));
             }
             return Ok(rdist_out(v, kind == 6));
@@ -758,6 +760,15 @@ fn call_math(name: &'static [u8], x: &[f64]) -> savvy::Result<Vec<f64>> {
     Ok(out)
 }
 
+/// `src` into `dst`: of `dst`'s length, or one value recycled.
+fn fill_or_copy<T: Copy>(dst: &mut [T], src: &[T]) {
+    if src.len() == dst.len() {
+        dst.copy_from_slice(src);
+    } else {
+        dst.fill(src[0]);
+    }
+}
+
 /// A result as an R vector of `n` elements (a length-1 value recycled).
 pub(crate) fn to_r(v: &Vals, n: usize) -> savvy::Result<Sexp> {
     if v.len() != n && v.len() != 1 {
@@ -777,19 +788,18 @@ pub(crate) fn to_r(v: &Vals, n: usize) -> savvy::Result<Sexp> {
         let v: *const Vals = v;
         rapi::protect_value(rapi::R_NilValue, move || {
             let x = rapi::Rf_protect(rapi::Rf_allocVector(ty, n as isize));
+            // numbers of the full length are copied in one block (`n > 0`: an empty
+            // R vector has no data pointer to write to)
             match &*v {
-                Vals::Dbl(d) => {
+                Vals::Dbl(d) if n > 0 => {
                     let p = rapi::REAL_OR_NULL(x) as *mut f64;
-                    for i in 0..n {
-                        *p.add(i) = d[pick(i)];
-                    }
+                    fill_or_copy(std::slice::from_raw_parts_mut(p, n), d);
                 }
-                Vals::Int(d) | Vals::Lgl(d) => {
+                Vals::Int(d) | Vals::Lgl(d) if n > 0 => {
                     let p = rapi::DATAPTR_OR_NULL(x) as *mut i32;
-                    for i in 0..n {
-                        *p.add(i) = d[pick(i)];
-                    }
+                    fill_or_copy(std::slice::from_raw_parts_mut(p, n), d);
                 }
+                Vals::Dbl(_) | Vals::Int(_) | Vals::Lgl(_) => {}
                 Vals::Str(d) => {
                     for i in 0..n {
                         rapi::SET_STRING_ELT(x, i as isize, d[pick(i)] as SEXP);

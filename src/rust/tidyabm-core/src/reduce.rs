@@ -40,6 +40,27 @@ pub fn cumsum_int(x: &[i32]) -> Option<Vec<i32>> {
     Some(out)
 }
 
+/// The value no other `wins` against (from `init`) and the count of NaNs.
+fn fold_extreme(x: &[f64], init: f64, wins: impl Fn(f64, f64) -> bool) -> (f64, usize) {
+    let mut best = [init; 8];
+    let mut nans = [0usize; 8];
+    let mut chunks = x.chunks_exact(8);
+    for c in &mut chunks {
+        for l in 0..8 {
+            nans[l] += c[l].is_nan() as usize;
+            best[l] = if wins(c[l], best[l]) { c[l] } else { best[l] };
+        }
+    }
+    for &v in chunks.remainder() {
+        nans[0] += v.is_nan() as usize;
+        best[0] = if wins(v, best[0]) { v } else { best[0] };
+    }
+    let b = best
+        .iter()
+        .fold(init, |b, &v| if wins(v, b) { v } else { b });
+    (b, nans.iter().sum())
+}
+
 /// `max()` (`want_max`) or `min()` of a double vector. An NA anywhere gives NA, else
 /// a NaN gives NaN (`?Extremes`); with `na_rm` both are dropped. `None` when no value
 /// is left (R warns and returns `-Inf` / `Inf`). The first of equal values wins.
@@ -49,27 +70,17 @@ pub fn extreme_f64(
     na_rm: bool,
     is_na: impl Fn(f64) -> bool,
 ) -> Option<f64> {
-    // one branch-light pass (a NaN never compares greater, and the first of equal
-    // values stays: -0 before 0 gives -0); the NaNs looked at again only if kept
-    let mut nans = 0usize;
-    let best = if want_max {
-        let mut b = f64::NEG_INFINITY;
-        for &v in x {
-            nans += v.is_nan() as usize;
-            if v > b {
-                b = v;
-            }
-        }
-        b
+    // eight running values at once, which the compiler turns into vector code (a
+    // NaN never compares greater); the NaNs are looked at again only if kept
+    let (best, nans) = if want_max {
+        fold_extreme(x, f64::NEG_INFINITY, |v, b| v > b)
     } else {
-        let mut b = f64::INFINITY;
-        for &v in x {
-            nans += v.is_nan() as usize;
-            if v < b {
-                b = v;
-            }
-        }
-        b
+        fold_extreme(x, f64::INFINITY, |v, b| v < b)
+    };
+    // -0 and 0 are the only equal values that differ: the first of them wins
+    let best = match x.iter().find(|&&v| v == 0.0) {
+        Some(&first) if best == 0.0 => first,
+        _ => best,
     };
     if nans > 0 && !na_rm {
         // an NA anywhere gives NA, else the first NaN
@@ -115,6 +126,41 @@ mod tests {
     use super::*;
 
     const NA: i32 = NA_INT;
+
+    #[test]
+    fn extremes_agree_with_a_plain_loop() {
+        // every length around the block size; ties, signed zeros and NaNs
+        let pool = [
+            -0.0,
+            0.0,
+            1.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let mut state = 1u64;
+        for len in 0..40 {
+            for _ in 0..200 {
+                let x: Vec<f64> = (0..len)
+                    .map(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        pool[(state >> 40) as usize % pool.len()]
+                    })
+                    .collect();
+                for want_max in [false, true] {
+                    let mut plain: Option<f64> = None;
+                    for &v in x.iter().filter(|v| !v.is_nan()) {
+                        if plain.is_none_or(|b| if want_max { v > b } else { v < b }) {
+                            plain = Some(v);
+                        }
+                    }
+                    let got = extreme_f64(&x, want_max, true, |_| false);
+                    assert_eq!(got.map(f64::to_bits), plain.map(f64::to_bits), "{x:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn integer_sums() {

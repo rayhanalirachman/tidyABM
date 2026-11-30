@@ -27,6 +27,9 @@
 * `numeric()`, `integer()`, `rep()`, `tabulate()` and `seq_len()` lengths too
   large to allocate are handed to R, which raises its error, instead of ending
   the session.
+* Faster in the Rust evaluator: `x[i]`, writing a result to its column,
+  `max()`/`min()`, `length()` (no longer copied into R) and the checks before
+  `sin()`, `log()` and the draws.
 * Results are R's bit for bit; any other form or data (strings, `NA`s in
   `sort()`, a fractional `n`, `quantile()` with `type =`, `sort(na.last = TRUE)`,
   a `quantile()` whose names R would keep in a global or a measure, `match()`

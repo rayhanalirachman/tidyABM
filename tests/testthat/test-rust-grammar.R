@@ -1210,6 +1210,7 @@ test_that("group 2 (match, duplicated, set operations, tabulate, rep, sin, pnorm
     tabulate_lgl = abm_global(g ~ sum(tabulate(b))),
     tabulate_nbins = abm_global(g ~ sum(tabulate(p, NA))),
     numeric_neg = abm_global(g ~ length(numeric(-1))),
+    diff_short_strings = abm_global(g ~ length(diff(head(s, 1)))),
     union_one = abm_global(g ~ length(union(p))),
     pnorm_chr = abm_global(g ~ pnorm(s[1])))
   for (nm in names(errs)) {

@@ -219,6 +219,8 @@ pub enum Node {
     /// base `seq_len(k)` / `seq_along(x)`
     SeqLen(Box<Node>),
     SeqAlong(Box<Node>),
+    /// `length(x)`
+    Length(Box<Node>),
     /// base `rank(x, ties.method = "random")` of numbers without `NA`
     RankRandom(Box<Node>),
     /// base lazy `ifelse(test, yes, no)`
@@ -445,10 +447,10 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         }
         Node::Math(f, x) => {
             let x = as_dbl(eval(x, inputs, n, h)?, h.na_real())?;
-            if matches!(f, MathFn::Log | MathFn::Sqrt) && x.iter().any(|&v| v < 0.0) {
+            if matches!(f, MathFn::Log | MathFn::Sqrt) && any_of(&x, |v| v < 0.0) {
                 return Err(Decline("log() or sqrt() of a negative number warns"));
             }
-            if matches!(f, MathFn::Sin | MathFn::Cos) && x.iter().any(|v| v.is_infinite()) {
+            if matches!(f, MathFn::Sin | MathFn::Cos) && any_of(&x, f64::is_infinite) {
                 return Err(Decline("sin() or cos() of an infinite value warns"));
             }
             if x.is_empty() {
@@ -515,6 +517,7 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         | Node::Between(..)
         | Node::SeqLen(..)
         | Node::SeqAlong(..)
+        | Node::Length(..)
         | Node::RankRandom(..)
         | Node::BaseIfElse(..)
         | Node::SampleInt(..)
@@ -651,6 +654,11 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         Node::RankRandom(x) => {
             let x = eval(x, inputs, n, h)?;
             rank_random(x, h)
+        }
+        Node::Length(x) => {
+            let len = eval(x, inputs, n, h)?.len();
+            let len = i32::try_from(len).map_err(|_| Decline("length() of a long vector"))?;
+            Ok(Vals::Int(Cow::Owned(vec![len])))
         }
         Node::SeqAlong(x) => {
             let len = eval(x, inputs, n, h)?.len();
@@ -789,6 +797,10 @@ fn vec1<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
             Ok(pick_rows(&x, from..from + m))
         }
         Vec1::Diff => {
+            // (also for vectors too short to subtract, which would pass as empty)
+            if matches!(x, Vals::Str(_)) {
+                return Err(Decline("diff() of strings (R errs)"));
+            }
             let (lag, d) = (scalar_int(&vals[0])?, scalar_int(&vals[1])?);
             if lag < 1 || d < 1 {
                 return Err(Decline("diff() lag or differences < 1 (R errs)"));
@@ -1176,6 +1188,12 @@ fn rep_rows<'a>(x: &Vals, e: u128, m: u128) -> R<Vals<'a>> {
         Vals::Dbl(v) => Vals::Dbl(Cow::Owned(tile(v, m)?)),
         Vals::Str(v) => Vals::Str(Cow::Owned(tile(v, m)?)),
     })
+}
+
+/// `x.iter().any()` read to the end, which the compiler turns into vector code:
+/// for checks that almost never find anything.
+pub fn any_of(x: &[f64], is: impl Fn(f64) -> bool) -> bool {
+    x.iter().fold(false, |found, &v| found | is(v))
 }
 
 /// Room for `m` values, or a decline where the allocation fails (R raises its
@@ -1895,56 +1913,52 @@ fn index<'a>(x: Vals<'a>, i: &Vals, h: &dyn Host) -> R<Vals<'a>> {
             });
         }
     }
-    let pos: Vec<Option<usize>> = match i {
-        Vals::Int(v) => v
-            .iter()
-            .map(|&k| match k {
-                NA_INT => Ok(None),
-                k if k >= 1 => Ok(Some(k as usize - 1).filter(|&j| j < m)),
-                _ => Err(Decline("an index that is not positive")),
+    // one pass over the positions (checked first), no list of them in between
+    Ok(match i {
+        Vals::Int(v) => {
+            if v.iter().any(|&k| k != NA_INT && k < 1) {
+                return Err(Decline("an index that is not positive"));
+            }
+            gather(&x, v, h, |k| match k {
+                NA_INT => usize::MAX,
+                k => k as usize - 1,
             })
-            .collect::<R<_>>()?,
-        Vals::Dbl(v) => v
-            .iter()
-            .map(|&k| {
-                if !(k.is_finite() && k >= 1.0) {
-                    return Err(Decline("an index that is not a positive number"));
-                }
-                Ok(Some(k.trunc() as usize - 1).filter(|&j| j < m))
-            })
-            .collect::<R<_>>()?,
+        }
+        Vals::Dbl(v) => {
+            if !v.iter().all(|&k| k.is_finite() && k >= 1.0) {
+                return Err(Decline("an index that is not a positive number"));
+            }
+            // (`as` saturates: a huge index stays past the end)
+            gather(&x, v, h, |k| k.trunc() as usize - 1)
+        }
         Vals::Lgl(v) => {
             let len = if v.is_empty() { 0 } else { m.max(v.len()) };
-            (0..len)
+            let pos: Vec<usize> = (0..len)
                 .filter_map(|j| match v[j % v.len()] {
                     0 => None,
-                    NA_INT => Some(None),
-                    _ => Some(Some(j).filter(|&j| j < m)),
+                    NA_INT => Some(usize::MAX),
+                    _ => Some(j),
                 })
-                .collect()
+                .collect();
+            gather(&x, &pos, h, |j| j)
         }
         _ => return Err(Decline("an index that is not a number")),
-    };
-    Ok(match x {
-        Vals::Dbl(v) => {
-            let na = h.na_real();
-            Vals::Dbl(Cow::Owned(
-                pos.iter().map(|p| p.map_or(na, |j| v[j])).collect(),
-            ))
-        }
-        Vals::Int(v) => Vals::Int(Cow::Owned(
-            pos.iter().map(|p| p.map_or(NA_INT, |j| v[j])).collect(),
-        )),
-        Vals::Lgl(v) => Vals::Lgl(Cow::Owned(
-            pos.iter().map(|p| p.map_or(NA_INT, |j| v[j])).collect(),
-        )),
-        Vals::Str(v) => {
-            let na = h.na_str();
-            Vals::Str(Cow::Owned(
-                pos.iter().map(|p| p.map_or(na, |j| v[j])).collect(),
-            ))
-        }
     })
+}
+
+/// `x[at(k)]` for each `k`: `NA` where the position is past the end.
+fn gather<'a, K: Copy>(x: &Vals, k: &[K], h: &dyn Host, at: impl Fn(K) -> usize) -> Vals<'a> {
+    fn take<T: Copy, K: Copy>(v: &[T], k: &[K], at: impl Fn(K) -> usize, na: T) -> Vec<T> {
+        k.iter()
+            .map(|&k| v.get(at(k)).copied().unwrap_or(na))
+            .collect()
+    }
+    match x {
+        Vals::Dbl(v) => Vals::Dbl(Cow::Owned(take(v, k, at, h.na_real()))),
+        Vals::Int(v) => Vals::Int(Cow::Owned(take(v, k, at, NA_INT))),
+        Vals::Lgl(v) => Vals::Lgl(Cow::Owned(take(v, k, at, NA_INT))),
+        Vals::Str(v) => Vals::Str(Cow::Owned(take(v, k, at, h.na_str()))),
+    }
 }
 
 fn unary<'a>(op: Un, x: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {

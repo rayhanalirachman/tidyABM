@@ -444,6 +444,85 @@ test_that("FR9b: measures and checks compiled natively give R's tables and error
   expect_identical(a$tick, b$tick)
 })
 
+test_that("measures R cannot hand over do not take the native ones with them", {
+  m <- abm_setup(agents = list(a = abm_agents(n = 20, x = ~runif(n)), b = abm_agents(n = 5, x = 1)),
+                 globals = list(tot = 0), seed = 3)
+  go <- abm_go(abm_rules(x ~ x * 1.1), abm_global(tot ~ sum(x)))
+  gini <- function(v) sum(abs(outer(v, v, "-"))) / (2 * length(v)^2 * mean(v))
+  noisy <- function(v) {
+    if (sum(v) > 30) warning("big ", round(sum(v)))
+    mean(v)
+  }
+  ms <- list(mx = ~max(x), g = ~gini(x), tot2 = ~tot * 2, dr = ~runif(1) + tot, nz = ~noisy(x),
+             mat = ~matrix(sum(x)), d = ~as.Date(19000) + n(), n = ~n())
+  warns <- function(e, ...) {
+    w <- character()
+    withCallingHandlers(run_in(e, ...), warning = function(c) {
+      w <<- c(w, conditionMessage(c))
+      invokeRestart("muffleWarning")
+    })
+    w
+  }
+  for (bar in c(FALSE, TRUE)) {
+    suppressWarnings(expect_engines_agree(m, go, ticks = 10, seed = 1, measures = ms,
+                                          checks = list(ok = ~tot < 1e6), progress = bar,
+                                          what = paste("mixed measures, bar", bar)))
+  }
+  expect_identical(warns("rust", m, go, ticks = 10, seed = 1, measures = ms),
+                   warns("r", m, go, ticks = 10, seed = 1, measures = ms))
+  # after tick 0 R evaluates only the measures that do not compile, or draw
+  seen <- character()
+  mr <- measure_row
+  local_mocked_bindings(measure_row = function(quos, ...) {
+    seen <<- c(seen, names(quos))
+    mr(quos, ...)
+  })
+  suppressWarnings(run_in("rust", m, go, ticks = 10, seed = 1, measures = ms))
+  expect_identical(unique(seen[-seq_along(ms)]), c("g", "dr", "nz", "mat", "d"))
+  stopper <- function(t) if (t > 40) stop("too big at ", round(t)) else t
+  lenbad <- function(x, t) if (t > 35) x else sum(x)
+  for (ms2 in list(list(mx = ~max(x), s = ~stopper(tot), dr = ~runif(1)),
+                   list(mx = ~max(x), lb = ~lenbad(x, tot)))) {
+    got <- lapply(c("r", "rust", "both"), function(e) {
+      withr::local_seed(4)
+      x <- tryCatch(run_in(e, m, go, ticks = 30, measures = ms2), error = identity)
+      list(class(x), conditionMessage(x), rng_get())
+    })
+    expect_identical(got[[2]], got[[1]])
+    expect_identical(got[[3]], got[[1]])
+  }
+  # an R measure sees the tick it closes
+  id <- function(v) v
+  expect_engines_agree(m, go, ticks = 6, seed = 1, measures = list(a = ~sum(x), b = ~id(.tick)),
+                       what = "R measure reading .tick")
+  # what an R measure changes outside the state, a later measure or a check reads
+  k <- 1
+  bump <- function() {
+    k <<- k + 1
+    k
+  }
+  orders <- list(list(list(b = ~bump(), a = ~sum(x) * k), NULL),
+                 list(list(a = ~sum(x) * k, b = ~bump()), NULL),
+                 list(list(b = ~bump(), a = ~sum(x)), list(ok = ~k < 5)))
+  for (o in orders) {
+    got <- lapply(c("r", "rust"), function(e) {
+      k <<- 1
+      tryCatch(run_in(e, m, go, ticks = 6, seed = 1, measures = o[[1]], checks = o[[2]]),
+               error = conditionMessage)
+    })
+    expect_identical(got[[2]], got[[1]])
+  }
+  q <- function(...) lapply(list(...), rlang::as_quosure)
+  # (`tot` a global, `x` a column: they hide the environment's names)
+  x <- 1
+  tot <- 1
+  expect_identical(rl_measures_native(q(a = ~sum(x) * k, g = ~gini(x), b = ~sum(x) * k,
+                                        c = ~max(x * tot)), NULL, m),
+                   c(TRUE, FALSE, FALSE, TRUE))
+  expect_identical(rl_measures_native(q(g = ~gini(x), c = ~max(x)), q(ok = ~k > 0), m),
+                   c(FALSE, FALSE))
+})
+
 test_that("abm_repeat() blocks run inside the loop, natively where their steps are", {
   m <- abm_setup(agents = abm_agents(n = 30, x = ~runif(n), k = 0L), globals = list(tot = 0),
                  seed = 2)

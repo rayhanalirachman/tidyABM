@@ -100,6 +100,11 @@ producing bit-for-bit identical results (`.Random.seed`, column attributes,
   relation `abm_link()`/`abm_unlink()` (`via =`), `abm_pairs()`, `abm_repeat()`,
   and native tick logging, measures, checks, and `abm_run(until =)`, with
   `Ctrl-C` interruption honoured inside the loop.
+* A measure the Rust loop cannot take (a user function such as `gini()`, or
+  one that draws) is evaluated by R on its own; the other measures of the tick
+  stay native, where before one such measure sent them all to R. A progress
+  bar no longer sends every tick's measures to R, and the measures table is
+  built column by column when every value is a plain scalar.
 * Parallel sweeps (`abm_run(cores = k)`) now also work on Windows via a PSOCK
   worker pool (Unix continues to use forks), giving results identical to
   `cores = 1`.

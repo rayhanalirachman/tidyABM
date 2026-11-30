@@ -2857,8 +2857,9 @@ enum Slot {
 /// `NULL` or `FALSE`; `seg(i, j, restore)` runs steps `i..j` (1-based) on the R
 /// path, after restoring the saved `.Random.seed` when `restore`, and `tick(done,
 /// next)` the book-keeping after tick `done` (0: none) and before tick `next` (0:
-/// none) -- both bind the new state in `ctx` and return it; `rng()` saves
-/// `.Random.seed`.
+/// none) -- both bind the new state in `ctx` and return it; `tick(-done, 0)` the
+/// R part of a tick closed natively (measures that do not compile, the progress
+/// bar), leaving the state as it is; `rng()` saves `.Random.seed`.
 #[savvy]
 pub struct RunLoop {
     kinds: Vec<i32>,
@@ -3171,6 +3172,7 @@ impl RunLoop {
             let (has_m, has_c) = (has.first() == Some(&true), has.get(1) == Some(&true));
             let has_u = has.get(2) == Some(&true);
             let record_globals = has.get(3) == Some(&true);
+            let r_close = has.get(4) == Some(&true);
             self.put(state.0)?;
             let (seg, tick) = (self.seg.get(), self.tick.get());
             let mut st = self.call_state(tick, &[0, i32::from(ticks > 0)])?;
@@ -3321,6 +3323,9 @@ impl RunLoop {
                         break;
                     }
                     continue;
+                }
+                if r_close {
+                    call_r(&self.tick, &[-t, 0])?;
                 }
                 self.log_groups(keep_now, &slog, t, st)?;
                 if let Some(m) = &mvals {

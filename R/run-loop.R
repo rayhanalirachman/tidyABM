@@ -60,6 +60,14 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   measure_reads <- read_vars(measures)
   check_reads <- read_vars(checks)
   measure_plan <- new.env(parent = emptyenv())
+  # the measures the native program takes; the others R evaluates at a tick the
+  # loop closes natively (`mrest`), in their order (native ones neither draw,
+  # warn nor fail: they decline, and R then evaluates them all)
+  mnat <- rl_measures_native(measures, checks, model)
+  mrest <- measures[!mnat]
+  mrest_reads <- read_vars(mrest)
+  mrest_plan <- new.env(parent = emptyenv())
+  mrest_log <- vector("list", ticks + 1L)
   check_plan <- new.env(parent = emptyenv())
   # the step running in R, and the frame whose `st` is the state it started from
   # (read only when reporting an error: a second reference to the state would
@@ -85,6 +93,15 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     st
   }
   tick <- function(done, nxt) {
+    if (done < 0L) {
+      t <- -done
+      .run_ctx$tick <- as.integer(t)
+      if (length(mrest)) {
+        mrest_log[[t + 1L]] <<- measure_row(mrest, ctx$st, t, mrest_reads, mrest_plan)
+      }
+      if (!is.null(bar)) cli::cli_progress_update(id = bar)
+      return(NULL)
+    }
     st <- ctx$st
     ctx$st <- NULL
     if (done > 0L) {
@@ -123,7 +140,7 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     out
   }
   # measures (1), checks (2), and run-level until (3) compiled as value-only global programs (FR9b)
-  tick_steps <- list(rl_tick_step(measures), rl_tick_step(checks),
+  tick_steps <- list(rl_tick_step(measures[mnat]), rl_tick_step(checks),
                      if (!is.null(until)) rl_tick_step(list(until = until)))
   mprep <- function(k) rl_prep_tick(tick_steps[[k]], ctx$st)
   rng <- function() {
@@ -136,11 +153,11 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   # `glog` itself (FR9) and they are turned into rows below
   # (measures and checks too, when they compile; a tick whose native ones
   # decline or whose check fails is closed by the R callback instead)
-  need <- rep(!is.null(bar), ticks + 1L)
+  need <- rep(FALSE, ticks + 1L)
   glog <- vector("list", ticks + 1L)
   mlog <- vector("list", ticks + 1L)
   has <- c(length(measures) > 0L, length(checks) > 0L, !is.null(until),
-           identical(record, "globals"))
+           identical(record, "globals"), length(mrest) > 0L || !is.null(bar))
   logs <- list(glog, mlog, slog)
   state <- withCallingHandlers(lp$run(state, ticks, need, has, rep_len(as.logical(keep), ticks + 1L), logs), error = function(e) {
     # a fault in the Rust loop itself: classed as rust_call() does
@@ -169,16 +186,17 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     if (!is.null(global_log[[i]])) next
     if (is.null(globals_tbl)) global_log[[i]] <- global_cells(list(globals = glog[[i]]), i - 1L)
     if (!is.null(measure_log)) {
-      measure_log[[i]] <- tibble::new_tibble(
-        c(list(tick = i - 1L), stats::setNames(as.list(mlog[[i]]), names(measures))), nrow = 1L)
+      vals <- vector("list", length(measures))
+      vals[mnat] <- as.list(mlog[[i]])
+      if (length(mrest)) vals[!mnat] <- unclass(mrest_log[[i]])[-1L]
+      measure_log[[i]] <- vals
     }
   }
-
 
   list(
     population = rl_stack(slog, snapshots[klen], empty),
     globals    = globals_tbl %||% global_table(global_log),
-    measures   = if (is.null(measure_log)) NULL else dplyr::bind_rows(measure_log),
+    measures   = if (is.null(measure_log)) NULL else rl_measures_table(measure_log, names(measures)),
     network    = strip_draws(state$edges),
     relations  = relation_tables(state$relations),
     ticks      = ran_ticks
@@ -232,6 +250,54 @@ rl_tick_step <- function(quos) {
   structure(list(rules = lapply(names(quos), function(nm) list(target = nm, quo = quos[[nm]])),
                  by = NULL, plan = new.env(parent = emptyenv())),
             class = c("abm_global", "abm_step"))
+}
+
+# the measures a value-only program can take: compiled, and no draw (R would
+# draw again when it takes over a tick). The native ones and the checks run
+# before the R ones, so a native measure after the first R one that reads a
+# name of its formula's environment (an R measure may change it: `k <<- k + 1`)
+# stays in R, and such a check leaves every measure to R. A global or a column
+# of the model hides the environment's name (as the data mask does).
+rl_measures_native <- function(measures, checks = NULL, model = NULL) {
+  if (!length(measures)) return(logical())
+  cps <- rx_rules(rl_tick_step(measures))
+  nat <- vapply(cps, function(cp) !is_rx_no(cp) && !any(rx_draw_heads %in% cp$heads), NA)
+  if (all(nat)) return(nat)
+  masked <- c(names(model$globals), model_columns(model$groups))
+  outer <- function(q, cp) {
+    !is_rx_no(cp) && any(vapply(setdiff(cp$syms, masked), exists, NA,
+                                envir = rlang::quo_get_env(q)))
+  }
+  for (i in which(nat & seq_along(nat) > which(!nat)[[1]])) {
+    if (outer(measures[[i]], cps[[i]])) nat[[i]] <- FALSE
+  }
+  ccps <- if (length(checks)) rx_rules(rl_tick_step(checks))
+  for (i in seq_along(checks)) if (outer(checks[[i]], ccps[[i]])) return(nat & FALSE)
+  nat
+}
+
+# the measures table from the per-tick rows (a one-row tibble from
+# [measure_row()], or the values of a tick closed natively): one column per
+# measure when every value is a bare atomic value of length 1, of one type per
+# measure (what `dplyr::bind_rows()` of the rows gives), else the rows bound
+rl_measures_table <- function(rows, nms) {
+  rows <- lapply(rows, function(r) if (inherits(r, "tbl_df")) unclass(r)[-1L] else r)
+  ok_types <- c("logical", "integer", "double", "complex", "character", "raw")
+  cols <- vector("list", length(nms))
+  fast <- !anyDuplicated(nms) && !"tick" %in% nms
+  for (k in seq_along(nms)) {
+    if (!fast) break
+    v <- lapply(rows, .subset2, k)
+    t1 <- typeof(v[[1]])
+    fast <- t1 %in% ok_types && all(vapply(v, function(x) typeof(x) == t1 && length(x) == 1L &&
+                                             is.null(attributes(x)), NA))
+    if (fast) cols[[k]] <- unlist(v, use.names = FALSE)
+  }
+  n <- length(rows)
+  if (fast) return(new_tbl(c(list(tick = seq.int(0L, n - 1L)), stats::setNames(cols, nms)), n))
+  dplyr::bind_rows(lapply(seq_len(n), function(i) {
+    tibble::new_tibble(c(list(tick = i - 1L), stats::setNames(rows[[i]], nms)), nrow = 1L)
+  }))
 }
 
 # a block's `until` as a value-only program ([repeat_until()]'s stacked

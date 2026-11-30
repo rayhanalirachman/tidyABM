@@ -479,6 +479,10 @@ test_that("measures R cannot hand over do not take the native ones with them", {
   })
   suppressWarnings(run_in("rust", m, go, ticks = 10, seed = 1, measures = ms))
   expect_identical(unique(seen[-seq_along(ms)]), c("g", "dr", "nz", "mat", "d"))
+  # in a run of one or two ticks R takes the whole mix
+  seen <- character()
+  suppressWarnings(run_in("rust", m, go, ticks = 2, seed = 1, measures = ms))
+  expect_identical(seen, rep(names(ms), 3))
   stopper <- function(t) if (t > 40) stop("too big at ", round(t)) else t
   lenbad <- function(x, t) if (t > 35) x else sum(x)
   for (ms2 in list(list(mx = ~max(x), s = ~stopper(tot), dr = ~runif(1)),

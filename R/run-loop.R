@@ -63,7 +63,7 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   # the measures the native program takes; the others R evaluates at a tick the
   # loop closes natively (`mrest`), in their order (native ones neither draw,
   # warn nor fail: they decline, and R then evaluates them all)
-  mnat <- rl_measures_native(measures, checks, model)
+  mnat <- rl_measures_native(measures, checks, model, ticks)
   mrest <- measures[!mnat]
   mrest_reads <- read_vars(mrest)
   mrest_plan <- new.env(parent = emptyenv())
@@ -257,8 +257,10 @@ rl_tick_step <- function(quos) {
 # before the R ones, so a native measure after the first R one that reads a
 # name of its formula's environment (an R measure may change it: `k <<- k + 1`)
 # stays in R, and such a check leaves every measure to R. A global or a column
-# of the model hides the environment's name (as the data mask does).
-rl_measures_native <- function(measures, checks = NULL, model = NULL) {
+# of the model hides the environment's name (as the data mask does). A mix
+# costs about 70 us a run to set up and saves about that per tick: in a run of
+# one or two ticks (a wide sweep) R takes them all.
+rl_measures_native <- function(measures, checks = NULL, model = NULL, ticks = Inf) {
   if (!length(measures)) return(logical())
   cps <- rx_rules(rl_tick_step(measures))
   # (a `quantile()` whose names R keeps in the table: R's)
@@ -266,6 +268,7 @@ rl_measures_native <- function(measures, checks = NULL, model = NULL) {
     !is_rx_no(cp) && !any(rx_draw_heads %in% cp$heads) && !isTRUE(cp$named)
   }, NA)
   if (all(nat)) return(nat)
+  if (ticks < 3) return(nat & FALSE)
   masked <- c(names(model$globals), model_columns(model$groups))
   outer <- function(q, cp) {
     !is_rx_no(cp) && any(vapply(setdiff(cp$syms, masked), exists, NA,

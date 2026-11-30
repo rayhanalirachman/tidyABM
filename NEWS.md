@@ -29,7 +29,8 @@
   the session.
 * Faster in the Rust evaluator: `x[i]`, writing a result to its column,
   `max()`/`min()`, `length()` (no longer copied into R) and the checks before
-  `sin()`, `log()` and the draws.
+  `sin()`, `log()` and the draws. In a run of one or two ticks that mixes
+  measures that compile with measures that do not, R takes them all (quicker).
 * Results are R's bit for bit; any other form or data (strings, `NA`s in
   `sort()`, a fractional `n`, `quantile()` with `type =`, `sort(na.last = TRUE)`,
   a `quantile()` whose names R would keep in a global or a measure, `match()`

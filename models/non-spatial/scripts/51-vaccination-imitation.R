@@ -36,10 +36,11 @@ vaccination <- function(n = 500, cost = 0.2, type = "random", degree = 6,
     abm_match(pair = "network"),
     abm_rules(vax ~ if_else(!is.na(.partner) &
                             runif(1) < 1 / (1 + exp(-beta * (partner_payoff - payoff))),
-                            partner_vax, vax)),
-    abm_global(coverage ~ mean(vax), attack ~ mean(infected & !vax))
+                            partner_vax, vax))
   )
-  abm_run(m, go, ticks = seasons, seed = seed)
+  abm_run(m, go, ticks = seasons, seed = seed,
+          measures = list(coverage = ~mean(vax),
+                          attack   = ~mean(infected & !vax)))
 }
 
 if (sys.nframe() == 0L) {
@@ -51,7 +52,7 @@ if (sys.nframe() == 0L) {
     for (cc in c(0.05, 0.1, 0.2, 0.4, 0.8)) {
       o <- rowMeans(vapply(1:2, function(s) {
         r <- vaccination(cost = cc, type = nt, seasons = 100, seed = s)
-        g <- abm_globals(r); g <- g[g$tick > 50, ]
+        g <- r$model; g <- g[g$tick > 50, ]
         c(mean(g$coverage), mean(g$attack))
       }, numeric(2)))
       cat(sprintf("%12s %8.2f %12.3f %12.3f\n", nt, cc, o[1], o[2]))

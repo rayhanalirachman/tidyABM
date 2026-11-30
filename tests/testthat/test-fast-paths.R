@@ -19,14 +19,14 @@ test_that("an elementwise rule under a match equals its per-pair evaluation", {
                  abm_rules(money ~ if_else(partner_money > money, money - 1, money)))
   slow <- abm_go(abm_match(pair = "random"),
                  abm_rules(money ~ identity(if_else(partner_money > money, money - 1, money))))
-  expect_equal(abm_run(m, fast, ticks = 5, seed = 2)$money,
-               abm_run(m, slow, ticks = 5, seed = 2)$money)
+  expect_equal(abm_run(m, fast, ticks = 5, seed = 2)$agents$money,
+               abm_run(m, slow, ticks = 5, seed = 2)$agents$money)
 })
 
 test_that("skipping the mask keeps n() and the wrong-length error", {
   m <- abm_setup(agents = abm_agents(n = 7, x = 0))
   r <- abm_run(m, abm_go(abm_rules(x ~ n())), ticks = 1)
-  expect_equal(r$x[r$tick == 1], rep(7, 7))
+  expect_equal(r$agents$x[r$agents$tick == 1], rep(7, 7))
   expect_error(abm_run(m, abm_go(abm_death(when = c(TRUE, FALSE, TRUE))), ticks = 1))
 })
 
@@ -42,7 +42,7 @@ test_that("rowsum aggregates agree with summarise(), NA included", {
     l1 ~ all(b),  l2 ~ identity(all(b)),
     n1 ~ n(),     n2 ~ identity(n())))
   r <- abm_run(m, go, ticks = 1)
-  r <- r[r$tick == 1, ]
+  r <- r$agents[r$agents$tick == 1, ]
   expect_identical(r$s1, r$s2)
   expect_identical(r$m1, r$m2)
   expect_identical(r$a1, r$a2)
@@ -65,7 +65,7 @@ test_that("only the bare count is nought over an empty neighbourhood", {
     k ~ n(), s ~ sum(x), mu ~ mean(x),
     # the same shapes past the rowsum fast path, so both routes are checked
     s2 ~ identity(sum(x)), mu2 ~ identity(mean(x)))), ticks = 1)
-  r <- r[r$tick == 1, ]
+  r <- r$agents[r$agents$tick == 1, ]
   expect_identical(r$s, r$s2)
   expect_identical(r$mu, r$mu2)
   expect_equal(r$k[3], 0L)
@@ -81,7 +81,7 @@ test_that("a count is only nought when the rule is exactly n()", {
                                        edges = data.frame(from = 1, to = 2)))
   r <- abm_run(m, abm_go(abm_neighbours(a ~ n(), b ~ dplyr::n(),
                                         c ~ n() + 0L, d ~ sum(x) / n())), ticks = 1)
-  r <- r[r$tick == 1, ]
+  r <- r$agents[r$agents$tick == 1, ]
   expect_equal(r$a[3], 0L)
   expect_equal(r$b[3], 0L)
   # inside a larger expression the arithmetic is the model s to make, not ours
@@ -95,7 +95,7 @@ test_that("a .where neighbour that does not exist is still NA", {
   m <- abm_setup(agents = abm_agents(v = ~seq_len(n)),
                  network = abm_network(type = "line", dims = 4, torus = FALSE))
   r <- abm_run(m, abm_go(abm_neighbours(w ~ sum(v), .where = "west")), ticks = 1)
-  expect_equal(r$w[r$tick == 1], c(NA, 1, 2, 3))
+  expect_equal(r$agents$w[r$agents$tick == 1], c(NA, 1, 2, 3))
 })
 
 test_that("rowsum aggregates honour a literal na.rm = TRUE", {
@@ -111,7 +111,7 @@ test_that("rowsum aggregates honour a literal na.rm = TRUE", {
     # a flag that is not a literal keeps the summarise() path
     f1 ~ sum(v, na.rm = FALSE), f2 ~ identity(sum(v, na.rm = FALSE))))
   r <- abm_run(m, go, ticks = 1)
-  r <- r[r$tick == 1, ]
+  r <- r$agents[r$agents$tick == 1, ]
   expect_identical(r$s1, r$s2)
   expect_identical(r$m1, r$m2)
   expect_identical(r$a1, r$a2)
@@ -144,10 +144,10 @@ test_that("binding only the columns a step names changes no answer", {
     abm_rules(y ~ .partner, .scope = "population"),
     abm_rules(z ~ .data[[".partner"]], .scope = "population"),
     abm_rules(w ~ x + g1, .scope = "population"))
-  r <- abm_run(m, go, ticks = 1)
-  r <- r[r$tick == 1, ]
-  expect_identical(attr(r, "globals")$g1, attr(r, "globals")$g2)
-  expect_equal(attr(r, "globals")$g1[2], 22)
+  out <- abm_run(m, go, ticks = 1)
+  expect_identical(out$model$g1, out$model$g2)
+  expect_equal(out$model$g1[2], 22)
+  r <- out$agents[out$agents$tick == 1, ]
   expect_identical(r$y, r$z)
   expect_true(all(r$y[r$.group == "a"] %in% r$.id[r$.group == "b"]))
   expect_equal(r$w[r$.group == "b"], 4:7 + 22)

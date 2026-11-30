@@ -50,18 +50,17 @@ go <- abm_go(
   # head home if carrying, up the trail if not
   abm_move(who = "ants",
            to = uphill(if_else(carrying, nest_scent,
-                               chemical + runif(n()) * wiggle))),
-
-  abm_global(food_left  ~ sum(food, na.rm = TRUE),
-             carrying_n ~ sum(carrying, na.rm = TRUE),
-             chem_total ~ round(sum(chemical, na.rm = TRUE)))
+                               chemical + runif(n()) * wiggle)))
 )
 
 cat("35x35 bounded grid, 80 ants, nest at the centre, two food piles\n\n")
-# every other frame is kept for the figures and the viewer; the globals are
+# every other frame is kept for the figures and the viewer; the measures are
 # recorded every tick
-r <- abm_run(world, go, ticks = 400, seed = 1, record = 2, progress = FALSE)
-g <- abm_globals(r)
+r <- abm_run(world, go, ticks = 400, seed = 1, record = 2, progress = FALSE,
+             measures = list(food_left  = ~sum(food, na.rm = TRUE),
+                             carrying_n = ~sum(carrying, na.rm = TRUE),
+                             chem_total = ~round(sum(chemical, na.rm = TRUE))))
+g <- r$model
 g <- g[-1, ]
 print(as.data.frame(g[seq(1, nrow(g), by = 50),
                       c("tick", "food_left", "carrying_n", "chem_total")]),
@@ -108,14 +107,14 @@ ggsave(fig_file("06-ants.png"), p, width = 7, height = 4.5, dpi = 150, bg = "whi
 # The pheromone is the fill; the nest and the food piles are tiles drawn over
 # it in fixed colours, which is the ggplot idiom for a second, categorical
 # layer on the same cells.
-patches <- r[r$.group == "patches", ]
+patches <- r$agents[r$agents$.group == "patches", ]
 food_cells <- patches[patches$food > 0, ]
 nest_cells <- patches[patches$nest, ]
 ant_colours <- c(`carrying food` = "#D55E00", foraging = "grey10")
 trail_scale <- scale_fill_gradient(low = "#F4F7FA", high = pal[1], name = "pheromone",
                                    trans = "sqrt")
 
-at150 <- r[r$tick == 150, ]
+at150 <- r$agents[r$agents$tick == 150, ]
 p2 <- abm_plot_lattice(at150, fill = chemical, agents = TRUE,
                        colour = if_else(carrying, "carrying food", "foraging"),
                        colours = ant_colours, size = 1.6) +

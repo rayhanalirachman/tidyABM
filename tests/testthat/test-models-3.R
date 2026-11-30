@@ -10,7 +10,7 @@ test_that("abm_neighbours() can compare a neighbour to the focal agent", {
   )
   r <- abm_run(m, abm_go(abm_neighbours(richer ~ sum(wealth > own_wealth))),
                ticks = 1, seed = 1)
-  final <- r[r$tick == 1, ]
+  final <- r$agents[r$agents$tick == 1, ]
   expect_equal(final$richer[order(final$.id)], c(3, 2, 1, 0))
 })
 
@@ -42,7 +42,7 @@ test_that("Granovetter's threshold crowd is decided by one person's threshold", 
     r <- abm_run(m, abm_go(abm_rules(rioting ~ n_rioting >= threshold),
                            abm_global(n_rioting ~ sum(rioting))),
                  ticks = 120, seed = 1)
-    sum(r$rioting[r$tick == 120])
+    sum(r$agents$rioting[r$agents$tick == 120])
   }
   bumped <- 0:99; bumped[2] <- 2
   expect_equal(riot(0:99), 100L)   # everybody
@@ -67,9 +67,9 @@ test_that("Deffuant's bounded confidence gives floor(1/(2d)) opinion clusters", 
     g <- cumsum(c(TRUE, diff(x) > tol))
     sum(table(g) / length(x) >= share)
   }
-  expect_equal(majors(deffuant(0.50)), 1L)
-  expect_equal(majors(deffuant(0.25)), 2L)
-  expect_equal(majors(deffuant(0.15)), 3L)
+  expect_equal(majors(deffuant(0.50)$agents), 1L)
+  expect_equal(majors(deffuant(0.25)$agents), 2L)
+  expect_equal(majors(deffuant(0.15)$agents), 3L)
 })
 
 # --- 29. Hegselmann & Krause (2002) ---------------------------------------
@@ -86,8 +86,8 @@ test_that("Hegselmann-Krause reaches consensus above the confidence threshold", 
     x <- sort(res$opinion[res$tick == max(res$tick)])
     sum(diff(x) > 1e-6) + 1L
   }
-  expect_equal(clusters(hk(0.30)), 1L)
-  expect_gt(clusters(hk(0.10)), 1L)
+  expect_equal(clusters(hk(0.30)$agents), 1L)
+  expect_gt(clusters(hk(0.10)$agents), 1L)
 })
 
 # --- 31. Simple Birth Rates (Wilensky 1997) -------------------------------
@@ -110,7 +110,7 @@ test_that("a small fertility advantage drives the other population extinct", {
       rep(list(child), ceiling(max(red_f, blue_f))),
       list(abm_death(when = rank(runif(n()), ties.method = "random") > K))))
     r <- abm_run(m, go, ticks = generations, seed = 1)
-    tapply(r$colour, r$tick, function(x) mean(x == "red"))
+    tapply(r$agents$colour, r$agents$tick, function(x) mean(x == "red"))
   }
   advantage <- birth_rates(3.4, 3.0)
   expect_gt(advantage[["50"]], 0.95)                  # blues all but gone
@@ -147,7 +147,7 @@ test_that("more incumbents give a larger collaboration giant component", {
            abm_rules(collabs ~ collabs + 1, idle ~ 0),
            abm_death(when = collabs == 0 & idle > 30))))
     r <- abm_run(pop, go, ticks = ticks, seed = 1)
-    ids <- unique(r$.id[r$tick == ticks & r$collabs > 0])
+    ids <- unique(r$agents$.id[r$agents$tick == ticks & r$agents$collabs > 0])
     e <- abm_edges(r)
     e <- e[e$from %in% ids & e$to %in% ids, ]
     g <- igraph::graph_from_data_frame(
@@ -180,7 +180,7 @@ test_that("the threshold algorithm amplifies a majority, the reward one averages
       abm_rules(utterance ~ as.numeric(runif(n()) < w)),
       abm_neighbours(heard ~ mean(utterance)),
       update), ticks = ticks, seed = 3)
-    c(start = mean(r$w[r$tick == 0]), end = mean(r$w[r$tick == ticks]))
+    c(start = mean(r$agents$w[r$agents$tick == 0]), end = mean(r$agents$w[r$agents$tick == ticks]))
   }
   thresh <- abm_rules(w ~ if_else(is.na(heard), w, as.numeric(heard >= alpha)))
   reward <- abm_rules(w ~ if_else(is.na(heard), w, (1 - rate) * w + rate * heard))
@@ -214,8 +214,8 @@ test_that("the epidemic takes off only when the estimated R0 exceeds one", {
       abm_global(R0_hat ~ if_else(S > 0 & S < S0,
                                   N * log(S0 / S) / (N - S), R0_hat))),
       ticks = ticks, seed = 1)
-    c(attack = mean(r$state[r$tick == ticks] != "S"),
-      R0 = utils::tail(abm_globals(r)$R0_hat, 1))
+    c(attack = mean(r$agents$state[r$agents$tick == ticks] != "S"),
+      R0 = utils::tail(r$model$R0_hat, 1))
   }
   quiet <- epidem(0.02)
   loud  <- epidem(0.20)
@@ -254,7 +254,7 @@ test_that("the genetic algorithm finds all-ones, and loses it at high mutation",
         if_else(runif(L) < mut, 1L - g, g)))),
       list(fit)))
     r <- abm_run(m, go, ticks = generations, seed = 1)
-    max(r$fitness[r$tick == generations])
+    max(r$agents$fitness[r$agents$tick == generations])
   }
   expect_equal(ga(0.02), L)
   expect_lt(ga(0.30), L)
@@ -277,7 +277,7 @@ test_that("cascade direction matches the analytic p^2 / (p^2 + (1-p)^2)", {
       decision ~ side(signal, nA, nB),
       nA ~ nA + (side(signal, nA, nB) == "A"),
       nB ~ nB + (side(signal, nA, nB) == "B"))), ticks = 1, seed = seed)
-    mean(r$decision[r$tick == 1] == "A")
+    mean(r$agents$decision[r$agents$tick == 1] == "A")
   }
   p <- 0.7
   runs <- vapply(1:120, function(s) run_one(p, s), numeric(1))
@@ -346,8 +346,8 @@ test_that("the metanorm keeps vengefulness alive where the bare norm does not", 
       globals = list(n_def = 0, mu_p = 0, sd_p = 0), seed = seed)
     go <- do.call(abm_go, c(rep(opportunity(metanorms), 4), evolution))
     r <- abm_run(pop, go, ticks = 100, seed = seed)
-    c(n = sum(r$tick == 100),
-      v = mean(r$vengefulness[r$tick >= 95]))
+    c(n = sum(r$agents$tick == 100),
+      v = mean(r$agents$vengefulness[r$agents$tick >= 95]))
   }
   norms <- vapply(1:3, function(s) axelrod(FALSE, s), numeric(2))
   meta  <- vapply(1:3, function(s) axelrod(TRUE,  s), numeric(2))
@@ -372,7 +372,7 @@ test_that("edge draws make enforcement balance agent by agent, not on average", 
                                 zeal_back < vengefulness / 7))
   )
   for (s in 1:5) {
-    last <- dplyr::filter(abm_run(m, go, ticks = 1, seed = s), tick == 1)
+    last <- dplyr::filter(abm_run(m, go, ticks = 1, seed = s)$agents, tick == 1)
     expect_equal(sum(last$acts), sum(last$hits))
   }
 })

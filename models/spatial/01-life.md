@@ -17,11 +17,11 @@ life <- abm_setup(
 
 go <- abm_go(
   abm_neighbours(live_n ~ sum(alive)),
-  abm_rules(alive ~ live_n == 3 | (alive & live_n == 2)),
-  abm_global(density ~ mean(alive))
+  abm_rules(alive ~ live_n == 3 | (alive & live_n == 2))
 )
 
-result <- abm_run(life, go, ticks = 1500, seed = 1, record = "globals")
+result <- abm_run(life, go, ticks = 1500, seed = 1, record = "globals",
+                  measures = list(density = ~mean(alive)))
 ```
 
 *L0, and nothing else. `abm_neighbours()` is the first `ask patches` and

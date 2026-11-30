@@ -7,11 +7,11 @@
 #' takes the model and the behavioural block, replays the block `ticks` times,
 #' and records the whole population after every tick.
 #'
-#' The result is one long tibble, `tick`, `.id`, `.group`, then every agent
-#' column, which is what you want for plotting and summarising. Tick 0 is the
-#' state produced by [abm_setup()], before any step has run, so a run of `n`
-#' ticks returns `n + 1` snapshots. Global values are recorded alongside and
-#' are available with [abm_globals()].
+#' The result holds two tables, which is what you want for plotting and
+#' summarising. `$agents` is one long tibble, `tick`, `.id`, `.group`, then
+#' every agent column. `$model` is one row per tick: every global and every
+#' measure. Tick 0 is the state produced by [abm_setup()], before any step has
+#' run, so a run of `n` ticks returns `n + 1` snapshots.
 #'
 #' Agent-based models are stochastic, so `seed` is a first-class argument
 #' rather than something to arrange yourself: it makes the run reproducible
@@ -45,10 +45,9 @@
 #' ```
 #'
 #' is sixty runs. Their results come back stacked into one `abm_result`, with
-#' `.run`, `.rep` and one column per parameter in front of the ordinary columns,
-#' and [abm_globals()], [abm_measures()] and [abm_edges()] carry the same
-#' identifying columns. A single run is left exactly as it was: no `.run`, no
-#' `.rep`, and the same columns the function has always returned.
+#' `.run`, `.rep` and one column per parameter in front of the ordinary columns
+#' of `$agents` and `$model`, and [abm_edges()] and [abm_relations()] carry the
+#' same identifying columns. A single run has no `.run` or `.rep`.
 #'
 #' A parameter is a global, and only a global. To sweep `n`, [abm_network()]'s
 #' `degree` or a space's `dims`, make it a global and name it where
@@ -120,11 +119,11 @@
 #'
 #' A measure is an observation, not model state, and the difference is not
 #' cosmetic: writing the same summary with [abm_global()] would put it where
-#' every rule in the model can read it. A measure is written to the table
-#' [abm_measures()] returns and to nowhere else, so nothing in the model can see
-#' it. Together with `record = "globals"` this is what makes a sweep affordable:
-#' the whole trajectory of every run, at a few thousand rows rather than a few
-#' million.
+#' every rule in the model can read it. A measure is written to its column of
+#' `$model` and to nowhere else, so nothing in the model can see it. A measure
+#' cannot share a name with a global or a parameter. Together with
+#' `record = "globals"` this is what makes a sweep affordable: the whole
+#' trajectory of every run, at a few thousand rows rather than a few million.
 #'
 #' @section Checks:
 #'
@@ -161,7 +160,7 @@
 #'   its world again: with [abm_setup()]'s `seed` they start from the same
 #'   population and differ in what the run draws; without it they draw their own.
 #' @param measures Optional named list of one-sided formulas, each evaluated over
-#'   the whole population once per tick and recorded with [abm_measures()]. A
+#'   the whole population once per tick and recorded as a column of `$model`. A
 #'   measure cannot be read by any step. See *Measures* below.
 #' @param checks Optional named list of one-sided formulas, evaluated like
 #'   `measures` at tick 0 and after every tick, each of which must return a
@@ -177,8 +176,9 @@
 #'   [abm_setup()]'s `seed`.
 #' @param record Which ticks' populations to keep. `"all"` (the default) keeps
 #'   every one; a positive whole number keeps every `record`-th tick, plus tick 0
-#'   and the last; `"final"` keeps only the last; `"globals"` keeps none. Globals
-#'   are recorded every tick whatever this says, since they are one row each. A
+#'   and the last; `"final"` keeps only the last; `"globals"` keeps none, leaving
+#'   `$agents` without rows. `$model` is recorded every tick whatever this says,
+#'   since it is one row each. A
 #'   model whose population grows needs this: recording every agent of every tick
 #'   is what makes such a run die of memory rather than merely take a while. It
 #'   applies to each run, so its cost multiplies by how many there are.
@@ -207,10 +207,12 @@
 #'   packages, `tidyABM` options and global workspace, which costs a second or
 #'   two to start.
 #'
-#' @return An `abm_result`: a tibble of one row per agent per tick, carrying
-#'   the run's globals, measures and final network as attributes. With several
-#'   agent groups the tibble holds the union of their columns, so a column one
-#'   group does not have is `NA` on the other group's rows.
+#' @return An `abm_result` holding two tibbles. `$agents` has one row per agent
+#'   per recorded tick; with several agent groups it holds the union of their
+#'   columns, so a column one group does not have is `NA` on the other group's
+#'   rows. `$model` has one row per tick and one column per global and measure;
+#'   a global that is not a single value is a list column. The final network and
+#'   relations are read with [abm_edges()] and [abm_relations()].
 #' @export
 #' @examples
 #' economy <- abm_setup(agents = abm_agents(n = 50, money = 100))
@@ -225,7 +227,7 @@
 #' many <- abm_run(economy, go, ticks = 10, reps = 10, seed = 1,
 #'                 record = "globals",
 #'                 measures = list(richest = ~max(money)))
-#' abm_measures(many)
+#' many$model
 abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
                     checks = NULL, until = NULL, seed = NULL, record = "all",
                     progress = NULL, cores = NULL) {
@@ -266,6 +268,9 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
   # checked; not sent to a worker a second time
   if (rebuild) model$recipe$built <- NULL
   measures <- check_measures(measures)
+  # a clash with a global that only appears mid-run is caught by [model_table()]
+  check_measure_names(names(measures),
+                      c(if (!is.function(model)) names(model$globals), names(params)))
   checks <- check_measures(checks, "checks", "tidyABM_bad_checks")
   until <- check_until(until)
   inform_stochastic_setup(model, reps)
@@ -342,11 +347,13 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
   }
   if (!is.null(bar)) cli::cli_progress_done(id = bar)
 
+  front <- c(".run", ".rep", names(params), "tick")
   if (!by_run) {
     one <- out[[1]]
     actual_ticks <- one$ticks %||% ticks
-    return(new_abm_result(one$population, one$globals, one$measures,
-                          one$network, one$relations, actual_ticks, record, 1L))
+    model_tbl <- model_table(one$globals, one$measures, names(measures), front)
+    return(new_abm_result(one$population, model_tbl, one$network,
+                          one$relations, actual_ticks, record, 1L))
   }
 
   meta <- lapply(runs, run_meta)
@@ -363,25 +370,49 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
     pieces <- Map(function(o, mt) with_meta(o$relations[[nm]], mt), out, meta)
     dplyr::bind_rows(Filter(Negate(is.null), pieces))
   }), rel_names)
-  new_abm_result(bind_piece("population"), bind_piece("globals"),
-                 bind_piece("measures"), bind_piece("network"), relations,
-                 ticks, record, n_runs)
+  model_tbl <- model_table(bind_piece("globals"), bind_piece("measures"),
+                           names(measures), front)
+  new_abm_result(bind_piece("population"), model_tbl, bind_piece("network"),
+                 relations, ticks, record, n_runs)
+}
+
+#' The `$model` table: the globals log with the measures beside it
+#'
+#' Both have one row per tick of every run, in the same order. The run's
+#' identifying columns go first, as they do in `$agents`.
+#' @noRd
+model_table <- function(globals, measures, measured, front,
+                        call = rlang::caller_env()) {
+  check_measure_names(measured, names(globals), call = call)
+  if (length(measured)) globals[measured] <- measures[measured]
+  globals[c(intersect(front, names(globals)), setdiff(names(globals), front))]
+}
+
+#' A measure and a global of one name would be two values for one column
+#' @noRd
+check_measure_names <- function(measured, taken, call = rlang::caller_env()) {
+  clash <- intersect(measured, taken)
+  if (length(clash)) {
+    abm_abort(
+      c("A measure cannot share a name with a global or a parameter: {.field {clash}}.",
+        "i" = "Both are columns of {.code $model}; rename the measure."),
+      class = "tidyABM_bad_measures", call = call
+    )
+  }
 }
 
 #' Assemble an `abm_result` from the pieces one or many runs produced
 #' @noRd
-new_abm_result <- function(population, globals, measures, network, relations,
-                           ticks, record, n_runs) {
+new_abm_result <- function(agents, model, network, relations, ticks, record,
+                           n_runs) {
   structure(
-    population,
-    globals   = globals,
-    measures  = measures,
+    list(agents = agents, model = model),
     network   = network,
     relations = relations,
     ticks     = ticks,
-    record   = record,
-    runs     = n_runs,
-    class    = c("abm_result", class(population))
+    record    = record,
+    runs      = n_runs,
+    class     = "abm_result"
   )
 }
 
@@ -781,30 +812,6 @@ global_table <- function(rows) {
   dplyr::bind_rows(lapply(rows, tibble::new_tibble, nrow = 1L))
 }
 
-#' Global values recorded during a run
-#'
-#' A global is model state: every rule in the model can read it. For a summary
-#' that the model must *not* be able to read, use [abm_run()]'s `measures` and
-#' [abm_measures()].
-#'
-#' @param x An `abm_result` from [abm_run()].
-#' @return A tibble with one row per tick and one column per global, preceded by
-#'   the run's `.run`, `.rep` and parameter columns when there was more than one
-#'   run.
-#' @export
-#' @examples
-#' m  <- abm_setup(agents = abm_agents(n = 20, x = 1), globals = list(total = 0))
-#' go <- abm_go(abm_global(total ~ sum(x)))
-#' r  <- abm_run(m, go, ticks = 3, seed = 1)
-#' abm_globals(r)
-abm_globals <- function(x) {
-  if (!inherits(x, "abm_result")) {
-    abm_abort("{.arg x} must be the result of {.fn abm_run}.",
-              class = "tidyABM_bad_result")
-  }
-  attr(x, "globals")
-}
-
 #' The network at the end of a run
 #'
 #' @param x An `abm_result` from [abm_run()].
@@ -831,8 +838,20 @@ abm_edges <- function(x) {
 n_agents.abm_result <- function(x, ...) {
   # a result that has been subset down to a few columns may no longer carry
   # `.id`; that is a narrower view of the run, not a run with no agents in it
-  if (!".id" %in% names(x)) return(NA_integer_)
-  length(unique(x$.id))
+  if (!".id" %in% names(x$agents)) return(NA_integer_)
+  length(unique(x$agents$.id))
+}
+
+# a misspelt or old-style `result$money` would otherwise be a silent `NULL`
+#' @export
+`$.abm_result` <- function(x, name) {
+  if (name %in% names(x)) return(.subset2(x, name))
+  abm_abort(
+    c("An {.cls abm_result} holds two tables, {.code $agents} and {.code $model}.",
+      "x" = "It has no {.field {name}}.",
+      "i" = "An agent column is in {.code $agents}; a global or a measure is in {.code $model}."),
+    class = "tidyABM_bad_result"
+  )
 }
 
 #' @export
@@ -845,11 +864,14 @@ print.abm_result <- function(x, ...) {
   seen <- n_agents(x)
   # distinct `.id`s over the whole run, which is more than the final count
   # once agents have been born
-  seen_txt <- if (is.na(seen) || nrow(x) == 0L) "" else
-    cli::format_inline("{seen} distinct agent{?s}, ")
+  seen_txt <- if (is.na(seen) || nrow(x$agents) == 0L) "" else
+    cli::format_inline(", {seen} distinct agent{?s}")
   cli::cli_text(
-    "{.cls abm_result} {runs_txt}{attr(x, 'ticks')} tick{?s}, {seen_txt}{nrow(x)} row{?s}{note}"
+    "{.cls abm_result} {runs_txt}{attr(x, 'ticks')} tick{?s}{seen_txt}{note}"
   )
-  print(tibble::as_tibble(x), ...)
+  cat("\n$agents\n")
+  print(x$agents, ...)
+  cat("\n$model\n")
+  print(x$model, ...)
   invisible(x)
 }

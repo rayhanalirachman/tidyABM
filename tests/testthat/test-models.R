@@ -10,10 +10,10 @@ test_that("simple economy conserves money and spreads it out", {
                      role = list(giver = money > 0, receiver = TRUE)),
            abm_rules(money ~ if_else(.role == "giver", money - 1, money + 1))),
     ticks = 100, seed = 1)
-  by_tick <- tapply(r$money, r$tick, sum)
+  by_tick <- tapply(r$agents$money, r$agents$tick, sum)
   expect_true(all(by_tick == 200 * 100))
-  expect_equal(stats::sd(r$money[r$tick == 0]), 0)
-  expect_gt(stats::sd(r$money[r$tick == 100]), 5)
+  expect_equal(stats::sd(r$agents$money[r$agents$tick == 0]), 0)
+  expect_gt(stats::sd(r$agents$money[r$agents$tick == 100]), 5)
 })
 
 test_that("el farol updates attendance from the agents' own decisions", {
@@ -24,11 +24,11 @@ test_that("el farol updates attendance from the agents' own decisions", {
     abm_go(abm_rules(go_today ~ last_attendance < threshold),
            abm_global(last_attendance ~ sum(go_today))),
     ticks = 50, seed = 2)
-  att <- abm_globals(r)$last_attendance
+  att <- r$model$last_attendance
   expect_equal(att[[1]], 60)
   expect_true(all(att >= 0 & att <= 100))
-  expect_equal(att[-1], as.numeric(tapply(r$go_today[r$tick > 0],
-                                          r$tick[r$tick > 0], sum)))
+  expect_equal(att[-1], as.numeric(tapply(r$agents$go_today[r$agents$tick > 0],
+                                          r$agents$tick[r$agents$tick > 0], sum)))
 })
 
 test_that("well-mixed prisoner's dilemma collapses to defection", {
@@ -47,7 +47,7 @@ test_that("well-mixed prisoner's dilemma collapses to defection", {
            abm_rules(strategy ~ if_else(partner_payoff > payoff,
                                         partner_strategy, strategy))),
     ticks = 100, seed = 3)
-  coop <- mean(r$strategy[r$tick == 100] == "cooperate")
+  coop <- mean(r$agents$strategy[r$agents$tick == 100] == "cooperate")
   expect_lt(coop, 0.1)
 })
 
@@ -67,10 +67,10 @@ test_that("ethnocentrism runs with a changing population", {
            abm_birth(when = resource > 20, cost = resource ~ resource / 2),
            abm_death(when = resource <= 0)),
     ticks = 30, seed = 4)
-  pop <- as.integer(table(r$tick))
+  pop <- as.integer(table(r$agents$tick))
   expect_equal(pop[[1]], 100)
   expect_true(any(diff(pop) != 0))          # the population actually moves
-  expect_true(all(r$resource > 0))          # the dead are gone
+  expect_true(all(r$agents$resource > 0))          # the dead are gone
 })
 
 test_that("a rumour burns out short of the whole population", {
@@ -84,7 +84,7 @@ test_that("a rumour burns out short of the whole population", {
              state == "spreader" & partner_state == "stifler"  ~ "stifler",
              TRUE ~ state))),
     ticks = 100, seed = 5)
-  final <- r$state[r$tick == 100]
+  final <- r$agents$state[r$agents$tick == 100]
   expect_false("spreader" %in% final)       # it dies out
   expect_gt(mean(final == "stifler"), 0.5)  # but most people heard it
 })
@@ -98,7 +98,7 @@ test_that("party clusters opinions", {
                                        runif(1), opinion))),
     ticks = 100, seed = 6)
   gap <- function(x) mean(diff(sort(x)))
-  expect_lt(gap(r$opinion[r$tick == 100]), gap(r$opinion[r$tick == 0]) * 1.05)
+  expect_lt(gap(r$agents$opinion[r$agents$tick == 100]), gap(r$agents$opinion[r$agents$tick == 0]) * 1.05)
 })
 
 test_that("market prices converge toward the clearing price", {
@@ -119,22 +119,22 @@ test_that("market prices converge toward the clearing price", {
            abm_rules(ask    ~ pmax(if_else(traded, ask * 1.02,   ask * 0.98),   wta))),
     ticks = 200, seed = 7)
 
-  expect_true(all(is.na(r$price[r$tick == 0])))
-  expect_true(any(r$traded[r$tick == 200], na.rm = TRUE))
+  expect_true(all(is.na(r$agents$price[r$agents$tick == 0])))
+  expect_true(any(r$agents$traded[r$agents$tick == 200], na.rm = TRUE))
 
   # the clearing price for N(50, 10) buyers against N(40, 10) sellers is 45
-  price <- tapply(r$price, r$tick, function(z) mean(z, na.rm = TRUE))
+  price <- tapply(r$agents$price, r$agents$tick, function(z) mean(z, na.rm = TRUE))
   expect_equal(price[["200"]], 45, tolerance = 0.1)
 
   # and the prices tighten around it rather than merely passing through
-  spread <- tapply(r$price, r$tick, function(z) stats::sd(z, na.rm = TRUE))
+  spread <- tapply(r$agents$price, r$agents$tick, function(z) stats::sd(z, na.rm = TRUE))
   expect_lt(spread[["200"]], spread[["1"]])
 
   # nobody trades outside their own valuation, which is what the pmin/pmax buy
-  b <- !is.na(r$offer); s <- !is.na(r$ask)
-  expect_true(all(r$offer[b] <= r$wtp[b] + 1e-9))
-  expect_true(all(r$ask[s]   >= r$wta[s] - 1e-9))
-  expect_true(all(r$price[b & r$traded %in% TRUE] <= r$wtp[b & r$traded %in% TRUE] + 1e-9))
+  b <- !is.na(r$agents$offer); s <- !is.na(r$agents$ask)
+  expect_true(all(r$agents$offer[b] <= r$agents$wtp[b] + 1e-9))
+  expect_true(all(r$agents$ask[s]   >= r$agents$wta[s] - 1e-9))
+  expect_true(all(r$agents$price[b & r$agents$traded %in% TRUE] <= r$agents$wtp[b & r$agents$traded %in% TRUE] + 1e-9))
 })
 
 test_that("the voter model moves toward consensus along the network", {
@@ -145,7 +145,7 @@ test_that("the voter model moves toward consensus along the network", {
     abm_go(abm_match(pair = "network"), abm_rules(opinion ~ partner_opinion)),
     ticks = 200, seed = 8)
   disagreement <- function(t) {
-    o <- r$opinion[r$tick == t]; min(mean(o), 1 - mean(o))
+    o <- r$agents$opinion[r$agents$tick == t]; min(mean(o), 1 - mean(o))
   }
   expect_lt(disagreement(200), disagreement(0))
 })
@@ -158,7 +158,7 @@ test_that("public goods payoffs are shared within a group", {
     abm_go(abm_match(pair = "random", size = 4),
            abm_rules(payoff ~ sum(contribution) * 2 / 4)),
     ticks = 20, seed = 9)
-  last <- r[r$tick == 20, ]
+  last <- r$agents[r$agents$tick == 20, ]
   expect_true(all(last$payoff %in% c(0, 0.5, 1, 1.5, 2)))
   # each distinct payoff level is shared by whole groups of 4
   expect_true(all(table(last$payoff) %% 4 == 0))
@@ -177,8 +177,8 @@ test_that("iterated PD with fixed partners sustains cooperation", {
              move == "cooperate" & partner_move == "defect"    ~ 0)),
            abm_rules(move ~ partner_move)),
     ticks = 50, seed = 10)
-  expect_true(all(r$move[r$tick == 50] == "cooperate"))
-  expect_true(all(r$payoff[r$tick == 50] == 3))
+  expect_true(all(r$agents$move[r$agents$tick == 50] == "cooperate"))
+  expect_true(all(r$agents$payoff[r$agents$tick == 50] == 3))
 })
 
 test_that("bank reserves lends only what the bank has", {
@@ -206,11 +206,11 @@ test_that("bank reserves lends only what the bank has", {
       abm_global(bank_reserves ~ bank_deposits * reserve_ratio - bank_loans)),
     ticks = 100, seed = 13)
 
-  g <- abm_globals(r)
+  g <- r$model
   expect_true(all(g$bank_loans >= 0))
   # lending is bounded by the reserve requirement
   expect_true(all(g$bank_loans <= g$bank_deposits * reserve_ratio + 10))
-  expect_true(all(r$loan >= 0))
+  expect_true(all(r$agents$loan >= 0))
 })
 
 test_that("a depleting reserve is shared out, not handed to everybody", {
@@ -224,6 +224,6 @@ test_that("a depleting reserve is shared out, not handed to everybody", {
     wallet        ~ wallet + draw,
     bank_reserves ~ bank_reserves - draw
   )), ticks = 1, seed = 1)
-  expect_equal(sum(r$loan[r$tick == 1]), 25)
-  expect_equal(abm_globals(r)$bank_reserves[[2]], 0)
+  expect_equal(sum(r$agents$loan[r$agents$tick == 1]), 25)
+  expect_equal(r$model$bank_reserves[[2]], 0)
 })

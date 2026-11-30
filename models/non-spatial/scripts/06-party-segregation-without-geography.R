@@ -26,7 +26,7 @@ result <- party_run(200)
 cat("The page's run: 200 agents, tolerance 0.05, 100 ticks\n\n")
 cat(sprintf("%-6s %9s %10s %12s\n", "tick", "clumps", "mean gap", "settled"))
 for (t in c(0, 1, 10, 100)) {
-  o <- result$opinion[result$tick == t]
+  o <- result$agents$opinion[result$agents$tick == t]
   cat(sprintf("%-6d %9d %10.4f %12.2f\n", t, n_clump(o), mean(nn_gap(o)),
               mean(nn_gap(o) <= 0.05)))
 }
@@ -36,7 +36,7 @@ cat("the jump rule never fires. The mechanism needs a sparse population.\n\n")
 
 sweep <- do.call(rbind, lapply(c(10, 20, 40, 80, 200), function(n) {
   r  <- party_run(n)
-  o0 <- r$opinion[r$tick == 0]; o1 <- r$opinion[r$tick == 100]
+  o0 <- r$agents$opinion[r$agents$tick == 0]; o1 <- r$agents$opinion[r$agents$tick == 100]
   data.frame(n = n,
              clumps_0 = n_clump(o0), clumps_100 = n_clump(o1),
              settled_0 = mean(nn_gap(o0) <= 0.05),

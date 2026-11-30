@@ -7,7 +7,7 @@ bankrun <- function(n = 1000, days = 200, impatient = 0.1, r1 = 1.2,
   m <- abm_setup(
     agents = abm_agents(n = n, pos = ~sample(n), theta = ~runif(n),
                         belief = 0, ran = FALSE, paid = 0, dry = FALSE),
-    globals = list(till = liquid * n, empty = 0),
+    globals = list(till = liquid * n),
     seed = seed
   )
   serve <- if (ordered) {
@@ -28,10 +28,10 @@ bankrun <- function(n = 1000, days = 200, impatient = 0.1, r1 = 1.2,
   }
   go <- abm_go(
     abm_global(till ~ liquid * n()),
-    serve,
-    abm_global(empty ~ mean(ran))
+    serve
   )
-  abm_run(m, go, ticks = days, seed = seed)
+  abm_run(m, go, ticks = days, seed = seed,
+          measures = list(empty = ~mean(ran)))
 }
 
 if (sys.nframe() == 0L) {
@@ -49,7 +49,7 @@ if (sys.nframe() == 0L) {
     for (ord in c(TRUE, FALSE)) {
       r <- bankrun(n = 200, days = 50, impatient = t, memory = 0.8,
                    ordered = ord, seed = 1)
-      f <- r[r$tick > 30, ]
+      f <- r$agents[r$agents$tick > 30, ]
       q <- cut(f$pos, stats::quantile(f$pos, 0:4 / 4), include.lowest = TRUE)
       o <- tapply(f$ran, q, mean)
       cat(sprintf("%-9s %6.2f %9.3f %8.3f %8.3f %8.3f %8.3f\n",

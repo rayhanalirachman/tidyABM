@@ -120,7 +120,7 @@ test_that("abm_view_lattice() refuses what it cannot play", {
   expect_error(abm_view_lattice(some, fill = as.list(z)), class = "tidyABM_bad_arg")
 
   # several runs cannot share one slider
-  many <- rbind(cbind(.run = 1L, some), cbind(.run = 2L, some))
+  many <- rbind(cbind(.run = 1L, some$agents), cbind(.run = 2L, some$agents))
   expect_error(abm_view_lattice(many, fill = z), class = "tidyABM_bad_arg",
                regexp = "2 runs")
 })

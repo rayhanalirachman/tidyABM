@@ -46,14 +46,13 @@ go <- abm_go(
   # head home if carrying, up the trail if not
   abm_move(who = "ants",
            to = uphill(if_else(carrying, nest_scent,
-                               chemical + runif(n()) * wiggle))),
-
-  abm_global(food_left  ~ sum(food, na.rm = TRUE),
-             carrying_n ~ sum(carrying, na.rm = TRUE),
-             chem_total ~ round(sum(chemical, na.rm = TRUE)))
+                               chemical + runif(n()) * wiggle)))
 )
 
-result <- abm_run(world, go, ticks = 400, seed = 1, record = "globals")
+result <- abm_run(world, go, ticks = 400, seed = 1, record = "globals",
+                  measures = list(food_left  = ~sum(food, na.rm = TRUE),
+                                  carrying_n = ~sum(carrying, na.rm = TRUE),
+                                  chem_total = ~round(sum(chemical, na.rm = TRUE))))
 ```
 
 *Everything Wolf–Sheep needs, plus a diffusing and evaporating scalar field on

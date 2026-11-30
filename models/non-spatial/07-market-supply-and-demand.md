@@ -51,7 +51,7 @@ result <- abm_run(market, go, ticks = 50, seed = 123)
 library(dplyr)
 library(ggplot2)
 
-result |>
+result$agents |>
   filter(.group == "seller") |>
   select(tick, deal_price) |>
   ggplot(aes(x = tick, y = deal_price)) +

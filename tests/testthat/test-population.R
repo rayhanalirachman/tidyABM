@@ -4,7 +4,7 @@ test_that("abm_birth clones agents that satisfy `when` and applies the cost", {
   r <- abm_run(m, abm_go(abm_birth(when = resource > 20,
                                    cost = resource ~ resource / 2)),
                ticks = 1, seed = 1)
-  last <- r[r$tick == 1, ]
+  last <- r$agents[r$agents$tick == 1, ]
   expect_equal(nrow(last), 5)
   expect_equal(sum(last$resource == 15), 2)   # parent and child split the 30
   expect_equal(sum(last$resource), 45)        # nothing created or destroyed
@@ -14,7 +14,7 @@ test_that("newborns get fresh ids", {
   withr::local_seed(1002)
   m <- abm_setup(agents = abm_agents(n = 3, x = 1))
   r <- abm_run(m, abm_go(abm_birth(when = x == 1)), ticks = 1, seed = 1)
-  expect_equal(sort(unique(r$.id)), 1:6)
+  expect_equal(sort(unique(r$agents$.id)), 1:6)
 })
 
 test_that("abm_death removes agents and prunes their edges", {
@@ -22,7 +22,7 @@ test_that("abm_death removes agents and prunes their edges", {
   m <- abm_setup(agents = abm_agents(n = 20, hp = ~seq_len(n)),
                  network = abm_network(type = "random", degree = 2))
   r <- abm_run(m, abm_go(abm_death(when = hp < 5)), ticks = 1, seed = 1)
-  expect_equal(nrow(r[r$tick == 1, ]), 16)
+  expect_equal(nrow(r$agents[r$agents$tick == 1, ]), 16)
   e <- abm_edges(r)
   expect_equal(sum(e$from < 5 | e$to < 5), 0)
 })
@@ -71,7 +71,7 @@ test_that("links puts a newborn in its parent's neighbourhood", {
     ticks = 1, seed = 1)
 
   e <- abm_edges(r)
-  kid <- max(r$.id)
+  kid <- max(r$agents$.id)
   kid_nb <- c(e$to[e$from == kid], e$from[e$to == kid])
   par_nb <- c(e$to[e$from == 1 & e$to != kid], e$from[e$to == 1 & e$from != kid])
 
@@ -105,7 +105,7 @@ test_that("a newborn does not count its own cohort as a neighbourhood", {
     attach_via = abm_match(pair = "network", from = "parent"))),
     ticks = 1, seed = 2)
   e <- abm_edges(r)
-  newborns <- setdiff(r$.id[r$tick == 1], 1:8)
+  newborns <- setdiff(r$agents$.id[r$agents$tick == 1], 1:8)
   new_edges <- e[e$from %in% newborns, ]
   expect_true(all(new_edges$to %in% 1:8))
 })

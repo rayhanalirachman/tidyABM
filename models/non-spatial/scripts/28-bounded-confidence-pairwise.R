@@ -24,7 +24,7 @@ n_clusters <- function(res, tol = 0.01) {
 
 sweep <- do.call(rbind, lapply(c(0.5, 0.3, 0.2, 0.15, 0.1), function(d) {
   r <- deffuant(d)
-  k <- n_clusters(r)
+  k <- n_clusters(r$agents)
   cat(sprintf("d = %-5.2f  clusters = %d   predicted floor(1/(2d)) = %d\n",
               d, k, floor(1 / (2 * d))))
   data.frame(d = d, clusters = k, predicted = floor(1 / (2 * d)))
@@ -32,7 +32,7 @@ sweep <- do.call(rbind, lapply(c(0.5, 0.3, 0.2, 0.15, 0.1), function(d) {
 
 # where the mass actually sits
 r <- deffuant(0.2)
-x <- r$opinion[r$tick == max(r$tick)]
+x <- r$agents$opinion[r$agents$tick == max(r$agents$tick)]
 print(round(sort(unique(round(x, 3))), 3))
 
 # --- figure ---------------------------------------------------------------

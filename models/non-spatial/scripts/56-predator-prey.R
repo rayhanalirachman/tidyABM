@@ -53,7 +53,7 @@ if (sys.nframe() == 0L) {
   cat("Lotka-Volterra: the predator peak lags the prey peak by a quarter cycle\n\n")
   r <- wolfsheep(response = "mass_action", n_sheep = 250, n_wolves = 175,
                  K = 1250, area = 300, ticks = 2000, seed = 1)
-  g <- abm_globals(r)[-1, ]; h <- g[g$tick > 200, ]
+  g <- r$model[-1, ]; h <- g[g$tick > 200, ]
   sp <- stats::spectrum(h$n_sheep, plot = FALSE, spans = 7)
   per <- 1 / sp$freq[which.max(sp$spec)]
   cc <- stats::ccf(h$n_sheep, h$n_wolves, lag.max = 400, plot = FALSE)
@@ -70,7 +70,7 @@ if (sys.nframe() == 0L) {
   cat("\nratio-dependent pairing, same parameters:\n")
   r2 <- wolfsheep(response = "ratio", n_sheep = 250, n_wolves = 175,
                   K = 1250, area = 300, ticks = 1000, seed = 1)
-  g2 <- abm_globals(r2)[-1, ]; h2 <- g2[g2$tick > 500, ]
+  g2 <- r2$model[-1, ]; h2 <- g2[g2$tick > 500, ]
   cat(sprintf("sheep %.0f [%d, %d]   wolves %.0f [%d, %d]\n",
               mean(h2$n_sheep), min(h2$n_sheep), max(h2$n_sheep),
               mean(h2$n_wolves), min(h2$n_wolves), max(h2$n_wolves)))

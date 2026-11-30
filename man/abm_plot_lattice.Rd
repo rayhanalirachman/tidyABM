@@ -16,7 +16,7 @@ abm_plot_lattice(
 )
 }
 \arguments{
-\item{result}{An \code{\link[=abm_run]{abm_run()}} result, or any data frame carrying \code{.x} and
+\item{result}{An \code{\link[=abm_run]{abm_run()}} result (its \verb{$agents} is drawn), or any data frame carrying \code{.x} and
 \code{.y} (for example several final frames bound together with a column
 saying which run each came from, to facet on).}
 
@@ -49,7 +49,7 @@ colours, or a light-to-dark blue gradient.}
 A ggplot object. Needs the ggplot2 package.
 }
 \description{
-A frame of a lattice model is a filter on the result tibble plus
+A frame of a lattice model is a filter on the result's \verb{$agents} plus
 \code{geom_raster(aes(.x, .y, fill = ...))}, and every spatial model's figure
 starts the same way: pick the tick, keep the cells, fix the aspect ratio,
 drop the axes a grid of cells does not need. \code{abm_plot_lattice()} is that

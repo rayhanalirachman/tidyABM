@@ -119,9 +119,8 @@ Package-managed columns are dot-prefixed (`cell_` is also reserved); yours never
 ## Reading the result
 
 ```{r}
-result                      # one row per agent per tick; tick 0 is the start
-abm_globals(result)         # one row per tick
-abm_measures(result)        # the `measures =` summaries, one row per tick
+result$agents               # one row per agent per tick; tick 0 is the start
+result$model                # one row per tick: globals and `measures =`
 abm_edges(result)           # the network at the end
 abm_relations(result)       # the relations at the end
 abm_odd(world, go, ticks)   # an ODD protocol skeleton read off the model

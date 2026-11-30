@@ -52,7 +52,7 @@ shares_at <- function(r, t) {
 
 cat("400 agents, 4-regular network, 400 ticks, five population draws\n\n")
 tab <- do.call(rbind, lapply(c(FALSE, TRUE), function(loc) {
-  s <- vapply(1:5, function(sd) shares_at(run_one(loc, sd), 400), numeric(4))
+  s <- vapply(1:5, function(sd) shares_at(run_one(loc, sd)$agents, 400), numeric(4))
   data.frame(condition = if (loc) "local" else "well mixed",
              t(rowMeans(s)))
 }))
@@ -69,7 +69,7 @@ cat(sprintf("\nlocal reproduction takes egoism from %.2f to %.2f\n",
 # the network the run is actually on, which is what `links = 4` is for
 r <- run_one(TRUE, 1)
 e <- abm_edges(r)
-last <- r[r$tick == 400, ]
+last <- r$agents[r$agents$tick == 400, ]
 deg <- table(factor(c(e$from, e$to), levels = last$.id))
 tag <- setNames(last$tag, last$.id)
 cat(sprintf("mean degree at tick 400: %.2f, isolated %.0f%%, same-tag edges %.0f%%\n",

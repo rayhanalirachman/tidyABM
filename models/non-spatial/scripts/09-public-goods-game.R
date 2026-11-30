@@ -18,7 +18,7 @@ go <- abm_go(
 
 result <- abm_run(pgg, go, ticks = 20, seed = 9)
 
-r <- result[result$tick > 0, ]
+r <- result$agents[result$agents$tick > 0, ]
 r$net <- r$payoff - r$contribution
 by_type <- data.frame(
   contribution = c(0, 1),

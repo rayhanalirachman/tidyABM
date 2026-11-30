@@ -87,12 +87,13 @@ result <- abm_run(economy, go, ticks = 500, seed = 1)
 result
 ```
 
-The result is one row per agent per tick. Tick 0 is the state `abm_setup()`
+`result$agents` is one row per agent per tick, and `result$model` one row per
+tick with every global and measure. Tick 0 is the state `abm_setup()`
 produced, before anything has run.
 
 ```{r}
-start <- result$money[result$tick == 0]
-end   <- result$money[result$tick == 500]
+start <- result$agents$money[result$agents$tick == 0]
+end   <- result$agents$money[result$agents$tick == 500]
 
 c(total_start = sum(start), total_end = sum(end))
 round(summary(end))
@@ -208,7 +209,7 @@ farol_go <- abm_go(
   abm_rules(go_today ~ last_attendance < threshold),
   abm_global(last_attendance ~ sum(go_today))
 )
-abm_run(elfarol, farol_go, ticks = 5, seed = 1) |> abm_globals()
+abm_run(elfarol, farol_go, ticks = 5, seed = 1)$model
 ```
 
 ## What a match gives a rule
@@ -233,7 +234,7 @@ rumour_go <- abm_go(
 
 r <- abm_run(rumour, rumour_go, ticks = 100, seed = 1)
 
-table(r$state[r$tick == 100])
+table(r$agents$state[r$agents$tick == 100])
 ```
 
 For a group, rules are evaluated group by group, so an aggregate inside a rule
@@ -252,7 +253,7 @@ pgg_go <- abm_go(
 
 r <- abm_run(pgg, pgg_go, ticks = 10, seed = 1)
 
-table(r$payoff[r$tick == 10])
+table(r$agents$payoff[r$agents$tick == 10])
 ```
 
 Grouping is also what makes randomness inside a rule behave: with a match
@@ -286,7 +287,7 @@ pot_go <- abm_go(abm_sequential(
 
 seq_run <- abm_run(pot, pot_go, ticks = 1, seed = 1)
 
-sum(seq_run$got[seq_run$tick == 1])  # exactly the 10 units that existed
+sum(seq_run$agents$got[seq_run$agents$tick == 1])  # exactly the 10 units that existed
 ```
 
 With `abm_rules()` instead, all twenty agents would see a full pot and all twenty
@@ -308,7 +309,7 @@ queue_go <- abm_go(abm_sequential(
 ))
 
 q <- abm_run(queue, queue_go, ticks = 1, seed = 1)
-sum(q$got[q$tick == 1 & q$place <= 10])   # the front of the queue, every time
+sum(q$agents$got[q$agents$tick == 1 & q$agents$place <= 10])   # the front of the queue, every time
 ```
 
 ## Repeating a block
@@ -325,7 +326,7 @@ grow_go <- abm_go(
 )
 
 r <- abm_run(grow, grow_go, ticks = 1, seed = 1)
-unique(r$x[r$tick == 1])
+unique(r$agents$x[r$agents$tick == 1])
 ```
 
 `until` is checked after each pass, so the block always runs at least once, and
@@ -351,7 +352,7 @@ town_go <- abm_go(
 )
 
 r <- abm_run(town, town_go, ticks = 1, seed = 1)
-table(r$richer[r$tick == 1], useNA = "ifany")
+table(r$agents$richer[r$agents$tick == 1], useNA = "ifany")
 ```
 
 The neighbourhood is the network by default. `within =` makes it a neighbourhood
@@ -368,7 +369,7 @@ crowd_go <- abm_go(
 )
 
 hk <- abm_run(crowd, crowd_go, ticks = 30)
-round(sort(unique(round(hk$opinion[hk$tick == 30], 4))), 3)
+round(sort(unique(round(hk$agents$opinion[hk$agents$tick == 30], 4))), 3)
 ```
 
 One difference is worth knowing: an agent is inside its own *attribute*
@@ -393,7 +394,7 @@ pairs_go <- abm_go(
 
 r <- abm_run(pairs, pairs_go, ticks = 1, seed = 1)
 # every meeting is counted by both of the agents in it, so the total is even
-sum(r$met[r$tick == 1], na.rm = TRUE)
+sum(r$agents$met[r$agents$tick == 1], na.rm = TRUE)
 ```
 
 `.each = "endpoint"` gives the two ends one draw each instead, read as `name`
@@ -426,7 +427,7 @@ ethno_go <- abm_go(
 
 r <- abm_run(ethno, ethno_go, ticks = 20, seed = 1)
 
-table(r$tick)[c(1, 11, 21)]
+table(r$agents$tick)[c(1, 11, 21)]
 ```
 
 `cost` says what reproduction costs, as ordinary `column ~ expression` formulas
@@ -444,7 +445,7 @@ seeds_go <- abm_go(
 )
 
 r <- abm_run(seeds, seeds_go, ticks = 1, seed = 1)
-table(r$tick)
+table(r$agents$tick)
 ```
 
 Each offspring is a row of its own before `inherit` is evaluated, so a mutation
@@ -486,7 +487,7 @@ life_go <- abm_go(
 )
 
 blinker <- abm_run(life, life_go, ticks = 2, seed = 1)
-subset(blinker, tick == 1 & alive, select = c(.x, .y))
+subset(blinker$agents, tick == 1 & alive, select = c(.x, .y))
 ```
 
 `abm_neighbours()` is the first `ask patches` and `abm_rules()` is the second,
@@ -529,7 +530,7 @@ graze_go <- abm_go(
 )
 
 grazed <- abm_run(world, graze_go, ticks = 10, seed = 1)
-subset(grazed, tick == 10 & .group == "sheep", select = c(.id, .cell, energy))[1:5, ]
+subset(grazed$agents, tick == 10 & .group == "sheep", select = c(.id, .cell, energy))[1:5, ]
 ```
 
 Three things there are worth naming. `cell_<col>` reads the patch each mobile
@@ -564,7 +565,7 @@ Two runs of the same model with the same seed are identical:
 ```{r}
 a <- abm_run(economy, go, ticks = 20, seed = 42)
 b <- abm_run(economy, go, ticks = 20, seed = 42)
-identical(as.data.frame(a), as.data.frame(b))
+identical(as.data.frame(a$agents), as.data.frame(b$agents))
 ```
 
 There is a sharp edge here worth knowing about. `abm_run()`'s seed fixes the
@@ -579,7 +580,7 @@ noop_go <- abm_go(abm_rules(x ~ x))
 
 set.seed(1); one <- abm_run(random_pop(), noop_go, ticks = 1, seed = 5)
 set.seed(2); two <- abm_run(random_pop(), noop_go, ticks = 1, seed = 5)
-identical(one$x, two$x)
+identical(one$agents$x, two$agents$x)
 ```
 
 Seed both, and the whole experiment reproduces:
@@ -592,7 +593,7 @@ experiment <- function() {
 }
 set.seed(1); one <- experiment()
 set.seed(2); two <- experiment()
-identical(one$x, two$x)
+identical(one$agents$x, two$agents$x)
 ```
 
 One further caveat: a seed fixes a run given a version of the package, not across
@@ -609,10 +610,10 @@ how much to keep:
 
 ```{r}
 sizes <- c(
-  all      = nrow(abm_run(economy, go, ticks = 20, record = "all")),
-  every_5  = nrow(abm_run(economy, go, ticks = 20, record = 5)),
-  final    = nrow(abm_run(economy, go, ticks = 20, record = "final")),
-  globals  = nrow(abm_run(economy, go, ticks = 20, record = "globals"))
+  all      = nrow(abm_run(economy, go, ticks = 20, record = "all")$agents),
+  every_5  = nrow(abm_run(economy, go, ticks = 20, record = 5)$agents),
+  final    = nrow(abm_run(economy, go, ticks = 20, record = "final")$agents),
+  globals  = nrow(abm_run(economy, go, ticks = 20, record = "globals")$agents)
 )
 sizes
 ```
@@ -658,7 +659,7 @@ swept <- abm_run(economy2, go2, ticks = 200, seed = 1,
                  record   = "globals",
                  measures = list(spread = ~sd(money), broke = ~mean(money == 0)))
 
-final <- subset(abm_measures(swept), tick == 200)
+final <- subset(swept$model, tick == 200)
 aggregate(cbind(spread, broke) ~ step, data = final, FUN = mean)
 ```
 
@@ -666,7 +667,7 @@ Fifteen runs, and nothing kept but two numbers a tick. Writing those two
 summaries as `abm_global()` steps would have worked too, and would have been
 wrong in a way that is easy to miss: a global is model state, so every rule in
 the model could then read the spread of the wealth distribution. A measure goes
-to `abm_measures()` and nowhere else.
+to its column of `swept$model` and nowhere else.
 
 Every run of a sweep or of `reps` builds its world again from what
 `abm_setup()` was given, with that run's parameters already in the globals, the

@@ -40,12 +40,12 @@ firms <- function(n = 500, ticks = 400, degree = 4, active = 0.1, seed = 1) {
       .scope = "population"),
     abm_rules(E2 ~ sum(effort) - effort, sz2 ~ n(), .by = firm),
     abm_rules(effort ~ if_else(is.na(.partner), effort, best(E2, sz2, theta)$e),
-              .scope = "population"),
-    abm_global(n_firms ~ length(unique(firm)),
-               biggest ~ max(table(firm)),
-               mean_sz ~ n() / length(unique(firm)))
+              .scope = "population")
   )
-  abm_run(m, go, ticks = ticks, seed = seed)
+  abm_run(m, go, ticks = ticks, seed = seed,
+          measures = list(n_firms = ~length(unique(firm)),
+                          biggest = ~max(table(firm)),
+                          mean_sz = ~n() / length(unique(firm))))
 }
 
 if (sys.nframe() == 0L) {
@@ -54,7 +54,7 @@ if (sys.nframe() == 0L) {
               "effort", "ccdf slope"))
   out <- vapply(1:5, function(s) {
     r <- firms(seed = s)
-    f <- r[r$tick == max(r$tick), ]
+    f <- r$agents[r$agents$tick == max(r$agents$tick), ]
     sz <- sort(as.numeric(table(f$firm)), decreasing = TRUE)
     cd <- data.frame(x = log(sz), y = log(seq_along(sz) / length(sz)))
     cd <- cd[sz > 1, ]
@@ -68,7 +68,7 @@ if (sys.nframe() == 0L) {
   r <- firms(seed = 1)
   r_fig <- r
   for (t in seq(80, 400, by = 80)) {
-    f <- r[r$tick == t, ]
+    f <- r$agents[r$agents$tick == t, ]
     tb <- sort(table(f$firm), decreasing = TRUE)
     cat(sprintf("  t = %3d   firm %-5s size %3d   firms %3d\n", t,
                 names(tb)[1], tb[[1]], length(tb)))
@@ -82,7 +82,7 @@ if (sys.nframe() == 0L) {
   .file <- grep("^--file=", commandArgs(), value = TRUE)
   source(file.path(dirname(sub("^--file=", "", c(.file, "x")[1])), "../../fig_file.R"))
 
-  f <- r_fig[r_fig$tick == max(r_fig$tick), ]
+  f <- r_fig$agents[r_fig$agents$tick == max(r_fig$agents$tick), ]
   sz <- sort(as.numeric(table(f$firm)), decreasing = TRUE)
   d <- data.frame(size = sz, ccdf = seq_along(sz) / length(sz))
   d <- d[d$size > 1, ]

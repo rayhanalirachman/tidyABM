@@ -55,7 +55,7 @@ deferred_acceptance <- function(n = 100, max_rounds = 5000, seed = 1) {
 
 report <- function(n, seed) {
   r <- deferred_acceptance(n = n, seed = seed)
-  f <- r[r$tick == 1, ]
+  f <- r$agents[r$agents$tick == 1, ]
   men   <- f[f$.group == "men", ]
   women <- f[f$.group == "women", ]
   mr <- mean(rank_of(men$rank, men$fiancee))

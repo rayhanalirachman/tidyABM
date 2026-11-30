@@ -21,8 +21,8 @@ result <- abm_run(rumour, go, ticks = 100, seed = 5)
 states <- c("ignorant", "spreader", "stifler")
 series <- do.call(rbind, lapply(states, function(s)
   data.frame(state = s,
-             tick  = sort(unique(result$tick)),
-             n     = as.numeric(tapply(result$state == s, result$tick, sum)))))
+             tick  = sort(unique(result$agents$tick)),
+             n     = as.numeric(tapply(result$agents$state == s, result$agents$tick, sum)))))
 
 cat("200 agents, one spreader, 100 ticks\n\n")
 cat(sprintf("%-6s %10s %10s %10s\n", "tick", "ignorant", "spreader", "stifler"))

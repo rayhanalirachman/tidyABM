@@ -19,10 +19,10 @@ run_one <- function(lum, w = 40, ticks = 300, seed = 1) {
   d <- abm_setup(
     agents = abm_agents(
       kind = ~sample(c("white", "black", "none"), n, TRUE, c(0.2, 0.2, 0.6)),
-      age  = 0L),
+      age  = 0L, temperature = NA_real_),
     space = abm_space(type = "grid", dims = c(w, w),
                       diagonals = TRUE, torus = TRUE),
-    globals = list(luminosity = lum, global_temp = 0), seed = seed)
+    globals = list(luminosity = lum), seed = seed)
 
   go <- abm_go(
     abm_rules(albedo ~ case_when(kind == "white" ~ 0.75,
@@ -39,15 +39,14 @@ run_one <- function(lum, w = 40, ticks = 300, seed = 1) {
     abm_rules(kind ~ if_else(
       !is.na(partner_kind) & partner_kind != "none" &
         runif(n()) < pmax(0, 1 - ((temperature - 22.5) / 17.5)^2),
-      partner_kind, kind)),
+      partner_kind, kind)))
 
-    abm_global(global_temp ~ mean(temperature),
-               white_f ~ mean(kind == "white"),
-               black_f ~ mean(kind == "black"),
-               bare_t  ~ mean(luminosity * (1 - 0.40) * 40 - 5)))
-
-  g <- abm_globals(abm_run(d, go, ticks = ticks, seed = seed,
-                           record = "globals", progress = FALSE))
+  g <- abm_run(d, go, ticks = ticks, seed = seed,
+               record = "globals", progress = FALSE,
+               measures = list(global_temp = ~mean(temperature),
+                               white_f     = ~mean(kind == "white"),
+                               black_f     = ~mean(kind == "black"),
+                               bare_t      = ~mean(luminosity * (1 - 0.40) * 40 - 5)))$model
   tail(g, 1)
 }
 

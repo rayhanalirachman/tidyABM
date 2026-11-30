@@ -21,17 +21,17 @@ riot_run <- function(thresholds, ticks = 120, seed = 1) {
 # Granovetter's own example: thresholds 0,1,2,...,99 -> everyone riots
 r_uniform <- riot_run(0:99)
 cat("uniform 0..99 final rioters:",
-    sum(r_uniform$rioting[r_uniform$tick == 120]), "\n")
+    sum(r_uniform$agents$rioting[r_uniform$agents$tick == 120]), "\n")
 
 # one person changed: the agent with threshold 1 now has threshold 2
 bumped <- 0:99; bumped[2] <- 2
 r_bumped <- riot_run(bumped)
 cat("with the 1 changed to a 2:",
-    sum(r_bumped$rioting[r_bumped$tick == 120]), "\n")
+    sum(r_bumped$agents$rioting[r_bumped$agents$tick == 120]), "\n")
 
 # the cascade itself
 cat("cascade (uniform):",
-    head(tapply(r_uniform$rioting, r_uniform$tick, sum), 12), "\n")
+    head(tapply(r_uniform$agents$rioting, r_uniform$agents$tick, sum), 12), "\n")
 
 # --- figure ---------------------------------------------------------------
 # The cascade itself: the number rioting against tick, for the two crowds that
@@ -45,8 +45,8 @@ curve_of <- function(r, lab) data.frame(
   crowd = lab, tick = sort(unique(r$tick)),
   rioting = as.numeric(tapply(r$rioting, r$tick, sum)))
 
-d <- rbind(curve_of(r_uniform, "thresholds 0..99"),
-           curve_of(r_bumped,  "the 1 changed to a 2"))
+d <- rbind(curve_of(r_uniform$agents, "thresholds 0..99"),
+           curve_of(r_bumped$agents,  "the 1 changed to a 2"))
 d <- d[d$tick <= 15, ]
 
 p <- ggplot(d, aes(tick, rioting, colour = crowd)) +

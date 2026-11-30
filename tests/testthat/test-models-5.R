@@ -32,8 +32,8 @@ dol_run <- function(castes, n = 60, delta = 1, alpha = 3, p = 0.2,
 
 test_that("the fraction of the colony on a task settles at delta / alpha", {
   late <- function(r) r[r$tick > 900, ]
-  one <- late(dol_run(c(500, 500)))
-  two <- late(dol_run(c(50, 5000), seed = 2))
+  one <- late(dol_run(c(500, 500))$agents)
+  two <- late(dol_run(c(50, 5000), seed = 2)$agents)
   # delta / alpha = 1/3, and it does not depend on the thresholds
   expect_equal(mean(one$task == 1L), 1 / 3, tolerance = 0.06)
   expect_equal(mean(two$task == 1L), 1 / 3, tolerance = 0.06)
@@ -41,7 +41,7 @@ test_that("the fraction of the colony on a task settles at delta / alpha", {
 
 test_that("unequal thresholds turn the same rule into a division of labour", {
   late <- dol_run(c(50, 5000), seed = 2)
-  late <- late[late$tick > 900, ]
+  late <- late$agents[late$agents$tick > 900, ]
   responsive <- mean(late$task[late$theta_1 == 50] == 1L)
   reserve    <- mean(late$task[late$theta_1 == 5000] == 1L)
   expect_gt(responsive, 0.4)
@@ -55,7 +55,7 @@ test_that(".by aggregates over a partition the agents themselves control", {
                                      e = ~seq_len(n)))
   r <- abm_run(m, abm_go(abm_rules(tot ~ sum(e), sz ~ n(), .by = firm)),
                ticks = 1, seed = 1)
-  f <- r[r$tick == 1, ]
+  f <- r$agents[r$agents$tick == 1, ]
   expect_equal(f$tot[f$firm == 1], rep(12, 3))
   expect_equal(f$tot[f$firm == 2], rep(15, 3))
   expect_true(all(f$sz == 3))
@@ -63,7 +63,7 @@ test_that(".by aggregates over a partition the agents themselves control", {
   # a rule that writes to the .by column moves the agent to another group
   r2 <- abm_run(m, abm_go(abm_rules(firm ~ 1L, .scope = "population"),
                           abm_rules(sz ~ n(), .by = firm)), ticks = 1, seed = 1)
-  expect_true(all(r2$sz[r2$tick == 1] == 9))
+  expect_true(all(r2$agents$sz[r2$agents$tick == 1] == 9))
 })
 
 test_that(".by and .scope = \"population\" are different groupings", {
@@ -96,7 +96,7 @@ nk_run <- function(K, n = 40, N = 8, ticks = 120, seed = 1) {
     abm_rules(form ~ Map(function(a, b) if (nk_fit(b, nk) > nk_fit(a, nk)) b else a,
                          form, trial), .scope = "population")),
     ticks = ticks, seed = seed)
-  f <- r[r$tick == ticks, ]
+  f <- r$agents[r$agents$tick == ticks, ]
   length(unique(vapply(f$form, paste, character(1), collapse = "")))
 }
 
@@ -110,7 +110,7 @@ test_that("a global may be a table, and the log keeps one row per tick", {
   m <- abm_setup(agents = abm_agents(n = 3, x = 1),
                  globals = list(tbl = matrix(1:4, 2)))
   r <- abm_run(m, abm_go(abm_rules(x ~ x + tbl[1, 1])), ticks = 2, seed = 1)
-  g <- abm_globals(r)
+  g <- r$model
   expect_equal(nrow(g), 3L)
   expect_equal(g$tick, 0:2)
   expect_equal(g$tbl[[1]], matrix(1:4, 2))
@@ -131,8 +131,8 @@ test_that("abm_repeat runs a phase to absorption inside one tick", {
     abm_rules(state ~ if_else(state == "E", "I", state), .scope = "population"),
     until = sum(state == "I") == 0, max = 500)), ticks = 1, seed = 1)
   # one tick, and the epidemic is over: nobody is left infectious
-  expect_equal(sum(r$state[r$tick == 1] == "I"), 0L)
-  expect_gt(sum(r$state[r$tick == 1] == "R"), 2L)
+  expect_equal(sum(r$agents$state[r$agents$tick == 1] == "I"), 0L)
+  expect_gt(sum(r$agents$state[r$agents$tick == 1] == "R"), 2L)
 })
 
 test_that("abm_repeat stops at max and checks until after each pass", {
@@ -140,12 +140,12 @@ test_that("abm_repeat stops at max and checks until after each pass", {
   never <- abm_run(m, abm_go(abm_repeat(abm_rules(x ~ x + 1),
                                         until = mean(x) > 1e6, max = 7)),
                    ticks = 1, seed = 1)
-  expect_equal(unique(never$x[never$tick == 1]), 7)
+  expect_equal(unique(never$agents$x[never$agents$tick == 1]), 7)
   # the block always runs at least once, even if `until` already holds
   once <- abm_run(m, abm_go(abm_repeat(abm_rules(x ~ x + 1),
                                        until = TRUE, max = 7)),
                   ticks = 1, seed = 1)
-  expect_equal(unique(once$x[once$tick == 1]), 1)
+  expect_equal(unique(once$agents$x[once$agents$tick == 1]), 1)
   expect_error(abm_repeat(abm_rules(x ~ x + 1)), class = "tidyABM_missing_arg")
   expect_error(
     abm_run(m, abm_go(abm_repeat(abm_rules(x ~ x + 1), until = x, max = 3)),
@@ -178,7 +178,7 @@ bank_run <- function(ordered, impatient, n = 60, days = 30, r1 = 1.2,
 
 test_that("a fixed queue puts the panic at the back of it", {
   r <- bank_run(ordered = TRUE, impatient = 0.5)
-  f <- r[r$tick > 20, ]
+  f <- r$agents[r$agents$tick > 20, ]
   front <- mean(f$ran[f$pos <= 15])
   back  <- mean(f$ran[f$pos > 45])
   expect_gt(back, front + 0.15)
@@ -186,13 +186,13 @@ test_that("a fixed queue puts the panic at the back of it", {
 
 test_that("reshuffling the queue spreads the panic instead of localising it", {
   s <- bank_run(ordered = FALSE, impatient = 0.5)
-  f <- s[s$tick > 20, ]
+  f <- s$agents[s$agents$tick > 20, ]
   front <- mean(f$ran[f$pos <= 15])
   back  <- mean(f$ran[f$pos > 45])
   expect_lt(abs(back - front), 0.12)
   # and it produces a bigger run overall than the ordered queue does
   q <- bank_run(ordered = TRUE, impatient = 0.5)
-  expect_gt(mean(f$ran), mean(q$ran[q$tick > 20]))
+  expect_gt(mean(f$ran), mean(q$agents$ran[q$agents$tick > 20]))
 })
 
 test_that(".order sends agents through in the order it names", {
@@ -201,7 +201,7 @@ test_that(".order sends agents through in the order it names", {
   r <- abm_run(m, abm_go(abm_sequential(got ~ pmin(1, stock),
                                         stock ~ stock - pmin(1, stock),
                                         .order = q)), ticks = 1, seed = 1)
-  f <- r[r$tick == 1, ]
+  f <- r$agents[r$agents$tick == 1, ]
   expect_equal(f$got[order(f$q)], c(1, 1, 1, 0, 0))
 })
 
@@ -220,7 +220,7 @@ test_that("the number of variants in use matches the Ewens formula", {
   }
   ewens <- function(n, mu) { th <- 2 * n * mu; sum(th / (th + seq_len(n) - 1)) }
   r <- neutral(200, 0.01, ticks = 1500)
-  late <- r[r$tick > 1000, ]
+  late <- r$agents[r$agents$tick > 1000, ]
   k <- mean(tapply(late$variant, late$tick, function(v) length(unique(v))))
   expect_equal(k, ewens(200, 0.01), tolerance = 0.25)
   # popularity is heavy-tailed: the top variant holds far more than its share
@@ -239,7 +239,7 @@ test_that("abm_tell writes to a set of recipients and can collect messages", {
     abm_tell(inbox ~ lapply(.id, function(i) i), to = aud, when = .id > 3,
              .resolve = "collect"),
     abm_rules(n_msg ~ lengths(inbox))), ticks = 1, seed = 1)
-  f <- r[r$tick == 1, ]
+  f <- r$agents[r$agents$tick == 1, ]
   expect_equal(f$heard, c(2, 2, 0, 0, 0))
   expect_equal(f$n_msg, c(2L, 2L, 0L, 0L, 0L))
   expect_setequal(unlist(f$inbox[[1]]), c(4L, 5L))
@@ -285,7 +285,7 @@ deferred_acceptance <- function(n, seed = 1) {
 test_that("deferred acceptance matches everybody, stably, and favours the proposers", {
   n <- 40
   f <- deferred_acceptance(n, seed = 1)
-  f <- f[f$tick == 1, ]
+  f <- f$agents[f$agents$tick == 1, ]
   men   <- f[f$.group == "men", ]
   women <- f[f$.group == "women", ]
 
@@ -321,7 +321,7 @@ test_that("cost = names what a chooser minimises, and NA means unacceptable", {
     abm_match(pair = "nearest", cost = price + abs(x - own_x),
               eligible = .group == "b", among = .group == "s"),
     abm_rules(chose ~ .partner)), ticks = 1, seed = 1)
-  f <- r[r$tick == 1 & r$.group == "b", ]
+  f <- r$agents[r$agents$tick == 1 & r$agents$.group == "b", ]
   # delivered price, not distance: the buyer at 0 pays 4+1 here and 0+9 there
   expect_equal(f$chose, c(4L, 5L, 5L))
 
@@ -329,7 +329,7 @@ test_that("cost = names what a chooser minimises, and NA means unacceptable", {
     abm_match(pair = "nearest", cost = NA_real_,
               eligible = .group == "b", among = .group == "s"),
     abm_rules(chose ~ .partner, .scope = "population")), ticks = 1, seed = 1)
-  expect_true(all(is.na(none$chose[none$tick == 1])))
+  expect_true(all(is.na(none$agents$chose[none$agents$tick == 1])))
 
   expect_error(abm_match(pair = "nearest", by = x, cost = price),
                class = "tidyABM_conflicting_args")
@@ -371,7 +371,7 @@ wolfsheep <- function(response, n_sheep = 250, n_wolves = 175, ticks = 400,
 }
 
 test_that("mass-action predation cycles and the predator lags the prey", {
-  g <- abm_globals(wolfsheep("mass_action", ticks = 400))[-1, ]
+  g <- wolfsheep("mass_action", ticks = 400)$model[-1, ]
   expect_true(all(g$n_sheep > 0)); expect_true(all(g$n_wolves > 0))
   # both populations swing by a lot -- this is not a fixed point
   expect_gt(max(g$n_sheep) / min(g$n_sheep), 3)
@@ -386,7 +386,7 @@ test_that("an unmatched agent keeps the column a match wrote, so reset it", {
                abm_rules(hit ~ TRUE))
   r <- abm_run(m, go, ticks = 1, seed = 1)
   # only the pair that formed was written to; the other three were skipped
-  expect_equal(sum(r$hit[r$tick == 1]), 2L)
+  expect_equal(sum(r$agents$hit[r$agents$tick == 1]), 2L)
 })
 
 test_that("a group of one is a group of one, not a group of `.id`", {
@@ -397,15 +397,15 @@ test_that("a group of one is a group of one, not a group of `.id`", {
                                b = abm_agents(n = 1, p = NA_integer_)))
   r <- abm_run(m, abm_go(abm_match(pair = "opposite_group", by = .group),
                          abm_rules(p ~ .partner)), ticks = 1, seed = 1)
-  f <- r[r$tick == 1, ]
+  f <- r$agents[r$agents$tick == 1, ]
   expect_equal(sum(!is.na(f$p)), 2L)
   expect_true(all(f$p[!is.na(f$p)] %in% f$.id))
 
   one <- abm_setup(agents = abm_agents(n = 1, x = 0))
   r1 <- abm_run(one, abm_go(abm_match(pair = "random"), abm_rules(x ~ x + 1)),
                 ticks = 1, seed = 1)
-  expect_equal(nrow(r1), 2L)
-  expect_equal(unique(r1$.id), 1L)
+  expect_equal(nrow(r1$agents), 2L)
+  expect_equal(unique(r1$agents$.id), 1L)
 
   # and a single candidate is the only one anyone can pick
   m3 <- abm_setup(agents = list(a = abm_agents(n = 3, p = NA_integer_),
@@ -414,6 +414,6 @@ test_that("a group of one is a group of one, not a group of `.id`", {
     abm_match(pair = "one_of", eligible = .group == "a",
               among = .group == "b"),
     abm_rules(p ~ .partner)), ticks = 1, seed = 1)
-  f3 <- r3[r3$tick == 1, ]
+  f3 <- r3$agents[r3$agents$tick == 1, ]
   expect_equal(f3$p, c(4L, 4L, 4L, NA_integer_))
 })

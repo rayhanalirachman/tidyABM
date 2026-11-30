@@ -53,7 +53,7 @@ farol <- function(n_strat = 10, setup_seed = 1, ticks = 300, memory = 5) {
   abm_run(m, go, ticks = ticks, record = "globals")
 }
 
-g <- abm_globals(farol(10))
+g <- farol(10)$model
 tail200 <- g$attendance[g$tick > 100]
 
 cat("100 agents, 10 predictors each, memory 5, capacity 60, 300 ticks\n\n")
@@ -72,7 +72,7 @@ cat(sprintf("%-10s %8s %8s %8s %8s\n", "predictors", "draw 1", "draw 2",
             "draw 3", "draw 4"))
 for (ns in c(1, 3, 10)) {
   levels_seen <- vapply(1:4, function(s) {
-    gg <- abm_globals(farol(ns, setup_seed = s))
+    gg <- farol(ns, setup_seed = s)$model
     length(unique(gg$attendance[gg$tick > 100]))
   }, integer(1))
   cat(sprintf("%-10d %8d %8d %8d %8d\n", ns, levels_seen[1], levels_seen[2],

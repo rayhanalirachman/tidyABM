@@ -48,7 +48,7 @@ cat("400 agents, 4-regular network, 5 features, 400 ticks\n\n")
 cat(sprintf("%-6s %12s %12s\n", "q", "at tick 0", "at tick 400"))
 sweep <- do.call(rbind, lapply(c(2, 5, 10), function(q) {
   r <- axelrod_run(q)
-  row <- data.frame(q = q, start = cultures(r, 0), end = cultures(r, 400))
+  row <- data.frame(q = q, start = cultures(r$agents, 0), end = cultures(r$agents, 400))
   cat(sprintf("%-6d %12d %12d\n", row$q, row$start, row$end))
   row
 }))

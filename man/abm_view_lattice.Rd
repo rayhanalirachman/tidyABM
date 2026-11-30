@@ -23,7 +23,7 @@ abm_view_lattice(
 )
 }
 \arguments{
-\item{result}{An \code{\link[=abm_run]{abm_run()}} result, or any data frame carrying \code{.x} and
+\item{result}{An \code{\link[=abm_run]{abm_run()}} result (its \verb{$agents} is drawn), or any data frame carrying \code{.x} and
 \code{.y} (for example several final frames bound together with a column
 saying which run each came from, to facet on).}
 

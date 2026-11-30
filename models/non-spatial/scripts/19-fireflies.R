@@ -23,8 +23,8 @@ go <- abm_go(
 result <- abm_run(ff, go, ticks = 120, seed = 1)
 
 series <- data.frame(
-  tick = sort(unique(result$tick)),
-  lit  = as.numeric(tapply(result$flashing, result$tick, sum)))
+  tick = sort(unique(result$agents$tick)),
+  lit  = as.numeric(tapply(result$agents$flashing, result$agents$tick, sum)))
 
 cat("600 fireflies, 10-tick cycle, 6 neighbours each, 120 ticks\n\n")
 cat("flashing count, ticks 1-20:\n  ")

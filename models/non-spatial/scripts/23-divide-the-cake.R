@@ -21,13 +21,13 @@ names3 <- c("2" = "modest", "3" = "fair", "4" = "greedy")
 series <- do.call(rbind, lapply(c(2, 3, 4), function(a)
   data.frame(demand = factor(names3[[as.character(a)]],
                              levels = c("modest", "fair", "greedy")),
-             tick = sort(unique(result$tick)),
-             share = as.numeric(tapply(result$appetite == a, result$tick, mean)))))
+             tick = sort(unique(result$agents$tick)),
+             share = as.numeric(tapply(result$agents$appetite == a, result$agents$tick, mean)))))
 
 cat("900 agents demanding 1/3, 1/2 or 2/3 of a cake worth 6, 150 ticks\n\n")
 cat(sprintf("%-6s %8s %9s %9s %9s\n", "tick", "n", "modest", "fair", "greedy"))
 for (t in c(0, 5, 10, 20, 50, 100, 150)) {
-  d <- result[result$tick == t, ]
+  d <- result$agents[result$agents$tick == t, ]
   cat(sprintf("%-6d %8d %9.3f %9.3f %9.3f\n", t, nrow(d),
               mean(d$appetite == 2), mean(d$appetite == 3),
               mean(d$appetite == 4)))

@@ -27,10 +27,10 @@ gini <- function(x) {
   sum((2 * seq_len(n) - n - 1) * x) / (n * sum(x))
 }
 series <- data.frame(
-  tick = sort(unique(result$tick)),
-  poor = as.numeric(tapply(result$wealth < zakah$globals$poverty_line, result$tick, sum)),
-  med  = as.numeric(tapply(result$wealth, result$tick, median)),
-  gini = as.numeric(tapply(result$wealth, result$tick, gini)))
+  tick = sort(unique(result$agents$tick)),
+  poor = as.numeric(tapply(result$agents$wealth < zakah$globals$poverty_line, result$agents$tick, sum)),
+  med  = as.numeric(tapply(result$agents$wealth, result$agents$tick, median)),
+  gini = as.numeric(tapply(result$agents$wealth, result$agents$tick, gini)))
 
 cat("300 households, nisab 100, absolute poverty line 30, 50 ticks\n\n")
 cat(sprintf("%-6s %8s %10s %8s\n", "tick", "poor", "median", "gini"))

@@ -101,6 +101,6 @@ test_that("params changes a global and the population built from it", {
                  globals = list(base = 1))
   r <- abm_run(m, abm_go(abm_rules(y ~ base)), ticks = 1,
                params = list(base = c(5, 9)))
-  expect_equal(r$x[r$tick == 0], c(5, 5, 9, 9))
-  expect_setequal(r$y[r$tick == 1], c(5, 9))
+  expect_equal(r$agents$x[r$agents$tick == 0], c(5, 5, 9, 9))
+  expect_setequal(r$agents$y[r$agents$tick == 1], c(5, 9))
 })

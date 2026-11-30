@@ -19,10 +19,10 @@ cascade_run <- function(z, phi = 0.18, n = 2000, seed = 1, ticks = 60) {
   )
   go <- abm_go(
     abm_neighbours(share ~ mean(on)),
-    abm_rules(on ~ on | coalesce(share, 0) >= phi),
-    abm_global(active ~ mean(on))
+    abm_rules(on ~ on | coalesce(share, 0) >= phi)
   )
-  g <- abm_globals(abm_run(m, go, ticks = ticks, seed = seed))
+  g <- abm_run(m, go, ticks = ticks, seed = seed,
+               measures = list(active = ~mean(on)))$model
   g$active[nrow(g)]
 }
 ```

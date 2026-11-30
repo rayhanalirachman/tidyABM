@@ -337,7 +337,7 @@ check_measures <- function(measures, arg = "measures",
   if (length(taken)) {
     abm_abort(
       c("A measure cannot be named {.field {taken}}.",
-        "i" = "Those name the run itself in the table {.fn abm_measures} returns."),
+        "i" = "Those name the run itself in {.code $model}."),
       class = class, call = call
     )
   }
@@ -468,7 +468,7 @@ check_row <- function(quos, state, t, reads = read_vars(quos), plan = NULL) {
 
 #' Prefix a run's identifying columns onto one of its tables
 #'
-#' A parameter is a global, so the table [abm_globals()] returns already has a
+#' A parameter is a global, so a run's globals log already has a
 #' column for it, holding the value the run actually used and any later change
 #' an `abm_global()` step made to it. Prefixing a second copy would say the same
 #' thing worse, so a meta column the table already has is dropped and `.run` is
@@ -480,34 +480,6 @@ with_meta <- function(x, meta) {
   if (!ncol(meta)) return(x)
   if (!nrow(x)) return(dplyr::bind_cols(meta[0, , drop = FALSE], x))
   dplyr::bind_cols(meta[rep(1L, nrow(x)), , drop = FALSE], x)
-}
-
-#' Measures recorded during a run
-#'
-#' The table `measures =` built: one row per tick of every run, with the run's
-#' identifying columns in front of it when there was more than one run.
-#'
-#' Measures are observations rather than model state, which is what separates
-#' them from [abm_globals()]. A global is readable by every rule in the model; a
-#' measure is written to this table and is invisible to the model that produced
-#' it.
-#'
-#' @param x An `abm_result` from [abm_run()].
-#' @return A tibble with one row per tick per run, or `NULL` if the run was made
-#'   without `measures`.
-#' @export
-#' @examples
-#' m  <- abm_setup(agents = abm_agents(n = 20, x = ~runif(20)))
-#' go <- abm_go(abm_rules(x ~ x * 0.9))
-#' r  <- abm_run(m, go, ticks = 5, seed = 1,
-#'               measures = list(total = ~sum(x), spread = ~sd(x)))
-#' abm_measures(r)
-abm_measures <- function(x) {
-  if (!inherits(x, "abm_result")) {
-    abm_abort("{.arg x} must be the result of {.fn abm_run}.",
-              class = "tidyABM_bad_result")
-  }
-  attr(x, "measures")
 }
 
 #' The cores a sweep uses when `cores` is not given

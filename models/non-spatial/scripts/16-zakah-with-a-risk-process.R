@@ -50,8 +50,8 @@ cat("500 households, AR(1) income, 3% chance of a 60% wealth hit, 300 ticks\n")
 cat("poverty line = half the median; persistently poor = below it in more\n")
 cat("than a quarter of the last 100 ticks\n\n")
 
-base <- summarise(zakah_run(FALSE))
-with <- summarise(zakah_run(TRUE))
+base <- summarise(zakah_run(FALSE)$agents)
+with <- summarise(zakah_run(TRUE)$agents)
 
 cat(sprintf("%-12s %14s %10s %8s\n", "", "persistently", "p10", "gini"))
 cat(sprintf("%-12s %13.1f%% %10.0f %8.3f\n", "baseline",
@@ -74,8 +74,8 @@ series <- function(r, lab) data.frame(
   tick = sort(unique(r$tick)), condition = lab,
   gini = as.numeric(tapply(r$wealth, r$tick, gini)))
 
-d <- rbind(series(zakah_run(FALSE), "baseline"),
-           series(zakah_run(TRUE),  "with zakah"))
+d <- rbind(series(zakah_run(FALSE)$agents, "baseline"),
+           series(zakah_run(TRUE)$agents,  "with zakah"))
 
 p <- ggplot(d, aes(tick, gini, colour = condition)) +
   geom_line(linewidth = 0.6) +

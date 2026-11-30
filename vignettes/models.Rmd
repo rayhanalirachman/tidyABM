@@ -33,7 +33,7 @@ go <- abm_go(
 
 r <- abm_run(economy, go, ticks = 500, seed = 1)
 
-round(quantile(r$money[r$tick == 500]))
+round(quantile(r$agents$money[r$agents$tick == 500]))
 ```
 
 **What it introduced:** `role`. A transfer needs a direction, and the two
@@ -58,7 +58,7 @@ go <- abm_go(
 
 r <- abm_run(elfarol, go, ticks = 20, seed = 2)
 
-abm_globals(r)$last_attendance
+r$model$last_attendance
 ```
 
 **What it introduced:** `abm_global()`, and the fact that matching is optional.
@@ -96,7 +96,7 @@ go <- abm_go(
 
 r <- abm_run(pd, go, ticks = 100, seed = 3)
 
-mean(r$strategy[r$tick == 100] == "cooperate")
+mean(r$agents$strategy[r$agents$tick == 100] == "cooperate")
 ```
 
 **What it introduced:** multiple match phases in one tick. Playing and imitating
@@ -128,7 +128,7 @@ go <- abm_go(
 
 r <- abm_run(ethno, go, ticks = 30, seed = 4)
 
-as.integer(table(r$tick))[c(1, 11, 21, 31)]
+as.integer(table(r$agents$tick))[c(1, 11, 21, 31)]
 ```
 
 **What it introduced:** `abm_birth()` and `abm_death()`, as two more flat steps
@@ -162,7 +162,7 @@ go <- abm_go(
 
 r <- abm_run(rumour, go, ticks = 100, seed = 5)
 
-table(r$state[r$tick == 100])
+table(r$agents$state[r$agents$tick == 100])
 ```
 
 **What it introduced:** nothing new. Which was the point. Pairwise state
@@ -186,8 +186,8 @@ go <- abm_go(
 r <- abm_run(party, go, ticks = 100, seed = 6)
 
 mean_gap <- function(x) mean(diff(sort(x)))
-c(start = mean_gap(r$opinion[r$tick == 0]),
-  end   = mean_gap(r$opinion[r$tick == 100]))
+c(start = mean_gap(r$agents$opinion[r$agents$tick == 0]),
+  end   = mean_gap(r$agents$opinion[r$agents$tick == 100]))
 ```
 
 **What it introduced:** `pair = "nearest"`. Note that this pairing is
@@ -242,7 +242,7 @@ go <- abm_go(
 
 result <- abm_run(market, go, ticks = 50, seed = 123)
 
-deals <- result$deal_price[result$.group == "seller"]
+deals <- result$agents$deal_price[result$agents$.group == "seller"]
 round(c(trades = sum(!is.na(deals)),
         first  = deals[!is.na(deals)][1],
         last   = tail(deals[!is.na(deals)], 1)), 2)
@@ -252,7 +252,7 @@ round(c(trades = sum(!is.na(deals)),
 library(dplyr)
 library(ggplot2)
 
-result |>
+result$agents |>
   filter(.group == "seller") |>
   select(tick, deal_price) |>
   ggplot(aes(x = tick, y = deal_price)) +
@@ -293,8 +293,8 @@ go <- abm_go(
 
 r <- abm_run(voter, go, ticks = 200, seed = 8)
 
-round(c(start = mean(r$opinion[r$tick == 0]),
-        end   = mean(r$opinion[r$tick == 200])), 2)
+round(c(start = mean(r$agents$opinion[r$agents$tick == 0]),
+        end   = mean(r$agents$opinion[r$agents$tick == 200])), 2)
 ```
 
 **What it introduced:** `abm_network()` and `pair = "network"`. The network is a
@@ -316,7 +316,7 @@ go <- abm_go(
 
 r <- abm_run(pgg, go, ticks = 20, seed = 9)
 
-table(r$payoff[r$tick == 20])
+table(r$agents$payoff[r$agents$tick == 20])
 ```
 
 **What it introduced:** `size`, generalising pairs to groups. Rules reuse dplyr's
@@ -346,7 +346,7 @@ go <- abm_go(
 
 r <- abm_run(ipd, go, ticks = 50, seed = 10)
 
-table(r$move[r$tick == 50])
+table(r$agents$move[r$agents$tick == 50])
 ```
 
 **What it introduced:** nothing. It is a composition of `abm_network(degree = 1)`
@@ -417,7 +417,7 @@ go <- abm_go(
 
 r <- abm_run(bankres, go, ticks = 100, seed = 13)
 
-round(tail(abm_globals(r), 3), 2)
+round(tail(r$model, 3), 2)
 ```
 
 **What it introduced:** `abm_sequential()`. Every earlier model works fine with

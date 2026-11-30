@@ -27,9 +27,10 @@ ising <- abm_setup(
                       diagonals = FALSE, torus = TRUE),
   globals = list(temp = 2.27), seed = 1)
 
-go <- abm_go(sweep(TRUE), sweep(FALSE), abm_global(mag ~ abs(mean(spin))))
+go <- abm_go(sweep(TRUE), sweep(FALSE))
 
-result <- abm_run(ising, go, ticks = 400, seed = 1, record = "globals")
+result <- abm_run(ising, go, ticks = 400, seed = 1, record = "globals",
+                  measures = list(mag = ~abs(mean(spin))))
 ```
 
 *L0, and the interesting part is what it cannot do. On a bipartite lattice every

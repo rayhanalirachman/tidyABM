@@ -16,7 +16,7 @@ go <- abm_go(
 )
 
 result <- abm_run(elfarol, go, ticks = 20, seed = 2)
-g <- abm_globals(result)
+g <- result$model
 
 cat("100 agents, capacity 60, thresholds ~ U(40, 80), 20 ticks\n\n")
 cat("attendance by tick:\n")

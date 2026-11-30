@@ -52,7 +52,7 @@ minority_game <- function(n = 101, m = 5, s = 2, ticks = 2000, seed = 1) {
                           as.integer(attendance < n() / 2)) + 1L)
   )
 
-  g <- abm_globals(abm_run(mg, go, ticks = ticks, seed = seed))
+  g <- abm_run(mg, go, ticks = ticks, seed = seed)$model
   a <- 2 * g$attendance[g$tick > ticks / 2] - n
   stats::var(a) / n
 }

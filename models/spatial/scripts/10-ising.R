@@ -24,7 +24,7 @@ sweep <- function(side) list(
     if_else(black == side & accept, -spin, spin)
   })
 )
-go <- abm_go(sweep(TRUE), sweep(FALSE), abm_global(mag ~ abs(mean(spin))))
+go <- abm_go(sweep(TRUE), sweep(FALSE))
 
 # one run per temperature; the last frame is kept for the figure
 run_one <- function(temp, w = 50, ticks = 400, seed = 1) {
@@ -34,14 +34,15 @@ run_one <- function(temp, w = 50, ticks = 400, seed = 1) {
     space   = abm_space(type = "grid", dims = c(w, w),
                         diagonals = FALSE, torus = TRUE),
     globals = list(temp = temp), seed = seed)
-  abm_run(m, go, ticks = ticks, seed = seed, record = "final", progress = FALSE)
+  abm_run(m, go, ticks = ticks, seed = seed, record = "final", progress = FALSE,
+          measures = list(mag = ~abs(mean(spin))))
 }
 
 cat("50x50 torus, von Neumann, checkerboard Metropolis, 400 sweeps\n")
 cat("T_c = 2 / log(1 + sqrt(2)) =", round(2 / log(1 + sqrt(2)), 4), "\n\n")
 temps <- c(1.0, 1.5, 2.0, 2.27, 2.6, 3.5)
 runs <- lapply(temps, run_one)
-tails <- lapply(runs, function(r) tail(abm_globals(r)$mag, 100))   # the equilibrated tail
+tails <- lapply(runs, function(r) tail(r$model$mag, 100))   # the equilibrated tail
 tab <- data.frame(
   temp = temps,
   magnetisation = round(vapply(tails, mean, numeric(1)), 4),
@@ -87,7 +88,7 @@ ggsave(fig_file("10-ising.png"), p, width = 7, height = 4.5, dpi = 150, bg = "wh
 
 show <- c(1.5, 2.27, 3.5)
 frames <- do.call(rbind, lapply(show, function(t) {
-  r <- runs[[match(t, temps)]]
+  r <- runs[[match(t, temps)]]$agents
   cbind(r[r$tick == 400, ],
         temperature = sprintf("T = %.2f  (|m| = %.2f)", t,
                               tab$magnetisation[tab$temp == t]))

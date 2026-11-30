@@ -39,13 +39,12 @@ virus_run <- function(gain_resistance, ticks = 500, seed = 1,
       state == "infected" & timer == 0L & runif(n()) < recovery,
       if_else(runif(n()) < gain_resistance, "resistant", "susceptible"),
       state
-    )),
-
-    abm_global(infected  ~ mean(state == "infected"),
-               resistant ~ mean(state == "resistant"))
+    ))
   )
 
-  abm_globals(abm_run(m, go, ticks = ticks, seed = seed))
+  abm_run(m, go, ticks = ticks, seed = seed,
+          measures = list(infected  = ~mean(state == "infected"),
+                          resistant = ~mean(state == "resistant")))$model
 }
 
 if (sys.nframe() == 0L) {
@@ -70,7 +69,7 @@ if (sys.nframe() == 0L) {
                         infected = sis$infected),
              data.frame(tick = sir$tick, model = "SIR (gain = 1)",
                         infected = sir$infected))
-  d <- d[!is.na(d$infected), ]
+  d <- d[d$tick > 0, ]
 
   fig <- ggplot(d, aes(tick, infected, colour = model)) +
     geom_line(linewidth = 0.5) +

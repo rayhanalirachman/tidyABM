@@ -40,7 +40,8 @@ team_assembly <- function(p, q, m = 5, ticks = 300, downtime = 30, seed = 1) {
 
 giant_share <- function(res) {
   e <- abm_edges(res)
-  ids <- unique(res$.id[res$tick == max(res$tick) & res$collabs > 0])
+  a <- res$agents
+  ids <- unique(a$.id[a$tick == max(a$tick) & a$collabs > 0])
   e <- e[e$from %in% ids & e$to %in% ids, ]
   g <- igraph::graph_from_data_frame(e, directed = FALSE,
                                      vertices = data.frame(name = as.character(ids)))

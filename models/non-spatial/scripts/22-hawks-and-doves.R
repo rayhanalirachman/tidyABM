@@ -40,7 +40,7 @@ cat(sprintf("%-8s %14s %12s\n", "C", "predicted V/C", "observed"))
 series <- list()
 sweep  <- list()
 for (C in c(60, 75, 100, 150, 200, 500, 40)) {
-  s <- hawk_share(hd_run(C))
+  s <- hawk_share(hd_run(C)$agents)
   obs <- mean(s$p[s$tick > 150])
   pred <- min(1, 50 / C)
   cat(sprintf("%-8d %14.3f %12.3f\n", C, pred, obs))

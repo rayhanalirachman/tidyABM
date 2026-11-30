@@ -68,13 +68,12 @@ virus_run <- function(gain_resistance, ticks = 500, seed = 1,
       state == "infected" & timer == 0L & runif(n()) < recovery,
       if_else(runif(n()) < gain_resistance, "resistant", "susceptible"),
       state
-    )),
-
-    abm_global(infected  ~ mean(state == "infected"),
-               resistant ~ mean(state == "resistant"))
+    ))
   )
 
-  abm_globals(abm_run(m, go, ticks = ticks, seed = seed))
+  abm_run(m, go, ticks = ticks, seed = seed,
+          measures = list(infected  = ~mean(state == "infected"),
+                          resistant = ~mean(state == "resistant")))$model
 }
 
 result <- virus_run(gain_resistance = 0, ticks = 2000)

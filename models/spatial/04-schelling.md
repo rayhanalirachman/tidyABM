@@ -15,7 +15,8 @@ town <- abm_setup(
   agents = abm_agents(
     occ  = ~sample(c(rep(TRUE, n_occ), rep(FALSE, n - n_occ))),
     type = ~if_else(occ, sample(c("A", "B"), n, TRUE, c(0.7, 0.3)),
-                    NA_character_)),
+                    NA_character_),
+      same = NA_real_, unhappy = FALSE),
   space = abm_space(type = "grid", dims = c(51, 51),
                     diagonals = TRUE, torus = TRUE),
   globals = list(tol = 0.30), seed = 6)
@@ -28,11 +29,11 @@ go <- abm_go(
     type ~ if_else(!occ & !is.na(partner_type), partner_type,
                    if_else(unhappy, NA_character_, type)),
     occ  ~ case_when(!occ & !is.na(partner_type) ~ TRUE,
-                     unhappy ~ FALSE, TRUE ~ occ)),
-  abm_global(seg ~ mean(same, na.rm = TRUE))
+                     unhappy ~ FALSE, TRUE ~ occ))
 )
 
-result <- abm_run(town, go, ticks = 100, seed = 6, record = "globals")
+result <- abm_run(town, go, ticks = 100, seed = 6, record = "globals",
+                  measures = list(seg = ~mean(same, na.rm = TRUE)))
 ```
 
 *L0, and the interesting part is that relocation needs no new step at all. It is

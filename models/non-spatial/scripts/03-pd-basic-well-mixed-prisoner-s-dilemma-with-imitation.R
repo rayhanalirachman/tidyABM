@@ -21,7 +21,7 @@ go <- abm_go(
 
 result <- abm_run(pd, go, ticks = 100, seed = 3)
 
-coop <- tapply(result$strategy == "cooperate", result$tick, mean)
+coop <- tapply(result$agents$strategy == "cooperate", result$agents$tick, mean)
 series <- data.frame(tick = as.integer(names(coop)), coop = as.numeric(coop))
 
 cat("100 agents, well mixed, T=5 R=3 P=1 S=0, 100 ticks\n\n")

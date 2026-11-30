@@ -163,7 +163,7 @@ Two bugs, both found by models rather than by tests:
   pool, the with-replacement draw for `one_of`, and `abm_sequential()`'s
   shuffle. Every one of them now goes through a helper that does not have the
   behaviour.
-- **A global need not be a scalar.** `abm_globals()` builds one row per tick and
+- **A global need not be a scalar.** `$model` is built one row per tick and
   assumed every global was a single value. A matrix-valued global, whether an NK
   landscape (50), a payoff table or a vector of prices, produced one row per
   matrix row and a tick column that repeated, quietly. Non-scalar globals are

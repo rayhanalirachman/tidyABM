@@ -54,7 +54,7 @@ hotelling <- function(n_shops = 2, n_buyers = 400, ticks = 300, step = 1,
   )
 
   r <- abm_run(m, go, ticks = ticks, seed = seed)
-  f <- r[r$tick == ticks, ]
+  f <- r$agents[r$agents$tick == ticks, ]
   shops <- sort(f$x[f$.group == "shops"])
   buyers <- f$x[f$.group == "buyers"]
   list(shops = shops,

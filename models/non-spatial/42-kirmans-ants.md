@@ -29,11 +29,11 @@ kirman <- function(n = 60, epsilon = 0.0002, delta = 0.05, ticks = 4000,
       runif(n()) < epsilon ~ !at_a,          # switch on your own
       runif(n()) < delta   ~ partner_at_a,   # or be converted
       TRUE                 ~ at_a
-    )),
-    abm_global(share_a ~ mean(at_a))
+    ))
   )
 
-  abm_globals(abm_run(m, go, ticks = ticks, seed = seed))$share_a
+  abm_run(m, go, ticks = ticks, seed = seed,
+          measures = list(share_a = ~mean(at_a)))$model$share_a
 }
 ```
 

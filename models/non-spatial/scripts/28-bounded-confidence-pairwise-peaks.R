@@ -14,7 +14,7 @@ peaks <- function(res, tol = 0.02, min_share = 0.05) {
   do.call(rbind, tab)
 }
 found <- lapply(c(0.5, 0.3, 0.25, 0.2, 0.15, 0.1), function(d) {
-  p <- peaks(deffuant(d))
+  p <- peaks(deffuant(d)$agents)
   major <- p[p[, "share"] >= 0.05, , drop = FALSE]
   cat(sprintf("d=%.2f  1/(2d)=%.2f  major peaks=%d  at %s (shares %s)\n",
       d, 1/(2*d), nrow(major),

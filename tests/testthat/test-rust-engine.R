@@ -21,7 +21,7 @@ test_that("a two-group economy with matches, rules and globals agrees", {
   for (record in list("final", "globals", 2L)) {
     expect_engines_agree(economy(), go, ticks = 5, seed = 2, record = record,
                          what = paste("economy, record", record))
-  }
+  }$agents
 })
 
 test_that("births and deaths that change the rows agree", {
@@ -36,7 +36,7 @@ test_that("births and deaths that change the rows agree", {
                abm_birth(when = resource > 20, cost = resource ~ resource / 2),
                abm_death(when = resource <= 0))
   r <- expect_engines_agree(m, go, ticks = 15, seed = 4, what = "births and deaths")
-  expect_true(length(unique(table(r$tick))) > 1)
+  expect_true(length(unique(table(r$agents$tick))) > 1)
 })
 
 test_that("a network, a lattice and moving agents agree", {
@@ -64,8 +64,8 @@ test_that("classed and list columns go through the store and R's own stacking", 
   go <- abm_go(abm_rules(x ~ x + as.integer(f), born ~ born + 1L,
                          genome ~ lapply(genome, rev)))
   r <- expect_engines_agree(m, go, ticks = 3, seed = 10, what = "classed columns")
-  expect_s3_class(r$f, "factor")
-  expect_type(r$genome, "list")
+  expect_s3_class(r$agents$f, "factor")
+  expect_type(r$agents$genome, "list")
 })
 
 test_that("sweeps, replicates, worlds per run and cores agree", {

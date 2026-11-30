@@ -8,8 +8,8 @@
 #
 # `range = vision` lets each agent look out to its own sight distance along the
 # four axes; the cell it stands on is always a candidate, so an agent that sees
-# nothing better stays. Formula-initialized globals compute tick-0 statistics
-# directly on setup.
+# nothing better stays. `measures =` records the statistics every tick, tick 0
+# included.
 #
 # Reported: the carrying capacity, the selection it exerts on vision and
 # metabolism, and the wealth distribution that skews under it.
@@ -36,11 +36,6 @@ sugarscape <- abm_setup(
                         at         = "unique")),                # one per cell
   space = abm_space(type = "grid", dims = c(50, 50), on = "patches",
                     diagonals = FALSE, torus = TRUE),
-  globals = list(pop    = ~sum(.group == "people"),
-                 wealth = ~mean(wealth[.group == "people"]),
-                 gini   = ~gini(wealth[.group == "people"]),
-                 vis    = ~mean(vision[.group == "people"]),
-                 met    = ~mean(metabolism[.group == "people"])),
   seed = 1)
 
 go <- abm_go(
@@ -52,18 +47,18 @@ go <- abm_go(
   abm_tell(sugar ~ 0L, to = .cell, when = .group == "people"),
   abm_death(when = .group == "people" & wealth <= 0),
   # rule G1: constant growback
-  abm_rules(sugar ~ pmin(capacity, sugar + 1L)),
-  abm_global(pop    ~ sum(.group == "people"),
-             wealth ~ mean(wealth[.group == "people"]),
-             gini   ~ gini(wealth[.group == "people"]),
-             vis    ~ mean(vision[.group == "people"]),
-             met    ~ mean(metabolism[.group == "people"]))
+  abm_rules(sugar ~ pmin(capacity, sugar + 1L))
 )
 
 cat("50x50 torus, two sugar mountains, 400 agents, 500 ticks\n\n")
 # every fifth frame is kept, for the figures and the viewer
-r <- abm_run(sugarscape, go, ticks = 500, seed = 1, record = 5, progress = FALSE)
-g <- abm_globals(r)
+r <- abm_run(sugarscape, go, ticks = 500, seed = 1, record = 5, progress = FALSE,
+             measures = list(pop    = ~sum(.group == "people"),
+                             wealth = ~mean(wealth[.group == "people"]),
+                             gini   = ~gini(wealth[.group == "people"]),
+                             vis    = ~mean(vision[.group == "people"]),
+                             met    = ~mean(metabolism[.group == "people"])))
+g <- r$model
 show <- c(0, 10, 25, 50, 100, 200, 300, 400, 500)
 print(data.frame(tick = show,
                  population = g$pop[match(show, g$tick)],
@@ -73,7 +68,7 @@ print(data.frame(tick = show,
                  mean_metabolism = round(g$met[match(show, g$tick)], 2)),
       row.names = FALSE)
 
-fin <- r[r$tick == 500 & r$.group == "people", ]
+fin <- r$agents[r$agents$tick == 500 & r$agents$.group == "people", ]
 last <- g[g$tick > 400, ]
 cat(sprintf("\n  carrying capacity: %d to %d agents over the last 100 ticks\n",
             min(last$pop), max(last$pop)))
@@ -85,8 +80,8 @@ cat(sprintf("  wealth: mean %.1f at the start, %.1f at the end; Gini %.3f -> pea
 cat(sprintf("  wealth at the end: median %.0f, top tenth above %.0f, richest %.0f\n",
             median(fin$wealth), quantile(fin$wealth, 0.9), max(fin$wealth)))
 cat(sprintf("  one agent per cell at every recorded tick: %s\n",
-            !any(tapply(r$.cell[r$.group == "people"], r$tick[r$.group == "people"],
-                        anyDuplicated) > 0)))
+            !any(tapply(r$agents$.cell[r$agents$.group == "people"],
+                        r$agents$tick[r$agents$.group == "people"], anyDuplicated) > 0)))
 cat("\n  The population falls to what the landscape can feed and stays there.\n")
 cat("  Who survives is not random: the far-sighted and the frugal, which is\n")
 cat("  Epstein & Axtell's selection result. Inequality spikes while the poor\n")

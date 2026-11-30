@@ -65,7 +65,7 @@ test_that("the rules of one neighbours step read the population as it was", {
   m <- abm_setup(agents = abm_agents(n = 9, x = as.numeric(1:9)),
                  network = abm_network("grid", dims = c(3, 3)))
   r <- abm_run(m, abm_go(abm_neighbours(x ~ sum(x), y ~ sum(x))), ticks = 1)
-  t1 <- r[r$tick == 1, ]
+  t1 <- r$agents[r$agents$tick == 1, ]
   expect_identical(t1$x, t1$y)
 })
 
@@ -134,8 +134,8 @@ test_that("routing follows a column that appears mid-run", {
     abm_rules(x ~ x + q),            # a only, while b has no `q`
     abm_rules(q ~ 5, .by = k))       # writes `q` into b, which has `k`
   r <- abm_run(m, go, ticks = 3)
-  expect_identical(r$x[r$tick == 1], c(1, 1, 1, 0, 0))
-  expect_identical(r$x[r$tick == 3], c(3, 3, 3, 10, 10))
+  expect_identical(r$agents$x[r$agents$tick == 1], c(1, 1, 1, 0, 0))
+  expect_identical(r$agents$x[r$agents$tick == 3], c(3, 3, 3, 10, 10))
 })
 
 test_that("routing follows a global added mid-run", {
@@ -145,8 +145,8 @@ test_that("routing follows a global added mid-run", {
   r <- abm_run(m, go, ticks = 3)
   # tick 1: `w` is a column of a only, so b is not written; from tick 2 the
   # global `w` is in scope and the rule applies to b too
-  expect_identical(r$x[r$tick == 1], c(1, 1, 0, 0))
-  expect_identical(r$x[r$tick == 3], c(3, 3, 20, 20))
+  expect_identical(r$agents$x[r$agents$tick == 1], c(1, 1, 0, 0))
+  expect_identical(r$agents$x[r$agents$tick == 3], c(3, 3, 20, 20))
 })
 
 test_that("a death condition is routed again when its column appears", {
@@ -155,8 +155,8 @@ test_that("a death condition is routed again when its column appears", {
   go <- abm_go(abm_death(when = energy < 0),     # b only, at first
                abm_rules(energy ~ -1, .by = x))  # gives a an `energy`
   r <- abm_run(m, go, ticks = 2)
-  expect_identical(r$.id[r$tick == 1], 1:6)
-  expect_identical(r$.id[r$tick == 2], 4:6)
+  expect_identical(r$agents$.id[r$agents$tick == 1], 1:6)
+  expect_identical(r$agents$.id[r$agents$tick == 2], 4:6)
 })
 
 test_that("one go reused across worlds plans each run afresh", {
@@ -170,14 +170,14 @@ test_that("one go reused across worlds plans each run afresh", {
   r1 <- abm_run(w1, go, ticks = 4, seed = 3)
   r2 <- abm_run(w2, go, ticks = 4, seed = 3)
   expect_identical(abm_run(w1, go, ticks = 4, seed = 3), r1)
-  expect_identical(r2$x[r2$tick == 4 & r2$.group == "b"],
+  expect_identical(r2$agents$x[r2$agents$tick == 4 & r2$agents$.group == "b"],
                    w2$groups$b$x * 16)
-  expect_identical(r2$y[r2$tick == 4 & r2$.group == "a"], c(9, 9))
+  expect_identical(r2$agents$y[r2$agents$tick == 4 & r2$agents$.group == "a"], c(9, 9))
   # the plan is the run's own: nothing is left on the user's steps
   expect_null(go$steps[[1]]$plan)
   # several runs at once: each its own plan
   rr <- abm_run(w1, go, ticks = 4, reps = 3, seed = 3)
-  expect_identical(nrow(rr), 3L * nrow(r1))
+  expect_identical(nrow(rr$agents), 3L * nrow(r1$agents))
 })
 
 test_that("the one-group rule path equals the general loop", {
@@ -246,9 +246,9 @@ test_that("population columns come out as relocate() put them", {
   go <- abm_go(abm_rules(x ~ x + 1))
   for (rec in list("all", "globals", "final")) {
     r <- abm_run(m, go, ticks = 2, record = rec)
-    expect_identical(tibble::as_tibble(r),
-                     dplyr::relocate(tibble::as_tibble(r), "tick", ".id", ".group"))
-    expect_identical(names(r)[1:3], c("tick", ".id", ".group"))
+    expect_identical(tibble::as_tibble(r$agents),
+                     dplyr::relocate(tibble::as_tibble(r$agents), "tick", ".id", ".group"))
+    expect_identical(names(r$agents)[1:3], c("tick", ".id", ".group"))
   }
 })
 
@@ -278,7 +278,7 @@ test_that("a name that is neither a column nor a single value goes the general w
   expect_true(take(s ~ sum(base::sqrt(x))))
   # the old answer: evaluated over the view, the vector is summed whole
   r <- abm_run(m, abm_go(abm_neighbours(s ~ sum(w))), ticks = 1, seed = 1)
-  expect_identical(r$s[r$tick == 1], rep(210, 6))
+  expect_identical(r$agents$s[r$agents$tick == 1], rep(210, 6))
 })
 
 test_that("integer and logical neighbour sums fold as rowsum() does", {
@@ -320,7 +320,7 @@ test_that("integer and logical neighbour sums fold as rowsum() does", {
   m3 <- abm_setup(agents = abm_agents(n = 4, b = TRUE),
                   network = abm_network("manual", edges = data.frame(from = 1:2, to = 2:3)))
   r <- abm_run(m3, abm_go(abm_neighbours(s ~ sum(b))), ticks = 1)
-  expect_identical(r$s[r$tick == 1], c(1L, 2L, 1L, NA))
+  expect_identical(r$agents$s[r$agents$tick == 1], c(1L, 2L, 1L, NA))
 })
 
 test_that("a rule the fast path refuses costs no neighbour index, and a built one is kept", {
@@ -356,7 +356,7 @@ test_that("a global named tick keeps bind_rows()'s name repair", {
   msgs <- testthat::capture_messages(
     r <- abm_run(m, abm_go(abm_rules(x ~ x + 1)), ticks = 2, seed = 1))
   expect_match(msgs[[1]], "New names")
-  expect_named(abm_globals(r), c("tick...1", "tick...2"))
+  expect_named(r$model, c("tick...1", "tick...2"))
   slow <- function(rows) suppressMessages(
     dplyr::bind_rows(lapply(rows, tibble::new_tibble, nrow = 1L)))
   rows <- lapply(0:2, function(t) global_cells(list(globals = list(tick = 1, a = t)), t))
@@ -429,7 +429,7 @@ test_that("group aggregates over one group give the run the padded stack gives",
     chk <- list(c1 = ~sum(x[.group == "firm"]) < 1e9)
     run <- function() {
       r <- abm_run(m, go, ticks = 3, seed = 4, measures = meas, checks = chk, record = "globals")
-      list(abm_globals(r), abm_measures(r))
+      list(r$model, r$model)
     }
     expect_identical(outcome(run), without(run, "narrow_plan", function(...) NULL))
   }
@@ -443,7 +443,7 @@ test_that("a warning or an error comes from the general path, once", {
     abm_go(abm_global(a ~ max(dep[.group == "hh"] > 2, na.rm = TRUE) + log(-1))),
     abm_go(abm_global(a ~ sum(loan[.group == "firm"]) + "x")),
     abm_go(abm_global(a ~ loan[.group == "firm"])))) {
-    run <- function() abm_globals(abm_run(m, go, ticks = 2, seed = 1))
+    run <- function() abm_run(m, go, ticks = 2, seed = 1)$model
     expect_identical(outcome(run), without(run, "narrow_plan", function(...) NULL))
   }
 })
@@ -625,7 +625,7 @@ test_that("abm_tell reads partner_<col> without naming .partner", {
   run <- function(...) abm_run(m, abm_go(abm_match(pair = "random"), abm_tell(...)),
                                ticks = 1, seed = 1)
   r <- run(z ~ partner_x, to = 1L, .resolve = "sum")
-  expect_identical(r$z[r$tick == 1], c(21, 0, 0, 0, 0, 0))
+  expect_identical(r$agents$z[r$agents$tick == 1], c(21, 0, 0, 0, 0, 0))
   # x == .id, so partner_x as the target is .partner
   a <- run(z ~ x, to = as.integer(partner_x), .resolve = "sum")
   b <- run(z ~ x, to = .partner, .resolve = "sum")
@@ -717,8 +717,8 @@ test_that("abm_tell's sum is sum() per recipient", {
   m <- abm_setup(agents = abm_agents(n = 40, v = ~rnorm(n) * 1e6, to = ~sample.int(5L, n, TRUE),
                                      s = 0), seed = 2)
   r <- abm_run(m, abm_go(abm_tell(s ~ v, to = to, .resolve = "sum")), ticks = 1, seed = 2)
-  a <- r[r$tick == 0, ]
-  b <- r[r$tick == 1, ]
+  a <- r$agents[r$agents$tick == 0, ]
+  b <- r$agents[r$agents$tick == 1, ]
   ref <- vapply(1:5, function(j) sum(a$v[a$to == j]), 0)
   expect_identical(b$s[1:5], ref)
 })
@@ -736,7 +736,7 @@ test_that("a neighbourhood of one gives what the pair view gives", {
   a <- abm_run(w, go(fast), ticks = 2, seed = 4)
   b <- abm_run(w, go(slow), ticks = 2, seed = 4)
   expect_identical(a, b)
-  expect_identical(1 / a$t, 1 / b$t)
+  expect_identical(1 / a$agents$t, 1 / b$agents$t)
   # and the fast case is the one taken
   expect_false(is.null(nb_one_shape(go(fast)$steps[[1]], equijoin_key(fast))))
   expect_null(nb_one_shape(go(slow)$steps[[1]], equijoin_key(slow)))

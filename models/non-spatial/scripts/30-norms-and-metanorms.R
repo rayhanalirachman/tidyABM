@@ -98,7 +98,7 @@ report <- function(label, res) {
 sweep <- function(metanorms, seeds = 1:20) {
   vapply(seeds, function(s) {
     r <- axelrod(metanorms, seed = s)
-    last <- r[r$tick >= max(r$tick) - 9, ]
+    last <- r$agents[r$agents$tick >= max(r$agents$tick) - 9, ]
     c(boldness = mean(last$boldness), vengefulness = mean(last$vengefulness))
   }, numeric(2))
 }

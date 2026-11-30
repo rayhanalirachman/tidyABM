@@ -1,5 +1,17 @@
 # tidyABM (development version)
 
+## `abm_run()` returns two tables
+
+* A result holds `$agents` (one row per agent per recorded tick, what the
+  result itself used to be) and `$model` (one row per tick: every global and
+  every measure, with the same run columns).
+* `abm_globals()` and `abm_measures()` are removed; read `$model`.
+* A measure may no longer share a name with a global or a parameter.
+* `abm_plot_lattice()` and `abm_view_lattice()` take a result or its `$agents`.
+  `abm_edges()`, `abm_relations()` and `n_agents()` are unchanged.
+* Asking a result for anything else, such as `result$money`, is an error rather
+  than a silent `NULL`.
+
 ## Sweeps and replicates rebuild the world
 
 * A sweep (`params =`, even one value) or `reps > 1` on a model from
@@ -411,8 +423,8 @@ unchanged: the same columns, the same numbers, the same seed used the same way.
 * `abm_run(params =)` takes a named list overriding the model's `globals`, one
   run per value and every combination of several. Their results come back
   stacked into one `abm_result` with `.run`, `.rep` and a column per parameter in
-  front of the ordinary columns; `abm_globals()`, `abm_measures()` and
-  `abm_edges()` carry the same identifying columns. A parameter is a global and
+  front of the ordinary columns; `$model` and `abm_edges()` carry the same
+  identifying columns. A parameter is a global and
   only a global — `n`, `abm_network(degree =)` and a lattice's `dims` are fixed
   when the world is built, and the error says so rather than failing later.
   A global that is itself a vector is held fixed by wrapping it in a `list()`,
@@ -423,7 +435,7 @@ unchanged: the same columns, the same numbers, the same seed used the same way.
   it. What varies across replicates is what the run draws — who is matched with
   whom, which agent acts first, what a rule samples.
 * `abm_run(measures =)` records a named summary of the population once per tick,
-  read back with `abm_measures()`. A measure is evaluated the way an
+  read back as a column of `$model`. A measure is evaluated the way an
   `abm_global()` right-hand side is and must collapse to one value, but it is
   written to the log and nowhere else: no step can read it. That is the point of
   it. Writing the same summary as an `abm_global()` puts an observation where
@@ -833,7 +845,7 @@ Two fixes came with them:
   Every shuffle and every with-replacement draw in the package now goes through
   helpers that do not have this behaviour. Found by model 56, where the
   populations routinely cross.
-* **A global need not be a scalar.** `abm_globals()` assumed every global was a
+* **A global need not be a scalar.** The globals log assumed every global was a
   single value and wrote one row per tick. A matrix-valued global, whether an NK
   landscape or a payoff table, produced one row per matrix row and a tick column
   that repeated. Non-scalar globals are now stored in a list column (model 50).

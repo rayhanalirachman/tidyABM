@@ -48,8 +48,8 @@ ga <- function(L = 20, N = 100, mutation = 0.03, crossover = 0.7,
 }
 
 r <- ga()
-best <- tapply(r$fitness, r$tick, max)
-mean_fit <- tapply(r$fitness, r$tick, mean)
+best <- tapply(r$agents$fitness, r$agents$tick, max)
+mean_fit <- tapply(r$agents$fitness, r$agents$tick, mean)
 cat("best fitness by generation :", best[c(6, 11, 21, 51, 101)], "of 20\n")
 cat("mean fitness by generation :", round(mean_fit[c(6, 11, 21, 51, 101)], 1), "\n")
 cat("first generation at the optimum:",
@@ -59,7 +59,7 @@ cat("optimum held from then on     :",
 
 for (mu in c(0.01, 0.03, 0.1, 0.3)) {
   rr <- ga(mutation = mu)
-  fin <- rr[rr$tick == max(rr$tick), ]
+  fin <- rr$agents[rr$agents$tick == max(rr$agents$tick), ]
   cat(sprintf("mutation %.2f  best %2d  mean %.1f\n",
               mu, max(fin$fitness), mean(fin$fitness)))
 }

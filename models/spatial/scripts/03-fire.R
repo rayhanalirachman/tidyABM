@@ -39,7 +39,7 @@ fire_go <- function(w = 100) abm_go(
 burn_once <- function(density, w = 100, seed = 1) {
   r <- abm_run(forest(density, w, seed), fire_go(w), ticks = 1, seed = seed,
                record = "final", progress = FALSE)
-  r[r$tick == 1, ]
+  r$agents[r$agents$tick == 1, ]
 }
 burn <- function(density, w = 100, seed = 1) {
   fin <- burn_once(density, w, seed)
@@ -129,16 +129,16 @@ spread_go <- abm_go(
   abm_neighbours(hot ~ any(state == "burning")),
   abm_rules(state ~ case_when(state == "burning"    ~ "burnt",
                               state == "tree" & hot ~ "burning",
-                              TRUE                  ~ state)),
-  abm_global(burning ~ sum(state == "burning")))
+                              TRUE                  ~ state)))
 out_tick <- function(r) {                     # the first tick with no front
-  g <- abm_globals(r)
+  g <- r$model
   out <- g$tick[which(g$tick > 0 & g$burning == 0)[1]]
   if (is.na(out)) max(g$tick) else out
 }
 
 spread <- abm_run(lit_forest(0.65), spread_go, ticks = 400, seed = 1,
-                  record = 10, progress = FALSE)
+                  record = 10, progress = FALSE,
+                  measures = list(burning = ~sum(state == "burning")))
 done <- out_tick(spread)
 strip_ticks <- unique(round(seq(done / 5, done, length.out = 5) / 10) * 10)
 p3 <- abm_plot_lattice(spread, fill = state, tick = strip_ticks) +
@@ -155,10 +155,11 @@ ggsave(fig_file("03-fire-strip.png"), p3, width = 11, height = 3.2, dpi = 150,
 # --- viewer ---------------------------------------------------------------
 # A smaller forest near the threshold, every other tick until the fire is out.
 small <- abm_run(lit_forest(0.63, w = 60, seed = 3), spread_go, ticks = 400,
-                 seed = 3, record = 2, progress = FALSE)
+                 seed = 3, record = 2, progress = FALSE,
+                 measures = list(burning = ~sum(state == "burning")))
 done_small <- out_tick(small)
 abm_view_lattice(
-  small, fill = state, tick = sort(unique(small$tick[small$tick <= done_small])),
+  small, fill = state, tick = sort(unique(small$agents$tick[small$agents$tick <= done_small])),
   file = fig_file("03-fire.html", dir = "../../pkgdown/assets/viewers"),
   title = "Forest Fire", subtitle = sprintf("60x60 bounded grid, density 0.63, seed 3; out by tick %d", done_small),
   labels = c(fill = "state"), fill_colours = fire_colours)

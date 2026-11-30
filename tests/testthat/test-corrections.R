@@ -10,7 +10,7 @@ test_that("a single shared forecast makes El Farol degenerate", {
            abm_global(last_attendance ~ sum(go_today))),
     ticks = 40, seed = 2)
   # it locks into a two-cycle: at most two distinct attendance levels
-  expect_lte(length(unique(tail(abm_globals(r)$last_attendance, 20))), 2)
+  expect_lte(length(unique(tail(r$model$last_attendance, 20))), 2)
 })
 
 test_that("El Farol fluctuates once agents switch between predictors", {
@@ -60,7 +60,7 @@ test_that("El Farol fluctuates once agents switch between predictors", {
   }
 
   attendance <- function(n_strat, setup_seed)
-    abm_globals(farol(n_strat, setup_seed))$attendance[-(1:101)]
+    farol(n_strat, setup_seed)$model$attendance[-(1:101)]
   settles <- function(a) {
     any(vapply(1:6, function(lag) all(utils::tail(a, 60) ==
       utils::tail(dplyr::lag(a, lag), 60)), logical(1)))
@@ -132,17 +132,17 @@ test_that("ethnocentrism needs local reproduction, not just conditional strategi
 
   # well mixed, the paper's control condition: cooperating with your own kind
   # buys nothing, and egoists lead
-  expect_gt(share(mixed, "egoist"), share(mixed, "ethnocentric"))
+  expect_gt(share(mixed$agents, "egoist"), share(mixed$agents, "ethnocentric"))
   # local reproduction is what flips it. Which of the two in-group strategies
   # ends up ahead is not robust across seeds, so the claim is about egoists
   # collapsing and in-group cooperation taking the population
-  expect_lt(share(local, "egoist"), share(mixed, "egoist") - 0.15)
-  expect_gt(share(local, "in_group"), share(mixed, "in_group") + 0.2)
-  expect_gt(share(local, "in_group"), 0.6)
+  expect_lt(share(local$agents, "egoist"), share(mixed$agents, "egoist") - 0.15)
+  expect_gt(share(local$agents, "in_group"), share(mixed$agents, "in_group") + 0.2)
+  expect_gt(share(local$agents, "in_group"), 0.6)
 
   # ...because neighbours end up being kin
   e <- abm_edges(local)
-  last <- local[local$tick == 400, ]
+  last <- local$agents[local$agents$tick == 400, ]
   tg <- stats::setNames(last$tag, last$.id)
   same <- mean(tg[as.character(e$from)] == tg[as.character(e$to)], na.rm = TRUE)
   expect_gt(same, 0.7)

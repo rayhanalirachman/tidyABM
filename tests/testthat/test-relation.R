@@ -82,7 +82,7 @@ test_that("among, weight and within see the pair's relation columns", {
     abm_neighbours(rat ~ any(sellers_unmet > 0), within = .sellers),
     abm_neighbours(n_buy ~ n(), within = .sellers_back)
   ), ticks = 1, seed = 1)
-  d <- r[r$tick == 1, ]
+  d <- r$agents[r$agents$tick == 1, ]
   expect_equal(d$pick[1:3], c(5L, NA, 6L))        # hh2's sellers all weigh 0: sits out
   expect_equal(d$pi[1:3], c(1.5, 2.5, 3.5))
   expect_equal(d$rat[1:3], c(TRUE, FALSE, TRUE))
@@ -93,7 +93,7 @@ test_that("!.R picks only non-sellers, and the fast path matches the cross produ
   r <- abm_run(market(), abm_go(
     abm_match(pair = "one_of", eligible = .group == "hh", among = .group == "f" & !.sellers),
     abm_rules(pick ~ .partner, .scope = "population")), ticks = 1, seed = 3)
-  d <- r[r$tick == 1, ]
+  d <- r$agents[r$agents$tick == 1, ]
   s <- sellers_df()
   for (i in 1:3) expect_false(d$pick[i] %in% s$to[s$from == i])
 
@@ -103,7 +103,7 @@ test_that("!.R picks only non-sellers, and the fast path matches the cross produ
                ticks = 1, seed = 1)
   b <- abm_run(market(), abm_go(abm_neighbours(pi ~ mean(price), within = .sellers & TRUE)),
                ticks = 1, seed = 1)
-  expect_equal(a$pi, b$pi)
+  expect_equal(a$agents$pi, b$agents$pi)
 })
 
 test_that("cost sees relation columns too", {
@@ -111,7 +111,7 @@ test_that("cost sees relation columns too", {
     abm_match(pair = "nearest", eligible = .group == "hh", among = .group == "f",
               cost = if_else(.sellers, price, NA_real_)),   # cheapest of MY sellers
     abm_rules(pick ~ .partner, .scope = "population")), ticks = 1, seed = 1)
-  expect_equal(r$pick[r$tick == 1][1:3], c(4L, 5L, 6L))
+  expect_equal(r$agents$pick[r$agents$tick == 1][1:3], c(4L, 5L, 6L))
 })
 
 # --- under a standing match ----------------------------------------------
@@ -130,13 +130,13 @@ test_that("a rule reads and writes the pair's value under a match", {
   r2 <- abm_run(market(), abm_go(
     abm_match(pair = "one_of", eligible = .group == "hh", among = .group == "f"),
     abm_rules(rat ~ .sellers, .scope = "population")), ticks = 1, seed = 5)
-  d <- r2[r2$tick == 1, ]
+  d <- r2$agents[r2$agents$tick == 1, ]
   # .sellers under the match equals whether (hh -> partner) is a row
   s <- sellers_df()
   m <- abm_run(market(), abm_go(
     abm_match(pair = "one_of", eligible = .group == "hh", among = .group == "f"),
     abm_rules(pick ~ .partner, .scope = "population")), ticks = 1, seed = 5)
-  pk <- m$pick[m$tick == 1][1:3]
+  pk <- m$agents$pick[m$agents$tick == 1][1:3]
   expect_equal(d$rat[1:3], mapply(function(i, p) any(s$from == i & s$to == p), 1:3, pk))
 })
 
@@ -147,7 +147,7 @@ test_that("_back reads and writes the reverse row", {
     abm_rules(n_buy ~ sellers_unmet_back, .scope = "population"),
     abm_rules(sellers_unmet_back ~ 0)
   ), ticks = 1, seed = 3)
-  d <- r[r$tick == 1, ]
+  d <- r$agents[r$agents$tick == 1, ]
   expect_true(all(d$n_buy[4:7] %in% c(7:12, NA)))
   rel <- abm_relations(r, "sellers")
   expect_equal(sum(rel$unmet == 0), sum(!is.na(d$n_buy[4:7]) & d$n_buy[4:7] > 0))

@@ -2,10 +2,10 @@ test_that("a run of n ticks returns n + 1 snapshots, starting at tick 0", {
   withr::local_seed(1001)
   m <- abm_setup(agents = abm_agents(n = 5, x = 0))
   r <- abm_run(m, abm_go(abm_rules(x ~ x + 1)), ticks = 3, seed = 1)
-  expect_equal(sort(unique(r$tick)), 0:3)
-  expect_equal(nrow(r), 20)
-  expect_equal(r$x[r$tick == 0], rep(0, 5))
-  expect_equal(r$x[r$tick == 3], rep(3, 5))
+  expect_equal(sort(unique(r$agents$tick)), 0:3)
+  expect_equal(nrow(r$agents), 20)
+  expect_equal(r$agents$x[r$agents$tick == 0], rep(0, 5))
+  expect_equal(r$agents$x[r$agents$tick == 3], rep(3, 5))
 })
 
 test_that("the same seed gives the same run", {
@@ -17,7 +17,7 @@ test_that("the same seed gives the same run", {
                    abm_rules(m ~ if_else(.role == "g", m - 1, m + 1))),
             ticks = 20, seed = 99)
   }
-  expect_equal(as.data.frame(build()), as.data.frame(build()))
+  expect_equal(as.data.frame(build()$agents), as.data.frame(build()$agents))
 })
 
 test_that("abm_run leaves the caller's random state alone", {
@@ -42,10 +42,12 @@ test_that("accessors work and reject the wrong input", {
   withr::local_seed(1005)
   m <- abm_setup(agents = abm_agents(n = 5, x = 1), globals = list(g = 0))
   r <- abm_run(m, abm_go(abm_global(g ~ sum(x))), ticks = 2, seed = 1)
-  expect_equal(nrow(abm_globals(r)), 3)
+  expect_equal(nrow(r$model), 3)
   expect_null(abm_edges(r))
   expect_equal(n_agents(r), 5)
-  expect_error(abm_globals(mtcars), class = "tidyABM_bad_result")
+  expect_error(abm_edges(mtcars), class = "tidyABM_bad_result")
+  # the old shape of a result would otherwise be a silent NULL
+  expect_error(r$x, class = "tidyABM_bad_result")
 })
 
 test_that("seeding setup and run together reproduces an experiment end to end", {
@@ -58,7 +60,7 @@ test_that("seeding setup and run together reproduces an experiment end to end", 
   a <- experiment()
   withr::local_seed(999)          # a different ambient state...
   b <- experiment()               # ...must not change the experiment
-  expect_equal(as.data.frame(a), as.data.frame(b))
+  expect_equal(as.data.frame(a$agents), as.data.frame(b$agents))
 })
 
 test_that("abm_run's seed alone does not fix a randomly drawn population", {
@@ -66,7 +68,7 @@ test_that("abm_run's seed alone does not fix a randomly drawn population", {
   go <- abm_go(abm_rules(x ~ x))
   withr::local_seed(1); a <- abm_run(abm_setup(agents = abm_agents(n = 50, x = ~runif(n))), go, 1, seed = 5)
   withr::local_seed(2); b <- abm_run(abm_setup(agents = abm_agents(n = 50, x = ~runif(n))), go, 1, seed = 5)
-  expect_false(isTRUE(all.equal(a$x, b$x)))
+  expect_false(isTRUE(all.equal(a$agents$x, b$agents$x)))
 })
 
 test_that("a seeded run or setup leaves no random state behind", {

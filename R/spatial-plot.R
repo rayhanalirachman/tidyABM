@@ -2,7 +2,7 @@
 
 #' Draw the state of a lattice
 #'
-#' A frame of a lattice model is a filter on the result tibble plus
+#' A frame of a lattice model is a filter on the result's `$agents` plus
 #' `geom_raster(aes(.x, .y, fill = ...))`, and every spatial model's figure
 #' starts the same way: pick the tick, keep the cells, fix the aspect ratio,
 #' drop the axes a grid of cells does not need. `abm_plot_lattice()` is that
@@ -20,7 +20,7 @@
 #' Several ticks are drawn as one facet each, in a single row when there are
 #' six or fewer: a strip showing how the world evolved.
 #'
-#' @param result An [abm_run()] result, or any data frame carrying `.x` and
+#' @param result An [abm_run()] result (its `$agents` is drawn), or any data frame carrying `.x` and
 #'   `.y` (for example several final frames bound together with a column
 #'   saying which run each came from, to facet on).
 #' @param fill What colours a cell: a column or an expression over the cell's
@@ -56,6 +56,7 @@
 abm_plot_lattice <- function(result, fill = NULL, tick = NULL, agents = FALSE,
                              colour = NULL, shape = NULL, size = 1.2,
                              colours = NULL) {
+  if (inherits(result, "abm_result")) result <- result$agents
   rlang::check_installed("ggplot2", reason = "to draw a lattice.")
   fill <- rlang::enquo(fill)
   colour <- rlang::enquo(colour)

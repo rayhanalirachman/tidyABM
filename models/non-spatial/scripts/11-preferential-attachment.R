@@ -15,7 +15,7 @@ go <- abm_go(abm_birth(n = 1, attach = "random_edge"))
 result <- abm_run(pa, go, ticks = 300, seed = 11)
 
 e <- abm_edges(result)
-deg <- table(factor(c(e$from, e$to), levels = sort(unique(result$.id))))
+deg <- table(factor(c(e$from, e$to), levels = sort(unique(result$agents$.id))))
 deg <- as.integer(deg)
 
 cat("2 seed agents, 300 arrivals, one edge each\n\n")

@@ -22,9 +22,9 @@ go <- abm_go(
 result <- abm_run(ipd, go, ticks = 50, seed = 10)
 
 series <- data.frame(
-  tick = sort(unique(result$tick)),
-  coop = as.numeric(tapply(result$move == "cooperate", result$tick, mean)),
-  pay  = as.numeric(tapply(result$payoff, result$tick, mean)))
+  tick = sort(unique(result$agents$tick)),
+  coop = as.numeric(tapply(result$agents$move == "cooperate", result$agents$tick, mean)),
+  pay  = as.numeric(tapply(result$agents$payoff, result$agents$tick, mean)))
 
 cat("100 agents in fixed pairs, copy-your-partner, 50 ticks\n\n")
 cat(sprintf("%-6s %13s %12s\n", "tick", "cooperating", "mean payoff"))

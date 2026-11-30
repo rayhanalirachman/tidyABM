@@ -66,11 +66,11 @@ garbage_can <- function(load = 1.1, access = c("unsegmented", "specialized"),
     # a choice that has just been made solves everything still attached to it
     abm_tell(solved ~ TRUE, to = lapply(members, function(v) unlist(v)),
              when = .group == "choices" & fresh),
-    abm_rules(deficit ~ pmax(0, need * (base + n_att) - energy)),
-    abm_global(n_made ~ sum(made, na.rm = TRUE),
-               n_solved ~ sum(solved, na.rm = TRUE))
+    abm_rules(deficit ~ pmax(0, need * (base + n_att) - energy))
   )
-  abm_run(m, go, ticks = periods, seed = seed)
+  abm_run(m, go, ticks = periods, seed = seed,
+          measures = list(n_made   = ~sum(made, na.rm = TRUE),
+                          n_solved = ~sum(solved, na.rm = TRUE)))
 }
 
 cat(sprintf("%-12s %6s %8s %11s %8s %10s %10s\n", "access", "load", "decided",
@@ -80,7 +80,7 @@ for (acc in c("unsegmented", "specialized"))
 for (load in c(0.5, 1.1, 2.2, 3.3)) {
   out <- t(sapply(1:20, function(s) {
     r <- garbage_can(load = load, access = acc, seed = s)
-    f <- r[r$tick == max(r$tick), ]
+    f <- r$agents[r$agents$tick == max(r$agents$tick), ]
     ch <- f[f$.group == "choices", ]; pr <- f[f$.group == "problems", ]
     c(made = sum(ch$made), res = sum(ch$style == "resolution", na.rm = TRUE),
       fli = sum(ch$style == "flight", na.rm = TRUE),

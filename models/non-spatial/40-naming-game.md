@@ -45,14 +45,13 @@ naming_game <- function(n = 100, ticks = 6000, seed = 1) {
         out[[h]] <- c(out[[h]], u)
         out
       }
-    }),
-
-    abm_global(words          ~ sum(lengths(inventory)),
-               distinct_names ~ length(unique(unlist(inventory))),
-               known          ~ mean(lengths(inventory) > 0))
+    })
   )
 
-  abm_globals(abm_run(m, go, ticks = ticks, seed = seed))
+  abm_run(m, go, ticks = ticks, seed = seed,
+          measures = list(words          = ~sum(lengths(inventory)),
+                          distinct_names = ~length(unique(unlist(inventory))),
+                          known          = ~mean(lengths(inventory) > 0)))$model
 }
 ```
 

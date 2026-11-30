@@ -18,9 +18,9 @@ gram_model <- function(n = 60) {
 
 # every double column bit for bit, then the rest with identical()
 expect_bits_agree <- function(got, ref, what) {
-  for (nm in names(ref)) {
-    if (is.double(ref[[nm]])) {
-      expect_same_as_r(got[[nm]], ref[[nm]], paste(what, nm))
+  for (tab in c("agents", "model")) for (nm in names(ref[[tab]])) {
+    if (is.double(ref[[tab]][[nm]])) {
+      expect_same_as_r(got[[tab]][[nm]], ref[[tab]][[nm]], paste(what, tab, nm))
     }
   }
   expect(identical(got, ref), paste0(what, ": results differ on ", rust_platform(), "; ",

@@ -50,12 +50,12 @@ firms <- function(n = 500, ticks = 400, degree = 4, active = 0.1, seed = 1) {
       .scope = "population"),
     abm_rules(E2 ~ sum(effort) - effort, sz2 ~ n(), .by = firm),
     abm_rules(effort ~ if_else(is.na(.partner), effort, best(E2, sz2, theta)$e),
-              .scope = "population"),
-    abm_global(n_firms ~ length(unique(firm)),
-               biggest ~ max(table(firm)),
-               mean_sz ~ n() / length(unique(firm)))
+              .scope = "population")
   )
-  abm_run(m, go, ticks = ticks, seed = seed)
+  abm_run(m, go, ticks = ticks, seed = seed,
+          measures = list(n_firms = ~length(unique(firm)),
+                          biggest = ~max(table(firm)),
+                          mean_sz = ~n() / length(unique(firm))))
 }
 
 result <- firms()

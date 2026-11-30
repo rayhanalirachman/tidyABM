@@ -27,13 +27,13 @@ w <- 121; centre <- w %/% 2 + 1
 
 cat("Rule 90, first 16 rows (the space-time diagram is the result tibble)\n")
 for (t in 0:15) {
-  row <- r[r$tick == t, ]; row <- row[order(row$.x), ]
+  row <- r$agents[r$agents$tick == t, ]; row <- row[order(row$.x), ]
   cat("  ", paste(ifelse(row$s[(centre - 16):(centre + 16)] == 1, "#", "."),
                   collapse = ""), "\n", sep = "")
 }
 
 ok <- vapply(0:24, function(t) {
-  row <- r[r$tick == t, ]; row <- row[order(row$.x), ]
+  row <- r$agents[r$agents$tick == t, ]; row <- row[order(row$.x), ]
   got  <- as.integer(row$.x[row$s == 1])
   want <- as.integer(sort((centre + 2 * (0:t) - t)[(choose(t, 0:t) %% 2) == 1]))
   identical(got, want)
@@ -41,7 +41,7 @@ ok <- vapply(0:24, function(t) {
 cat(sprintf("\nrow t == choose(t, 0:t) %%%% 2 for every t in 0..24: %s\n", all(ok)))
 
 r30 <- abm_run(ca(30, w), go, ticks = 200, seed = 1)
-ctr <- r30$s[r30$.x == centre]
+ctr <- r30$agents$s[r30$agents$.x == centre]
 cat(sprintf("Rule 30 centre column, first 60 bits: %s\n",
             paste(ctr[1:60], collapse = "")))
 
@@ -56,8 +56,8 @@ library(ggplot2)
 source(file.path(dirname(sub("^--file=", "", c(.file, "x")[1])), "../../fig_file.R"))
 
 d <- rbind(
-  data.frame(rule = "rule 90", x = r$.x, t = r$tick, s = r$s),
-  data.frame(rule = "rule 30", x = r30$.x, t = r30$tick, s = r30$s)[r30$tick <= 60, ])
+  data.frame(rule = "rule 90", x = r$agents$.x, t = r$agents$tick, s = r$agents$s),
+  data.frame(rule = "rule 30", x = r30$agents$.x, t = r30$agents$tick, s = r30$agents$s)[r30$agents$tick <= 60, ])
 d$rule <- factor(d$rule, levels = c("rule 90", "rule 30"))
 
 p <- ggplot(d, aes(x, t, fill = s == 1)) +

@@ -44,7 +44,7 @@ series <- function(r, lab) data.frame(
 cat("1000 agents, longevity 8, maturity 2, cap 1500, 1200 ticks\n\n")
 runs <- list()
 for (p0 in c(0.25, 0.75)) {
-  s <- series(fisher_run(p0), sprintf("%.0f%% male", 100 * p0))
+  s <- series(fisher_run(p0)$agents, sprintf("%.0f%% male", 100 * p0))
   runs[[length(runs) + 1]] <- s
   cat(sprintf("starting at %.0f%% male\n", 100 * p0))
   cat(sprintf("%-6s %10s %10s\n", "tick", "male", "mean mcc"))

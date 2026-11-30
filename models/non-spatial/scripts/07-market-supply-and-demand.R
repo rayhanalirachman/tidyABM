@@ -37,7 +37,7 @@ go <- abm_go(
 
 result <- abm_run(market, go, ticks = 50, seed = 123)
 
-sell <- result[result$.group == "seller", c("tick", "deal_price",
+sell <- result$agents[result$agents$.group == "seller", c("tick", "deal_price",
                                             "expected_price", "transacted")]
 sell <- sell[order(sell$tick), ]
 

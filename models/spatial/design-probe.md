@@ -192,7 +192,7 @@ do.
 
 **Validation.** Rule 90: row *t* equals `choose(t, 0:t) %% 2` exactly (Pascal's
 triangle mod 2 / the Sierpiński pattern). Rule 30's centre column is aperiodic.
-The result tibble, `tick × x × s`, is already the space-time diagram —
+The `$agents` tibble, `tick × x × s`, is already the space-time diagram —
 `ggplot(result, aes(x, tick, fill = s)) + geom_raster()`.
 
 ---
@@ -1240,8 +1240,8 @@ Ordered by how many of the thirteen force it, then by size.
 
 ## Analysing the results (Game of Life as the worked example)
 
-`abm_run()` returns a plain long tibble — one row per cell per recorded tick,
-`tick, .id, .group, .x, .y, alive` — so every analysis is ordinary dplyr / ggplot.
+`abm_run()` returns `$agents`, a plain long tibble — one row per cell per
+recorded tick, `tick, .id, .group, .x, .y, alive` — so every analysis is ordinary dplyr / ggplot.
 Nothing about the API is spatial; you just have `.x` / `.y` to pivot on, and
 `abm_edges()` for the adjacency.
 
@@ -1263,13 +1263,13 @@ go <- abm_go(
   abm_global(density ~ mean(alive))
 )
 result <- abm_run(life, go, ticks = 500, seed = 1, record = "final")
-abm_globals(result)                       # tick, density — all 500 ticks
+result$model                       # tick, density — all 500 ticks
 ```
 
 ### 1. Look at the field
 
 ```r
-dplyr::filter(result, tick == 100) |>
+dplyr::filter(result$agents, tick == 100) |>
   ggplot2::ggplot(ggplot2::aes(.x, .y, fill = alive)) +
   ggplot2::geom_raster() + ggplot2::coord_equal()
 ```
@@ -1280,7 +1280,7 @@ a movie. `geom_raster()` is why the grid constructor injects `.x` / `.y`.
 ### 2. Scalar time series (if not done as a global)
 
 ```r
-result |>
+result$agents |>
   dplyr::group_by(tick) |>
   dplyr::summarise(density = mean(alive)) |>
   ggplot2::ggplot(ggplot2::aes(tick, density)) + ggplot2::geom_line()
@@ -1294,7 +1294,7 @@ The grid edge list is a spatial weights matrix. Keep edges between two live cell
 and connected components are the live clusters:
 
 ```r
-snap     <- dplyr::filter(result, tick == 500)
+snap     <- dplyr::filter(result$agents, tick == 500)
 live_ids <- snap$.id[snap$alive]
 e_live   <- dplyr::filter(abm_edges(result), from %in% live_ids, to %in% live_ids)
 
@@ -1309,7 +1309,7 @@ table(comp$csize)   # 4 = block, 3 = blinker, 5 = glider, ...
 Period / stasis detection needs consecutive ticks (`record = "all"`):
 
 ```r
-result |>
+result$agents |>
   dplyr::arrange(.id, tick) |>
   dplyr::group_by(.id) |>
   dplyr::mutate(flipped = alive != dplyr::lag(alive)) |>

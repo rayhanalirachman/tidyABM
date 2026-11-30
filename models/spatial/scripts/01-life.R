@@ -12,8 +12,7 @@ library(tidyABM)
 
 life_go <- abm_go(
   abm_neighbours(live_n ~ sum(alive)),
-  abm_rules(alive ~ live_n == 3 | (alive & live_n == 2)),
-  abm_global(density ~ mean(alive))
+  abm_rules(alive ~ live_n == 3 | (alive & live_n == 2))
 )
 
 seeded <- function(w, h, cells) {
@@ -26,7 +25,7 @@ cid <- function(x, y, w) x + (y - 1) * w
 r <- abm_run(seeded(12, 12, c(5, 6, 7) + (6 - 1) * 12), life_go, ticks = 4, seed = 1)
 cat("Blinker\n")
 for (t in 0:4) {
-  s <- r[r$tick == t & r$alive, ]
+  s <- r$agents[r$agents$tick == t & r$agents$alive, ]
   cat(sprintf("  tick %d  %s\n", t,
               paste(sprintf("(%d,%d)", s$.x, s$.y), collapse = " ")))
 }
@@ -38,7 +37,7 @@ glider <- c(cid(3, 32, w), cid(4, 31, w), cid(2, 30, w), cid(3, 30, w),
             cid(4, 30, w))
 r <- abm_run(seeded(w, h, glider), life_go, ticks = 24, seed = 1)
 cen <- do.call(rbind, lapply(seq(0, 24, by = 4), function(t) {
-  s <- r[r$tick == t & r$alive, ]
+  s <- r$agents[r$agents$tick == t & r$agents$alive, ]
   data.frame(tick = t, cells = nrow(s), cx = mean(s$.x), cy = mean(s$.y))
 }))
 cat("\nGlider centroid\n")
@@ -49,7 +48,7 @@ cat(sprintf("  velocity: (%+.2f, %+.2f) per tick -- one cell diagonally per 4\n"
 # --- the random soup -----------------------------------------------------
 # The published "ash" density is about 0.0287, and it is approached slowly from
 # above; this shows the trajectory rather than claiming the limit at t = 400.
-# One run per seed, kept for the figures too: the globals are recorded every
+# One run per seed, kept for the figures too: measures are recorded every
 # tick whatever `record =` says; seed 1 keeps every 50th frame for the strip,
 # the others only their last.
 cat("\nRandom soup, 100x100 torus, density 0.10 at t = 0\n")
@@ -58,10 +57,11 @@ soups <- lapply(1:3, function(s) {
                  space  = abm_space(type = "grid", dims = c(100, 100)),
                  seed = s)
   abm_run(m, life_go, ticks = 1500, seed = s, record = if (s == 1) 50 else "final",
-          progress = FALSE)
+          progress = FALSE,
+          measures = list(density = ~mean(alive)))
 })
 soup <- vapply(soups, function(r) {
-  g <- abm_globals(r)
+  g <- r$model
   g$density[match(c(50, 100, 250, 500, 1000, 1500), g$tick)]
 }, numeric(6))
 tab <- data.frame(tick = c(50, 100, 250, 500, 1000, 1500),
@@ -89,7 +89,7 @@ fig_theme <- theme_minimal(base_size = 12) +
         plot.title.position = "plot")
 
 d <- do.call(rbind, lapply(1:3, function(s) {
-  g <- abm_globals(soups[[s]])
+  g <- soups[[s]]$model
   data.frame(seed = factor(s), tick = g$tick, density = g$density)
 }))
 d <- d[d$tick > 0, ]

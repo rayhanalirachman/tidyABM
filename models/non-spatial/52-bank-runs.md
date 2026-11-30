@@ -19,7 +19,7 @@ bankrun <- function(n = 1000, days = 200, impatient = 0.1, r1 = 1.2,
   m <- abm_setup(
     agents = abm_agents(n = n, pos = ~sample(n), theta = ~runif(n),
                         belief = 0, ran = FALSE, paid = 0, dry = FALSE),
-    globals = list(till = liquid * n, empty = 0),
+    globals = list(till = liquid * n),
     seed = seed
   )
   serve <- if (ordered) {
@@ -40,10 +40,10 @@ bankrun <- function(n = 1000, days = 200, impatient = 0.1, r1 = 1.2,
   }
   go <- abm_go(
     abm_global(till ~ liquid * n()),
-    serve,
-    abm_global(empty ~ mean(ran))
+    serve
   )
-  abm_run(m, go, ticks = days, seed = seed)
+  abm_run(m, go, ticks = days, seed = seed,
+          measures = list(empty = ~mean(ran)))
 }
 
 result <- bankrun(n = 200, days = 50, memory = 0.5)

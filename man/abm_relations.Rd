@@ -30,5 +30,5 @@ r <- abm_run(m, abm_go(abm_pairs(via = "buys", times ~ times + 1)),
 abm_relations(r, "buys")
 }
 \seealso{
-\code{\link[=abm_relation]{abm_relation()}}, \code{\link[=abm_edges]{abm_edges()}}, \code{\link[=abm_globals]{abm_globals()}}.
+\code{\link[=abm_relation]{abm_relation()}}, \code{\link[=abm_edges]{abm_edges()}}, \code{\link[=abm_run]{abm_run()}}.
 }

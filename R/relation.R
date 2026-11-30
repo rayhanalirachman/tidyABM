@@ -517,7 +517,7 @@ print.abm_pairs <- function(x, ...) {
 #' @param via Optional relation name. Omitted, the whole named list is
 #'   returned; `NULL` when the model declared no relations.
 #' @return A named list of tibbles, or one tibble.
-#' @seealso [abm_relation()], [abm_edges()], [abm_globals()].
+#' @seealso [abm_relation()], [abm_edges()], [abm_run()].
 #' @export
 #' @examples
 #' who <- data.frame(from = 1:2, to = c(3L, 3L))

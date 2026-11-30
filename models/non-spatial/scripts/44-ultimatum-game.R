@@ -66,7 +66,7 @@ ultimatum <- function(w = 1, n = 100, generations = 350, rounds = 8,
     abm_rules(p ~ pmin(p, 1 - q)),
     abm_rules(payoff ~ 0))
 
-  g <- abm_globals(abm_run(m, go, ticks = generations, seed = seed))
+  g <- abm_run(m, go, ticks = generations, seed = seed)$model
   g[g$tick > 0, ]
 }
 

@@ -36,9 +36,9 @@ epidem <- function(infection_chance = 0.4, recovery_chance = 0.5,
 sweep <- do.call(rbind, lapply(c(0.005, 0.01, 0.02, 0.05, 0.1, 0.2),
   function(ic) {
     r <- epidem(infection_chance = ic)
-    final <- r[r$tick == max(r$tick), ]
+    final <- r$agents[r$agents$tick == max(r$agents$tick), ]
     row <- data.frame(chance = ic, attack = mean(final$state != "S"),
-                      R0 = tail(abm_globals(r)$R0_hat, 1))
+                      R0 = tail(r$model$R0_hat, 1))
     cat(sprintf("infection chance %.3f   attack rate %.2f   R0-hat %.2f\n",
                 ic, row$attack, row$R0))
     row

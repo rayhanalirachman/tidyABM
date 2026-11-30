@@ -76,7 +76,7 @@ test_that("a torus one or two cells wide lists each neighbour once and never its
                    network = abm_network(type = "grid", dims = c(3, 1)))
   expect_equal(nrow(row$edges), 3L)
   r <- abm_run(row, abm_go(abm_neighbours(k ~ n())), ticks = 1, seed = 1)
-  expect_equal(r$k[r$tick == 1], rep(2L, 3))
+  expect_equal(r$agents$k[r$agents$tick == 1], rep(2L, 3))
   # the directional lookup is left alone: "north" on a 1-high torus is itself
   expect_equal(row$lattice$dir_nb$north, 1:3)
 
@@ -92,7 +92,7 @@ test_that("a torus one or two cells wide lists each neighbour once and never its
     network = abm_network(type = "grid", dims = c(2, 2), on = "patches"))
   r <- abm_run(bugs, abm_go(abm_move(along = "patches", who = "bugs")),
                ticks = 1, seed = 4)
-  landed <- table(factor(r$.cell[r$tick == 1 & r$.group == "bugs"], levels = 1:4))
+  landed <- table(factor(r$agents$.cell[r$agents$tick == 1 & r$agents$.group == "bugs"], levels = 1:4))
   expect_equal(as.integer(landed[["1"]]), 0L)
   expect_true(all(landed[2:4] > 150))
 })
@@ -166,7 +166,7 @@ test_that("Game of Life: a blinker has period 2", {
   m <- abm_setup(agents = abm_agents(alive = ~seq_len(n) %in% seed_ids),
                  network = abm_network(type = "grid", dims = c(w, h)))
   r <- abm_run(m, life_go(), ticks = 4, seed = 1)
-  cells <- lapply(0:4, function(t) sort(r$.id[r$tick == t & r$alive]))
+  cells <- lapply(0:4, function(t) sort(r$agents$.id[r$agents$tick == t & r$agents$alive]))
   expect_equal(lengths(cells), rep(3L, 5))          # always three cells
   expect_equal(cells[[1]], cells[[3]])              # period 2
   expect_equal(cells[[3]], cells[[5]])
@@ -180,7 +180,7 @@ test_that("Game of Life: a glider translates one cell diagonally every 4 ticks",
                  network = abm_network(type = "grid", dims = c(w, h)))
   r <- abm_run(m, life_go(), ticks = 8, seed = 1)
   centre <- function(t) {
-    s <- r[r$tick == t & r$alive, ]
+    s <- r$agents[r$agents$tick == t & r$agents$alive, ]
     c(mean(s$.x), mean(s$.y), nrow(s))
   }
   c0 <- centre(0); c4 <- centre(4); c8 <- centre(8)
@@ -207,7 +207,7 @@ test_that("Forest Fire: a bounded von Neumann grid burns across from one edge", 
                                        state == "tree" & hot ~ "burning",
                                        TRUE                  ~ state)))
   r <- abm_run(m, go, ticks = 3 * w, seed = 1, record = "final")
-  fin <- r[r$tick == max(r$tick), ]
+  fin <- r$agents[r$agents$tick == max(r$agents$tick), ]
   # well above the percolation threshold, so the fire spans the grid
   expect_true(any(fin$state == "burnt" & fin$.x == w))
   expect_gt(sum(fin$state == "burnt") / sum(fin$state != "empty"), 0.9)
@@ -230,7 +230,7 @@ test_that("Rule 90 reproduces Pascal's triangle mod 2 exactly", {
 
   centre <- w %/% 2 + 1
   for (t in 0:20) {
-    row <- r[r$tick == t, ]
+    row <- r$agents[r$agents$tick == t, ]
     row <- row[order(row$.x), ]
     got <- as.integer(row$.x[row$s == 1])
     want <- as.integer(sort((centre + 2 * (0:t) - t)[(choose(t, 0:t) %% 2) == 1]))
@@ -245,14 +245,14 @@ test_that(".where reads exactly one neighbour, and NA past a bounded edge", {
   r <- abm_run(m, abm_go(abm_neighbours(west_v ~ sum(v), .where = "west"),
                          abm_neighbours(east_v ~ sum(v), .where = "east")),
                ticks = 1, seed = 1)
-  last <- r[r$tick == 1, ]
+  last <- r$agents[r$agents$tick == 1, ]
   last <- last[order(last$.x), ]
   expect_equal(last$west_v, c(NA, 10, 20, 30, 40))
   expect_equal(last$east_v, c(20, 30, 40, 50, NA))
   # "left"/"right" are the line's own names for the same two directions
   r2 <- abm_run(m, abm_go(abm_neighbours(l ~ sum(v), .where = "left")),
                 ticks = 1, seed = 1)
-  expect_equal(r2$l[r2$tick == 1][order(r2$.x[r2$tick == 1])],
+  expect_equal(r2$agents$l[r2$agents$tick == 1][order(r2$agents$.x[r2$agents$tick == 1])],
                c(NA, 10, 20, 30, 40))
 })
 
@@ -264,7 +264,7 @@ test_that(".where names the four compass directions on a grid", {
   r <- abm_run(m, abm_go(abm_neighbours(nv ~ sum(v), .where = "north"),
                          abm_neighbours(ev ~ sum(v), .where = "east")),
                ticks = 1, seed = 1)
-  last <- r[r$tick == 1, ]
+  last <- r$agents[r$agents$tick == 1, ]
   # north is +1 in .y, which is +w in .id; the top row has none
   expect_equal(last$nv[last$.y < h], last$.id[last$.y < h] + w)
   expect_true(all(is.na(last$nv[last$.y == h])))
@@ -347,7 +347,7 @@ test_that("a rule may write .cell, and .x / .y follow it", {
                   bugs = abm_agents(n = 2, at = ~c(1L, 2L), e = 1)),
     network = abm_network(type = "grid", dims = c(w, h), on = "patches"))
   r <- abm_run(m, abm_go(abm_rules(.cell ~ 16L)), ticks = 1, seed = 1)
-  b <- r[r$tick == 1 & r$.group == "bugs", ]
+  b <- r$agents[r$agents$tick == 1 & r$agents$.group == "bugs", ]
   expect_equal(b$.cell, c(16L, 16L))
   expect_equal(b$.x, c(4L, 4L))
   expect_equal(b$.y, c(4L, 4L))
@@ -355,14 +355,14 @@ test_that("a rule may write .cell, and .x / .y follow it", {
   r2 <- abm_run(m, abm_go(abm_birth(when = .group == "bugs",
                                     inherit = list(.cell ~ 7))),
                 ticks = 1, seed = 1)
-  b2 <- r2[r2$tick == 1 & r2$.group == "bugs", ]
+  b2 <- r2$agents[r2$agents$tick == 1 & r2$agents$.group == "bugs", ]
   expect_identical(b2$.cell, c(1L, 2L, 7L, 7L))
   expect_equal(b2$.x[3:4], c(3L, 3L))
   expect_equal(b2$.y[3:4], c(2L, 2L))
   # a telling writes it too
   r3 <- abm_run(m, abm_go(abm_tell(.cell ~ 9L, to = .id, when = .group == "bugs")),
                 ticks = 1, seed = 1)
-  b3 <- r3[r3$tick == 1 & r3$.group == "bugs", ]
+  b3 <- r3$agents[r3$agents$tick == 1 & r3$agents$.group == "bugs", ]
   expect_equal(b3$.cell, c(9L, 9L))
   expect_equal(b3$.x, c(1L, 1L))
   expect_equal(b3$.y, c(3L, 3L))
@@ -395,11 +395,11 @@ test_that("within = .id == own_.cell reads the cell an agent is standing on", {
   r <- abm_run(m, abm_go(abm_neighbours(
     grass_here ~ any(grass),
     within = .group == "patches" & .id == own_.cell)), ticks = 1, seed = 1)
-  s <- r[r$tick == 1 & r$.group == "sheep", ]
+  s <- r$agents[r$agents$tick == 1 & r$agents$.group == "sheep", ]
   s <- s[order(s$.cell), ]
   expect_equal(s$grass_here, (1:5) %% 2 == 0)
   # a patch has no `.cell`, so it joins to nothing
-  expect_true(all(is.na(r$grass_here[r$tick == 1 & r$.group == "patches"])))
+  expect_true(all(is.na(r$agents$grass_here[r$agents$tick == 1 & r$agents$.group == "patches"])))
 })
 
 test_that("the equijoin fast path agrees with the full pair scan", {
@@ -432,7 +432,7 @@ test_that("the equijoin fast path agrees with the full pair scan", {
   expect_equal(key(fast2), key(slow2))
   expect_gt(nrow(fast2), 0L)
   r <- abm_run(m, abm_go(step), ticks = 1, seed = 1)
-  p <- r[r$tick == 1 & r$.group == "patches", ]
+  p <- r$agents[r$agents$tick == 1 & r$agents$.group == "patches", ]
   expect_equal(sum(p$k), 10L)
   expect_equal(p$k[p$.id == m$groups$bugs$.cell[[1]]],
                sum(m$groups$bugs$.cell == m$groups$bugs$.cell[[1]]))
@@ -447,7 +447,7 @@ test_that("abm_tell(to = .cell) writes into the patch an agent stands on", {
   r <- abm_run(m, abm_go(abm_tell(hits ~ 1L, to = .cell, .resolve = "sum",
                                   when = .group == "bugs")),
                ticks = 1, seed = 1)
-  p <- r[r$tick == 1 & r$.group == "patches", ]
+  p <- r$agents[r$agents$tick == 1 & r$agents$.group == "patches", ]
   expect_equal(p$hits[p$.id == 2L], 2L)     # two bugs on cell 2
   expect_equal(p$hits[p$.id == 7L], 1L)
   expect_equal(sum(p$hits), 3L)
@@ -467,7 +467,7 @@ test_that("abm_match(.by = .cell) confines a match to one cell", {
               eligible = .group %in% c("wolves", "sheep")),
     abm_rules(caught ~ !is.na(.partner), .scope = "population"))
   r <- abm_run(m, go, ticks = 1, seed = 3)
-  fin <- r[r$tick == 1 & r$.group != "patches", ]
+  fin <- r$agents[r$agents$tick == 1 & r$agents$.group != "patches", ]
   pairs <- tapply(fin$caught, fin$.cell, sum) / 2
   expect_equal(as.integer(pairs[["1"]]), 2L)   # 3 wolves, 2 sheep -> 2 pairs
   expect_equal(as.integer(pairs[["2"]]), 1L)   # 1 wolf,   1 sheep -> 1 pair
@@ -494,7 +494,7 @@ test_that("random_neighbour lands on an adjacent cell, never the current one", {
     network = abm_network(type = "grid", dims = c(w, h), on = "patches"))
   r <- abm_run(m, abm_go(abm_move(along = "patches", to = "random_neighbour",
                                   who = "bugs")), ticks = 1, seed = 7)
-  b <- r[r$tick == 1 & r$.group == "bugs", ]
+  b <- r$agents[r$agents$tick == 1 & r$agents$.group == "bugs", ]
   expect_setequal(unique(b$.cell), m$lattice$nb[[centre]])
   expect_false(any(b$.cell == centre))
   expect_equal(b$.x, m$lattice$x[b$.cell])      # .x/.y follow .cell
@@ -510,7 +510,7 @@ test_that("uphill climbs a gradient and then holds the summit", {
                           torus = FALSE))
   r <- abm_run(m, abm_go(abm_move(along = "patches", who = "walker",
                                   to = uphill(height))), ticks = 8, seed = 1)
-  wk <- r[r$.group == "walker", ]
+  wk <- r$agents[r$agents$.group == "walker", ]
   wk <- wk[order(wk$tick), ]
   expect_equal(wk$.cell[wk$tick == 0], 1L)
   expect_equal(wk$.cell[wk$tick == 4], cid(5, 5, w))
@@ -524,7 +524,7 @@ test_that("uphill climbs a gradient and then holds the summit", {
                                     torus = FALSE)),
     abm_go(abm_move(along = "patches", who = "walker", to = downhill(d))),
     ticks = 8, seed = 1)
-  expect_equal(r2$.cell[r2$.group == "walker" & r2$tick == 8], cid(5, 5, w))
+  expect_equal(r2$agents$.cell[r2$agents$.group == "walker" & r2$agents$tick == 8], cid(5, 5, w))
 })
 
 test_that("uphill sees the mover's own columns as well as the cell's", {
@@ -540,7 +540,7 @@ test_that("uphill sees the mover's own columns as well as the cell's", {
   r <- abm_run(m, abm_go(abm_move(along = "patches", who = "walker",
                                   to = uphill(dplyr::if_else(west, a, b)))),
                ticks = 6, seed = 1)
-  fin <- r[r$tick == 6 & r$.group == "walker", ]
+  fin <- r$agents[r$agents$tick == 6 & r$agents$.group == "walker", ]
   fin <- fin[order(fin$.id), ]
   expect_equal(fin$.x, c(1L, 7L))
 })
@@ -556,12 +556,12 @@ test_that("range and axes_only widen the scan the way Sugarscape needs", {
                                   to = uphill(psugar), range = 5,
                                   axes_only = TRUE)), ticks = 1, seed = 1)
   # one jump, five cells west, straight to the sugar
-  expect_equal(r$.cell[r$.group == "people" & r$tick == 1], cid(1, 6, w))
+  expect_equal(r$agents$.cell[r$agents$.group == "people" & r$agents$tick == 1], cid(1, 6, w))
 
   # with range = 1 the same sugar is out of reach
   r2 <- abm_run(m, abm_go(abm_move(along = "patches", who = "people",
                                    to = uphill(psugar))), ticks = 1, seed = 1)
-  expect_true(r2$.x[r2$.group == "people" & r2$tick == 1] > 1)
+  expect_true(r2$agents$.x[r2$agents$.group == "people" & r2$agents$tick == 1] > 1)
 })
 
 test_that("an elementwise uphill() is evaluated for every mover at once, to the same answer", {
@@ -580,8 +580,8 @@ test_that("an elementwise uphill() is evaluated for every mover at once, to the 
   b <- abm_run(mk(), abm_go(abm_move(along = "patches", who = "walkers",
                                      to = uphill(height + 0 * n()),
                                      avoid_occupied = TRUE)), ticks = 6, seed = 3)
-  expect_identical(a$.cell, b$.cell)
-  fin <- a[a$tick == 6 & a$.group == "walkers", ]
+  expect_identical(a$agents$.cell, b$agents$.cell)
+  fin <- a$agents[a$agents$tick == 6 & a$agents$.group == "walkers", ]
   expect_equal(anyDuplicated(fin$.cell), 0L)
   # everyone has climbed: the summit is taken and the rest sit next to it
   expect_true(all(-(abs(fin$.x - 5) + abs(fin$.y - 5)) >= -2))
@@ -591,7 +591,7 @@ test_that("an elementwise uphill() is evaluated for every mover at once, to the 
   c2 <- abm_run(mk(), abm_go(abm_move(along = "patches", who = "walkers",
                                       to = uphill(height * own_tag + 0 * n()))),
                 ticks = 2, seed = 3)
-  expect_identical(c1$.cell, c2$.cell)
+  expect_identical(c1$agents$.cell, c2$agents$.cell)
 })
 
 test_that("abm_move refuses a heading it has no side for, and a model with nothing to move", {
@@ -613,7 +613,7 @@ test_that("abm_move refuses a heading it has no side for, and a model with nothi
                           torus = FALSE))
   r <- abm_run(ok, abm_go(abm_move(along = "patches", who = "bugs",
                                    direction = h)), ticks = 1, seed = 1)
-  expect_equal(r$.cell[r$tick == 1 & r$.group == "bugs"], c(10L, 6L))
+  expect_equal(r$agents$.cell[r$agents$tick == 1 & r$agents$.group == "bugs"], c(10L, 6L))
 
   # a patch-only model has nothing standing on the lattice
   flat <- abm_setup(agents = abm_agents(z = 0),
@@ -633,7 +633,7 @@ test_that("avoid_occupied never puts two movers on one cell", {
   r <- abm_run(m, abm_go(abm_move(along = "patches",
                                   to = "random_empty_neighbour", who = "bugs")),
                ticks = 1, seed = 5)
-  b <- r[r$tick == 1 & r$.group == "bugs", ]
+  b <- r$agents[r$agents$tick == 1 & r$agents$.group == "bugs", ]
   expect_equal(anyDuplicated(b$.cell), 0L)
   # eight free neighbours for nine bugs, so exactly one has nowhere to go
   expect_equal(sum(b$.cell == centre), 1L)
@@ -654,7 +654,7 @@ test_that("avoid_occupied counts a shared cell rather than merely marking it", {
     r <- abm_run(m, abm_go(abm_move(along = "patches",
                                     to = "random_empty_neighbour",
                                     who = "bugs")), ticks = 1, seed = s)
-    b <- r[r$tick == 1 & r$.group == "bugs", ]
+    b <- r$agents[r$agents$tick == 1 & r$agents$.group == "bugs", ]
     # 20 bugs, 8 free neighbours: exactly 8 get out, one per cell, and the
     # other 12 stay stacked where they already were. What must not happen is a
     # mover landing on a cell that still holds a straggler -- which is what a
@@ -695,7 +695,7 @@ test_that("Langton's Ant matches a reference implementation exactly", {
       if (hd == 2L) y <- y - 1 else x <- x - 1
     cell <- ((x - 1) %% w) + 1 + (((y - 1) %% h)) * w
   }
-  fin <- r[r$tick == N, ]
+  fin <- r$agents[r$agents$tick == N, ]
   p <- fin[fin$.group == "patches", ]
   p <- p[order(p$.id), ]
   expect_equal(p$white, white)
@@ -740,7 +740,7 @@ test_that("to = 'stay' is a no-op", {
   r <- abm_run(m, abm_go(abm_move(along = "patches", to = "stay", who = "bugs"),
                          abm_rules(seen ~ TRUE, .scope = "population")),
                ticks = 3, seed = 1)
-  expect_equal(r$.cell[r$tick == 3 & r$.group == "bugs"], 1:5)
+  expect_equal(r$agents$.cell[r$agents$tick == 3 & r$agents$.group == "bugs"], 1:5)
 })
 
 # demography on the lattice ----------------------------------------------
@@ -755,14 +755,14 @@ test_that("a newborn is born on its parent's cell, and a death leaves the lattic
   edges_before <- nrow(m$edges)
   r <- abm_run(m, abm_go(abm_birth(when = .group == "bugs" & e == 5,
                                    cost = e ~ e / 2)), ticks = 1, seed = 2)
-  b <- r[r$tick == 1 & r$.group == "bugs", ]
+  b <- r$agents[r$agents$tick == 1 & r$agents$.group == "bugs", ]
   expect_equal(nrow(b), 8L)
   expect_equal(sort(b$.cell), sort(rep(c(3L, 3L, 9L, 20L), 2)))
   expect_equal(b$.x, m$lattice$x[b$.cell])
 
   r2 <- abm_run(m, abm_go(abm_death(when = .group == "bugs" & .cell == 3L)),
                 ticks = 1, seed = 2)
-  expect_equal(sum(r2$tick == 1 & r2$.group == "bugs"), 2L)
+  expect_equal(sum(r2$agents$tick == 1 & r2$agents$.group == "bugs"), 2L)
   expect_equal(nrow(abm_edges(r2)), edges_before)   # patches untouched
 })
 
@@ -774,10 +774,10 @@ test_that("the result tibble carries the coordinates and the lattice edges", {
     agents = list(patches = abm_agents(v = 1), bugs = abm_agents(n = 2, at = ~c(1L, 5L))),
     network = abm_network(type = "grid", dims = c(w, h), on = "patches"))
   r <- abm_run(m, abm_go(abm_rules(v ~ v + 1)), ticks = 2, seed = 1)
-  expect_true(all(c(".x", ".y", ".cell") %in% names(r)))
+  expect_true(all(c(".x", ".y", ".cell") %in% names(r$agents)))
   expect_equal(nrow(abm_edges(r)), nrow(m$edges))
   # a frame is a filter, which is the whole point of injecting .x / .y
-  frame <- r[r$tick == 2 & r$.group == "patches", ]
+  frame <- r$agents[r$agents$tick == 2 & r$agents$.group == "patches", ]
   expect_equal(nrow(frame), 16L)
   expect_setequal(frame$.x, 1:4)
 })

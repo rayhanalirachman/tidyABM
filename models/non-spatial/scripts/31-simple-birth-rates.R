@@ -37,14 +37,14 @@ trace <- function(res) {
 }
 
 r <- birth_rates(3.4, 3.0)
-tr <- trace(r)
+tr <- trace(r$agents)
 cat("reds (fert 3.4) vs blues (fert 3.0), out of 300:\n")
 print(tr[c(1, 6, 11, 21, 41, 61)])
 cat("blue extinct at generation:",
     if (any(tr == 300)) names(tr)[which(tr == 300)[1]] else "not within 60", "\n")
 
 # equal fertility: drift, not selection
-tr2 <- trace(birth_rates(3.0, 3.0))
+tr2 <- trace(birth_rates(3.0, 3.0)$agents)
 cat("equal fertility, reds after 60 generations:", tr2[["60"]], "\n")
 
 # --- figure ---------------------------------------------------------------

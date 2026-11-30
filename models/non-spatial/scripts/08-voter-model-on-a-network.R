@@ -18,7 +18,7 @@ share <- function(r) {
 }
 
 result <- voter_run(4)
-s <- share(result)
+s <- share(result$agents)
 
 cat("100 agents, 0/1 opinion, adopt a random neighbour, 200 ticks\n\n")
 cat(sprintf("%-6s %14s\n", "tick", "share holding 1"))
@@ -36,7 +36,7 @@ if (length(absorbed)) {
 
 cat("\nDegree sweep (first tick at consensus, 200-tick budget)\n\n")
 sweep <- do.call(rbind, lapply(c(2, 4, 8, 16), function(d) {
-  ss <- share(voter_run(d))
+  ss <- share(voter_run(d)$agents)
   hit <- ss$tick[ss$p %in% c(0, 1)]
   data.frame(degree = d, consensus = if (length(hit)) min(hit) else NA_integer_,
              final = ss$p[nrow(ss)])

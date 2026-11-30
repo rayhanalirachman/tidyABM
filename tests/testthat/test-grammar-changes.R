@@ -33,7 +33,7 @@ test_that("#1: cell_<col> read access, guards, and optional abm_move(along =)", 
     abm_move(to = "random_neighbour", who = "sheep")
   )
   r <- agree(m, go, ticks = 2, seed = 7)
-  t1 <- r[r$tick == 1, ]
+  t1 <- r$agents[r$agents$tick == 1, ]
   expect_equal(t1$energy[t1$.group == "sheep"], c(10, 10, -1, -1))
   expect_equal(t1$grass[t1$.group == "patches"], rep(FALSE, 4))
 })
@@ -49,16 +49,16 @@ test_that("#2 & #20: when = on abm_rules() and abm_sequential(), and .scope on a
     abm_sequential(count ~ count + 1L, when = x > 5, .scope = "population")
   )
   r <- agree(m, go, ticks = 2, seed = 4)
-  t1 <- r[r$tick == 1, ]
+  t1 <- r$agents[r$agents$tick == 1, ]
   expect_equal(t1$flag, c(rep(FALSE, 5), rep(TRUE, 3)))
   expect_equal(sum(t1$draw > 0), 3L)
   # agent 1 had x = 1 -> 101 (> 5), plus agents 6, 7, 8 -> 4 agents match when = x > 5
-  expect_equal(abm_globals(r)$count[[2]], 4L)
+  expect_equal(r$model$count[[2]], 4L)
   # Check RNG stream consumed exactly 3 draws in the first when = rule
   m0 <- abm_setup(agents = abm_agents(n = 8, x = ~1:8, draw = 0))
   r_when <- agree(m0, abm_go(abm_rules(draw ~ runif(n()), when = x > 5)), ticks = 1, seed = 42)
   expected_draws <- withr::with_seed(42, runif(3))
-  expect_identical(r_when$draw[r_when$tick == 1 & r_when$x > 5], expected_draws)
+  expect_identical(r_when$agents$draw[r_when$agents$tick == 1 & r_when$agents$x > 5], expected_draws)
 })
 
 test_that("#3: built-in read-only .tick counter across steps and inside abm_repeat()", {
@@ -74,11 +74,11 @@ test_that("#3: built-in read-only .tick counter across steps and inside abm_repe
     abm_global(g_tick ~ .tick)
   )
   r <- agree(m, go, ticks = 3, seed = 1, measures = list(mt = ~.tick))
-  expect_equal(abm_globals(r)$g_tick, c(0L, 1L, 2L, 3L))
-  expect_equal(abm_measures(r)$mt, c(0L, 1L, 2L, 3L))
-  expect_equal(unique(r$stamped[r$tick == 1]), 0L)
-  expect_equal(unique(r$stamped[r$tick == 2]), 2L)
-  expect_equal(unique(r$rep_tick[r$tick == 3]), 3L)
+  expect_equal(r$model$g_tick, c(0L, 1L, 2L, 3L))
+  expect_equal(r$model$mt, c(0L, 1L, 2L, 3L))
+  expect_equal(unique(r$agents$stamped[r$agents$tick == 1]), 0L)
+  expect_equal(unique(r$agents$stamped[r$agents$tick == 2]), 2L)
+  expect_equal(unique(r$agents$rep_tick[r$agents$tick == 3]), 3L)
 })
 
 test_that("#4: abm_space(grid + patchless + continuous), regular/on network, via, at, and .dist", {
@@ -95,7 +95,7 @@ test_that("#4: abm_space(grid + patchless + continuous), regular/on network, via
     abm_move(to = "random_empty")
   )
   r_pl <- agree(m_pl, go_pl, ticks = 2, seed = 2)
-  expect_equal(length(unique(r_pl$.cell[r_pl$tick == 2])), 6L)
+  expect_equal(length(unique(r_pl$agents$.cell[r_pl$agents$tick == 2])), 6L)
 
   # 4b. Combined space + network with `via = "space"` / `via = "network"`
   m_both <- abm_setup(
@@ -114,7 +114,7 @@ test_that("#4: abm_space(grid + patchless + continuous), regular/on network, via
     abm_neighbours(nb_sp ~ n(), via = "space")
   )
   r_both <- agree(m_both, go_both, ticks = 1, seed = 1)
-  t1 <- r_both[r_both$tick == 1, ]
+  t1 <- r_both$agents[r_both$agents$tick == 1, ]
   expect_equal(t1$nb_net[t1$.group == "people"], rep(2L, 4))
   expect_equal(t1$nb_sp[t1$.group == "patches"], rep(4L, 9))
 
@@ -136,13 +136,13 @@ test_that("#4: abm_space(grid + patchless + continuous), regular/on network, via
     abm_rules(d_near ~ .cost)
   )
   r_c <- agree(m_cont, go_c, ticks = 2, seed = 5)
-  t1 <- r_c[r_c$tick == 1, ]
+  t1 <- r_c$agents[r_c$agents$tick == 1, ]
   expect_true(all(t1$.x >= 0 & t1$.x < 10))
   expect_true(all(t1$.y == 10))
   expect_true(all(t1$d_near >= 0 & is.finite(t1$d_near)))
 
   # Verify AST cell bucketing matches brute-force distance identically
-  pts <- r_c[r_c$tick == 1, c(".id", ".x", ".y")]
+  pts <- r_c$agents[r_c$agents$tick == 1, c(".id", ".x", ".y")]
   for (i in 1:5) {
     dx <- abs(pts$.x - pts$.x[[i]]); dx <- pmin(dx, 10 - dx)
     dy <- abs(pts$.y - pts$.y[[i]])
@@ -169,7 +169,7 @@ test_that("#5 & #6: .cost from nearest, sides=/coords=, and empty-match narrowin
     abm_rules(touched ~ TRUE)
   )
   r <- agree(m, go, ticks = 1, seed = 1)
-  t1 <- r[r$tick == 1, ]
+  t1 <- r$agents[r$agents$tick == 1, ]
   expect_equal(t1$d, c(1, 1, 4, 5))
   expect_equal(t1$cval, c(2, 2, 8, 10))
   expect_equal(t1$touched, rep(FALSE, 4))
@@ -194,13 +194,13 @@ test_that("#7, #8, #10, #13, #17: abm_pairs(when=), birth(attach=/group=/guard),
                      network = abm_network(type = "ring", degree = 2), seed = 1)
   r_att <- agree(m_net, abm_go(abm_birth(when = .id == 1L, attach = "parent", links = 2)),
                  ticks = 1, seed = 1)
-  expect_equal(nrow(r_att[r_att$tick == 1, ]), 7L)
+  expect_equal(nrow(r_att$agents[r_att$agents$tick == 1, ]), 7L)
   expect_equal(nrow(abm_edges(r_att)), nrow(m_net$edges) + 2L)
 
   m_mg <- abm_setup(agents = list(a = abm_agents(n = 3, x = 1), b = abm_agents(n = 2, y = 2)))
   expect_error(abm_run(m_mg, abm_go(abm_birth(n = 1)), ticks = 1), class = "tidyABM_missing_arg")
   r_mg <- agree(m_mg, abm_go(abm_birth(n = 2, group = "b")), ticks = 1, seed = 1)
-  expect_equal(sum(r_mg$tick == 1 & r_mg$.group == "b"), 4L)
+  expect_equal(sum(r_mg$agents$tick == 1 & r_mg$agents$.group == "b"), 4L)
 
   m_lat <- abm_setup(
     agents = list(patches = abm_agents(z = 1), bugs = abm_agents(n = 2, e = 1)),
@@ -212,18 +212,18 @@ test_that("#7, #8, #10, #13, #17: abm_pairs(when=), birth(attach=/group=/guard),
                class = "tidyABM_bad_arg")
   # abm_birth(n = 1) on lattice defaults unambiguously to the lone non-patch group
   r_lat_b <- agree(m_lat, abm_go(abm_birth(n = 1)), ticks = 1, seed = 1)
-  expect_equal(sum(r_lat_b$tick == 1 & r_lat_b$.group == "bugs"), 3L)
+  expect_equal(sum(r_lat_b$agents$tick == 1 & r_lat_b$agents$.group == "bugs"), 3L)
 
   # #10 abm_tell(.resolve = "add")
   m_t <- abm_setup(agents = abm_agents(n = 4, val = c(10, 20, 30, 40), to_id = c(2L, 2L, 4L, NA_integer_)))
   r_t <- agree(m_t, abm_go(abm_tell(val ~ 5, to = to_id, .resolve = "add")), ticks = 1, seed = 1)
-  expect_equal(r_t$val[r_t$tick == 1], c(10, 30, 30, 45))
+  expect_equal(r_t$agents$val[r_t$agents$tick == 1], c(10, 30, 30, 45))
 
   # #17 abm_neighbours(.default =)
   m_iso <- abm_setup(agents = abm_agents(n = 4, x = ~1:4),
                      network = abm_network(type = "manual", edges = data.frame(from = 1L, to = 2L)))
   r_iso <- agree(m_iso, abm_go(abm_neighbours(s ~ sum(x), .default = 0L)), ticks = 1, seed = 1)
-  expect_equal(r_iso$s[r_iso$tick == 1], c(2L, 1L, 0L, 0L))
+  expect_equal(r_iso$agents$s[r_iso$agents$tick == 1], c(2L, 1L, 0L, 0L))
 })
 
 test_that("#9, #11, #14: abm_move(range = col, when =, to = random_empty / random_cell)", {
@@ -242,17 +242,17 @@ test_that("#9, #11, #14: abm_move(range = col, when =, to = random_empty / rando
   )
   r <- agree(m, go, ticks = 2, seed = 3)
   # Jailed person #1 never moves
-  p1 <- r[r$.group == "people" & r$.id == 17L, ]
+  p1 <- r$agents[r$agents$.group == "people" & r$agents$.id == 17L, ]
   expect_true(all(p1$.cell == 1L))
   # Unjailed movers moved to distinct cells
-  fin_p <- r[r$tick == 2 & r$.group == "people", ]
+  fin_p <- r$agents[r$agents$tick == 2 & r$agents$.group == "people", ]
   expect_equal(length(unique(fin_p$.cell)), 3L)
 
   # random_empty & random_cell
   r_re <- agree(m, abm_go(abm_move(to = "random_empty", when = !jailed)), ticks = 2, seed = 3)
-  expect_equal(length(unique(r_re$.cell[r_re$tick == 2 & r_re$.group == "people"])), 3L)
+  expect_equal(length(unique(r_re$agents$.cell[r_re$agents$tick == 2 & r_re$agents$.group == "people"])), 3L)
   r_rc <- agree(m, abm_go(abm_move(to = "random_cell")), ticks = 1, seed = 3)
-  expect_true(all(r_rc$.cell[r_rc$tick == 1 & r_rc$.group == "people"] %in% 1:16))
+  expect_true(all(r_rc$agents$.cell[r_rc$agents$tick == 1 & r_rc$agents$.group == "people"] %in% 1:16))
 })
 
 test_that("#12: scoped abm_match(..., <steps>) restores outer match cleanly", {
@@ -269,13 +269,13 @@ test_that("#12: scoped abm_match(..., <steps>) restores outer match cleanly", {
     abm_rules(after ~ .partner)
   )
   r <- agree(m, go, ticks = 2, seed = 11)
-  t1 <- r[r$tick == 1, ]
+  t1 <- r$agents[r$agents$tick == 1, ]
   expect_identical(t1$after, t1$p1)
   # Sequence ending on a scoped abm_match() is allowed
   go_end <- abm_go(abm_match(pair = "random", abm_rules(p1 ~ .partner)))
   expect_s3_class(go_end, "abm_go")
   r2 <- agree(m, go_end, ticks = 1, seed = 11)
-  expect_true(all(!is.na(r2$p1[r2$tick == 1])))
+  expect_true(all(!is.na(r2$agents$p1[r2$agents$tick == 1])))
 })
 
 test_that("#15, #16, #18, #19: n() in setup, formula globals, abm_run(until=), list splicing, replicate hint", {
@@ -295,10 +295,10 @@ test_that("#15, #16, #18, #19: n() in setup, formula globals, abm_run(until=), l
 
   # #16 abm_run(until = ~expr) early stopping (including record = "final")
   r_all <- agree(m, go, ticks = 20, seed = 1, until = ~sum(x) <= 25)
-  expect_lt(max(r_all$tick), 20L)
-  expect_true(abm_globals(r_all)$total[[nrow(abm_globals(r_all))]] <= 25)
+  expect_lt(max(r_all$agents$tick), 20L)
+  expect_true(r_all$model$total[[nrow(r_all$model)]] <= 25)
   r_fin <- agree(m, go, ticks = 20, seed = 1, until = ~sum(x) <= 25, record = "final")
-  expect_equal(unique(r_fin$tick), max(r_all$tick))
+  expect_equal(unique(r_fin$agents$tick), max(r_all$agents$tick))
 
   # #19 once-per-session stochastic setup hint
   rm(list = ls(tidyABM:::.setup_hint), envir = tidyABM:::.setup_hint)
@@ -364,7 +364,7 @@ test_that("newly ported grammar options execute natively in Rust (0 declines, 0 
     abm_global(step_tick ~ .tick)
   )
   res_g <- check_native(m_grid, go_grid, ticks = 5L, seed = 42L, until = ~.tick >= 3L)
-  expect_equal(max(res_g$tick), 3L)
+  expect_equal(max(res_g$agents$tick), 3L)
 
   # 2. Continuous space: offset() and forward() with when = and torus/clamp
   m_cont <- abm_setup(

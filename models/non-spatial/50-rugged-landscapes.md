@@ -54,7 +54,7 @@ landscape_search <- function(n_firms = 100, N = 10, K = 0, ticks = 200,
                  form, trial))
   )
   r <- abm_run(m, go, ticks = ticks, seed = seed)
-  f <- r[r$tick == ticks, ]
+  f <- r$agents[r$agents$tick == ticks, ]
   list(fit   = mean(vapply(f$form, fit1, numeric(1), nk = nk)),
        forms = length(unique(vapply(f$form, paste, character(1), collapse = ""))))
 }
@@ -91,7 +91,7 @@ changed on its own.
 
 *Needed no package change, and turned up a bug that did. The landscape, a
 10 × 2^(K+1) table of draws, is the natural thing to hold as a global, and
-`abm_setup(globals = list(nk = ...))` accepted one, but `abm_globals()` then
+`abm_setup(globals = list(nk = ...))` accepted one, but the globals log then
 logged one row per matrix row per tick and quietly corrupted the tick column.
 Globals were assumed to be scalars because the log is a tibble with one row per
 tick. They are now list-columned when they are not, so a lookup table, a

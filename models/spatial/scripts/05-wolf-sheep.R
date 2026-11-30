@@ -54,14 +54,14 @@ run_one <- function(wolf_gain, w = 40, ticks = 400, seed = 1, record = "globals"
     abm_rules(grass     ~ grass | countdown == 0,
               countdown ~ case_when(grass          ~ countdown,
                                     countdown <= 0 ~ regrow,
-                                    TRUE           ~ countdown - 1)),
-    abm_global(n_sheep  ~ sum(.group == "sheep"),
-               n_wolves ~ sum(.group == "wolves")))
+                                    TRUE           ~ countdown - 1)))
 
   abm_run(world, go, ticks = ticks, seed = seed, record = record,
-          progress = FALSE)
+          progress = FALSE,
+          measures = list(n_sheep  = ~sum(.group == "sheep"),
+                          n_wolves = ~sum(.group == "wolves")))
 }
-series <- function(r) abm_globals(r)[-1, ]
+series <- function(r) r$model[-1, ]
 
 cat("40x40 torus, 120 sheep, 40 wolves, 400 ticks\n\n")
 runs <- list()

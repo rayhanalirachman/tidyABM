@@ -65,16 +65,29 @@ go <- abm_go(
 # 3. the run
 result <- abm_run(economy, go, ticks = 1000, seed = 1)
 result
-#> <abm_result> 1000 ticks, 500 agents seen, 500500 rows
+#> <abm_result> 1000 ticks, 500 distinct agents
+#> 
+#> $agents
 #> # A tibble: 500,500 x 4
 #>     tick   .id .group money
 #>    <int> <int> <chr>  <dbl>
 #>  1     0     1 agents   100
 #>  2     0     2 agents   100
 #>  ...
+#> 
+#> $model
+#> # A tibble: 1,001 x 1
+#>     tick
+#>    <int>
+#>  1     0
+#>  2     1
+#>  ...
 ```
 
-`result` is a plain long tibble, so the analysis is ordinary dplyr and ggplot2.
+A result holds two plain tibbles, so the analysis is ordinary dplyr and ggplot2:
+`result$agents` has one row per agent per tick, and `result$model` one row per
+tick with every global and measure. The network and relations at the end of the
+run are read with `abm_edges()` and `abm_relations()`.
 
 The rest of this page is the map. [`vignette("tidyABM")`](https://rayhanalirachman.github.io/tidyABM/articles/tidyABM.html)
 is the walkthrough, and works the same example line by line.
@@ -225,15 +238,14 @@ result <- abm_run(economy, go, ticks = 500, seed = 1,
 ```
 
 Sixty runs, stacked into one result with `.run`, `.rep` and a `step` column in
-front of the ordinary ones. A single run is untouched: no `.run`, no `.rep`, the
-same columns it always returned. One seed covers the whole thing, a seed per run
+front of the ordinary ones in both tables. A single run has no `.run` or `.rep`. One seed covers the whole thing, a seed per run
 being derived from it, so an experiment reproduces at once rather than run by
 run.
 
-A parameter is a global when you pass a built `abm_model`. To sweep `n`,
-`degree`, or `dims` — or to redraw stochastic starting columns and random
-networks on each replicate — pass a *function* `function(...) abm_setup(...)` as
-`model` instead. `abm_run()` also accepts `until = ~expr` to stop early once a
+A parameter is a global, and every run builds its world again with it. To sweep
+`n`, `degree` or `dims`, make it a global and name it in the `abm_setup()` call
+(`abm_agents(n = N)`). Without `abm_setup(seed =)` each run draws its own
+starting columns and random network. `abm_run()` also accepts `until = ~expr` to stop early once a
 population/global condition is reached.
 
 `measures` is how you get numbers out of sixty runs without keeping sixty
@@ -245,15 +257,15 @@ result <- abm_run(economy, go, ticks = 500, seed = 1, reps = 20,
                   record   = "globals",
                   measures = list(gini = ~gini(money), broke = ~mean(money == 0)))
 
-abm_measures(result)
+result$model
 #> # A tibble: 10,020 x 5
 #>    .run  .rep  tick   gini broke
 ```
 
 A measure is an observation, not model state, and that is not a cosmetic
 distinction: writing the same summary with `abm_global()` would put it where
-every rule in the model can read it. A measure goes to `abm_measures()` and
-nowhere else.
+every rule in the model can read it. A measure goes to its column of
+`result$model` and nowhere else.
 
 ## Status
 

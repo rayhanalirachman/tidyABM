@@ -37,7 +37,7 @@ test_that("a match decides who meets whom and writes no agent column", {
   r <- abm_run(m, abm_go(abm_match(pair = "opposite_group", by = .group),
                          abm_rules(x ~ x + partner_y)),
                ticks = 1, seed = 4)
-  expect_setequal(setdiff(names(r), c("tick", ".id", ".group")), c("x", "y"))
+  expect_setequal(setdiff(names(r$agents), c("tick", ".id", ".group")), c("x", "y"))
 })
 
 test_that("role must be a named list of two conditions", {
@@ -129,6 +129,6 @@ test_that("opposite_group leaves an agent with an NA split value out", {
                abm_rules(x ~ coalesce(.partner, -1L)))
   for (s in 1:6) {
     r <- abm_run(m, go, ticks = 1, seed = s)
-    expect_equal(r$x[r$tick == 1], c(2L, 1L, 0L, 0L))
+    expect_equal(r$agents$x[r$agents$tick == 1], c(2L, 1L, 0L, 0L))
   }
 })

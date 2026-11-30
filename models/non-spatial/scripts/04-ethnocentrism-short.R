@@ -24,7 +24,7 @@ go <- abm_go(
 
 result <- abm_run(ethno, go, ticks = 30, seed = 4)
 
-series <- do.call(rbind, lapply(split(result, result$tick), function(d)
+series <- do.call(rbind, lapply(split(result$agents, result$agents$tick), function(d)
   data.frame(tick = d$tick[1], n = nrow(d),
              coop = mean(d$strategy == "cooperate"),
              red  = mean(d$tag == "red"))))

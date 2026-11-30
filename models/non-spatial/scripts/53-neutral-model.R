@@ -41,10 +41,10 @@ if (sys.nframe() == 0L) {
          c(2000, 0.0025)), function(par) {
       n <- par[1]; mu <- par[2]
       r <- neutral(n = n, mu = mu, ticks = 3000, seed = 1)
-      late <- r[r$tick > 2000, ]
+      late <- r$agents[r$agents$tick > 2000, ]
       k <- mean(tapply(late$variant, late$tick, function(v) length(unique(v))))
       cat(sprintf("%6d %8.4f %10.1f %10.1f %10.2f\n", n, mu, k,
-                  ewens_k(n, mu), ccdf_slope(r)))
+                  ewens_k(n, mu), ccdf_slope(r$agents)))
       data.frame(n = n, mu = mu, observed = k, ewens = ewens_k(n, mu))
     }))
 

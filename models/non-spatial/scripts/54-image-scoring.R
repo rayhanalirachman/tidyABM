@@ -49,10 +49,11 @@ image_scoring <- function(n = 100, q = 0.5, rounds = 60, gens = 60,
                             prob = payoff - min(payoff) + 1e-6)),
     abm_rules(k ~ ifelse(runif(n()) < mu, sample(-5:6, n(), replace = TRUE),
                          k[pick])),
-    abm_rules(payoff ~ 0, view ~ lapply(seq_len(n()), function(i) rep(0, n()))),
-    abm_global(mean_k ~ mean(k), coop ~ mean(k <= 0))
+    abm_rules(payoff ~ 0, view ~ lapply(seq_len(n()), function(i) rep(0, n())))
   )
-  abm_run(m, go, ticks = gens, seed = seed)
+  abm_run(m, go, ticks = gens, seed = seed,
+          measures = list(mean_k = ~mean(k),
+                          coop   = ~mean(k <= 0)))
 }
 if (sys.nframe() == 0L) {
   # takes the observation probabilities as command-line arguments, so the sweep
@@ -66,7 +67,7 @@ if (sys.nframe() == 0L) {
   sweep <- do.call(rbind, lapply(qs, function(q) {
     o <- rowMeans(vapply(1:3, function(s) {
       r <- image_scoring(q = q, rounds = 40, gens = 40, seed = s)
-      g <- abm_globals(r); g <- g[g$tick > 15, ]
+      g <- r$model; g <- g[g$tick > 15, ]
       c(mean(g$mean_k), mean(g$coop))
     }, numeric(2)))
     cat(sprintf("%6.2f %10.2f %14.3f\n", q, o[1], o[2]))

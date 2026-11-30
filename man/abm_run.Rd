@@ -38,7 +38,7 @@ its world again: with \code{\link[=abm_setup]{abm_setup()}}'s \code{seed} they s
 population and differ in what the run draws; without it they draw their own.}
 
 \item{measures}{Optional named list of one-sided formulas, each evaluated over
-the whole population once per tick and recorded with \code{\link[=abm_measures]{abm_measures()}}. A
+the whole population once per tick and recorded as a column of \verb{$model}. A
 measure cannot be read by any step. See \emph{Measures} below.}
 
 \item{checks}{Optional named list of one-sided formulas, evaluated like
@@ -58,8 +58,9 @@ the details above on why a random starting population also needs
 
 \item{record}{Which ticks' populations to keep. \code{"all"} (the default) keeps
 every one; a positive whole number keeps every \code{record}-th tick, plus tick 0
-and the last; \code{"final"} keeps only the last; \code{"globals"} keeps none. Globals
-are recorded every tick whatever this says, since they are one row each. A
+and the last; \code{"final"} keeps only the last; \code{"globals"} keeps none, leaving
+\verb{$agents} without rows. \verb{$model} is recorded every tick whatever this says,
+since it is one row each. A
 model whose population grows needs this: recording every agent of every tick
 is what makes such a run die of memory rather than merely take a while. It
 applies to each run, so its cost multiplies by how many there are.}
@@ -91,10 +92,12 @@ packages, \code{tidyABM} options and global workspace, which costs a second or
 two to start.}
 }
 \value{
-An \code{abm_result}: a tibble of one row per agent per tick, carrying
-the run's globals, measures and final network as attributes. With several
-agent groups the tibble holds the union of their columns, so a column one
-group does not have is \code{NA} on the other group's rows.
+An \code{abm_result} holding two tibbles. \verb{$agents} has one row per agent
+per recorded tick; with several agent groups it holds the union of their
+columns, so a column one group does not have is \code{NA} on the other group's
+rows. \verb{$model} has one row per tick and one column per global and measure;
+a global that is not a single value is a list column. The final network and
+relations are read with \code{\link[=abm_edges]{abm_edges()}} and \code{\link[=abm_relations]{abm_relations()}}.
 }
 \description{
 \code{abm_run()} is the last of the three functions a model is made of --
@@ -103,11 +106,11 @@ takes the model and the behavioural block, replays the block \code{ticks} times,
 and records the whole population after every tick.
 }
 \details{
-The result is one long tibble, \code{tick}, \code{.id}, \code{.group}, then every agent
-column, which is what you want for plotting and summarising. Tick 0 is the
-state produced by \code{\link[=abm_setup]{abm_setup()}}, before any step has run, so a run of \code{n}
-ticks returns \code{n + 1} snapshots. Global values are recorded alongside and
-are available with \code{\link[=abm_globals]{abm_globals()}}.
+The result holds two tables, which is what you want for plotting and
+summarising. \verb{$agents} is one long tibble, \code{tick}, \code{.id}, \code{.group}, then
+every agent column. \verb{$model} is one row per tick: every global and every
+measure. Tick 0 is the state produced by \code{\link[=abm_setup]{abm_setup()}}, before any step has
+run, so a run of \code{n} ticks returns \code{n + 1} snapshots.
 
 Agent-based models are stochastic, so \code{seed} is a first-class argument
 rather than something to arrange yourself: it makes the run reproducible
@@ -140,10 +143,9 @@ every combination of them. \code{reps} repeats each of those combinations.
 }\if{html}{\out{</div>}}
 
 is sixty runs. Their results come back stacked into one \code{abm_result}, with
-\code{.run}, \code{.rep} and one column per parameter in front of the ordinary columns,
-and \code{\link[=abm_globals]{abm_globals()}}, \code{\link[=abm_measures]{abm_measures()}} and \code{\link[=abm_edges]{abm_edges()}} carry the same
-identifying columns. A single run is left exactly as it was: no \code{.run}, no
-\code{.rep}, and the same columns the function has always returned.
+\code{.run}, \code{.rep} and one column per parameter in front of the ordinary columns
+of \verb{$agents} and \verb{$model}, and \code{\link[=abm_edges]{abm_edges()}} and \code{\link[=abm_relations]{abm_relations()}} carry the
+same identifying columns. A single run has no \code{.run} or \code{.rep}.
 
 A parameter is a global, and only a global. To sweep \code{n}, \code{\link[=abm_network]{abm_network()}}'s
 \code{degree} or a space's \code{dims}, make it a global and name it where
@@ -213,11 +215,11 @@ population size -- and must collapse to one value.
 
 A measure is an observation, not model state, and the difference is not
 cosmetic: writing the same summary with \code{\link[=abm_global]{abm_global()}} would put it where
-every rule in the model can read it. A measure is written to the table
-\code{\link[=abm_measures]{abm_measures()}} returns and to nowhere else, so nothing in the model can see
-it. Together with \code{record = "globals"} this is what makes a sweep affordable:
-the whole trajectory of every run, at a few thousand rows rather than a few
-million.
+every rule in the model can read it. A measure is written to its column of
+\verb{$model} and to nowhere else, so nothing in the model can see it. A measure
+cannot share a name with a global or a parameter. Together with
+\code{record = "globals"} this is what makes a sweep affordable: the whole
+trajectory of every run, at a few thousand rows rather than a few million.
 }
 
 \section{Checks}{
@@ -256,5 +258,5 @@ result
 many <- abm_run(economy, go, ticks = 10, reps = 10, seed = 1,
                 record = "globals",
                 measures = list(richest = ~max(money)))
-abm_measures(many)
+many$model
 }

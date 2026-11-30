@@ -36,7 +36,7 @@ test_that("R steps between native steps are called back, record and measures as 
     expect_engines_agree(m, go, ticks = 12, seed = 2, record = rec,
                          measures = list(mx = ~max(x)), checks = list(ok = ~tot >= 0),
                          what = paste("mixed, record", rec))
-  }
+  }$agents
   run_in("rust", m, go, ticks = 12, seed = 2)
   expect_gt(loop_stats()[["r_calls"]], 0)
 })
@@ -51,10 +51,10 @@ test_that("a declined drawing step is replayed from the saved .Random.seed", {
   expect_identical(got, ref)
   expect_gt(loop_stats()[["declined"]], 0)
   withr::local_seed(1)
-  run_in("r", m, go, ticks = 4, seed = NULL) |> suppressWarnings()
+  run_in("r", m, go, ticks = 4, seed = NULL)$agents |> suppressWarnings()
   s_r <- rng_get()
   withr::local_seed(1)
-  run_in("rust", m, go, ticks = 4, seed = NULL) |> suppressWarnings()
+  run_in("rust", m, go, ticks = 4, seed = NULL)$agents |> suppressWarnings()
   expect_identical(rng_get(), s_r)
 })
 
@@ -71,7 +71,7 @@ test_that("shapes the loop leaves to R give the R engine's result", {
   )
   for (nm in names(cases)) {
     expect_engines_agree(m, cases[[nm]], ticks = 5, seed = 3, what = nm)
-  }
+  }$agents
 })
 
 test_that("errors inside the loop are reported as the R engine reports them", {
@@ -124,7 +124,7 @@ test_that("ticks logged natively (FR9) give R's globals table", {
                abm_rules(x ~ x * 0.9 + runif(n())))
   for (rec in list("final", "globals", 4L, "all")) {
     expect_engines_agree(m, go, ticks = 9, seed = 2, record = rec, what = paste("FR9", rec))
-  }
+  }$agents
   later <- abm_go(abm_rules(x ~ x + 1), abm_global(newg ~ if_else(sum(x) > 30, 1, 0)))
   expect_engines_agree(m, later, ticks = 6, seed = 1, record = "final", what = "FR9 later")
 })
@@ -429,12 +429,12 @@ test_that("FR9b: measures and checks compiled natively give R's tables and error
   m <- abm_setup(agents = list(a = abm_agents(n = 20, x = ~runif(n)), b = abm_agents(n = 5, x = 1)),
                  globals = list(tot = 0), seed = 3)
   go <- abm_go(abm_rules(x ~ x * 1.1), abm_global(tot ~ sum(x)))
-  ms <- list(mx = ~max(x), tot = ~tot * 2, n = ~n(), q = ~quantile(x, 0.5))
+  ms <- list(mx = ~max(x), tot2 = ~tot * 2, n = ~n(), q = ~quantile(x, 0.5))
   ck <- list(pos = ~all(x > 0), small = ~tot < 1e6)
   for (rec in list("final", "globals", 3L)) {
     expect_engines_agree(m, go, ticks = 8, seed = 1, record = rec, measures = ms, checks = ck,
                          what = paste("FR9b", rec))
-  }
+  }$agents
   fails <- list(late = ~tot < 30)
   err <- function(e) tryCatch(run_in(e, m, go, ticks = 20, seed = 1, record = "final",
                                      checks = fails), error = identity)

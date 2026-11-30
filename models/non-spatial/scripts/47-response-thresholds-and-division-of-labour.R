@@ -89,8 +89,8 @@ if (sys.nframe() == 0L) {
   for (cs in list(c(500, 500), c(50, 5000))) {
     out <- lapply(1:5, function(s) {
       r <- dol(castes = cs, seed = s)
-      late <- r[r$tick > 1500, ]
-      g <- abm_globals(r); g <- g[g$tick > 1500, ]
+      late <- r$agents[r$agents$tick > 1500, ]
+      g <- r$model; g <- g[g$tick > 1500, ]
       c(mean(late$task == 1), mean(late$task == 2),
         mean(vapply(g$s, function(v) v[["1"]], numeric(1))))
     })
@@ -102,7 +102,7 @@ if (sys.nframe() == 0L) {
   cat("\nwho does the work, two castes (theta = 50 or 5000 per task)\n")
   cat(sprintf("%-14s %10s %10s\n", "theta on task", "1", "2"))
   r <- dol(castes = c(50, 5000), seed = 2)
-  late <- r[r$tick > 1500, ]
+  late <- r$agents[r$agents$tick > 1500, ]
   for (th in c(50, 5000)) {
     cat(sprintf("%-14d %10.3f %10.3f\n", th,
                 mean(late$task[late$theta_1 == th] == 1),
@@ -120,8 +120,8 @@ if (sys.nframe() == 0L) {
   r_fig <- dol(castes = c(500, 500), seed = 1)
   d <- do.call(rbind, lapply(1:2, function(k) data.frame(
     task = paste("task", k),
-    tick = sort(unique(r_fig$tick)),
-    share = as.numeric(tapply(r_fig$task == k, r_fig$tick, mean)))))
+    tick = sort(unique(r_fig$agents$tick)),
+    share = as.numeric(tapply(r_fig$agents$task == k, r_fig$agents$tick, mean)))))
 
   fig <- ggplot(d, aes(tick, share, colour = task)) +
     geom_hline(yintercept = 1 / 3, linetype = "dashed", colour = "grey50") +

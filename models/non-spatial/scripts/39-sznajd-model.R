@@ -42,11 +42,11 @@ sznajd <- function(n = 16, p_up = 0.5, ticks = 300, seed = 1) {
     # the persuasion itself: outward, to everyone the pair touches
     abm_tell(spin ~ spin, to = "neighbours", when = speaking),
 
-    abm_rules(speaking ~ FALSE, .scope = "population"),
-    abm_global(up ~ mean(spin > 0))
+    abm_rules(speaking ~ FALSE, .scope = "population")
   )
 
-  abm_globals(abm_run(m, go, ticks = ticks, seed = seed))$up
+  abm_run(m, go, ticks = ticks, seed = seed,
+          measures = list(up = ~mean(spin > 0)))$model$up
 }
 
 if (sys.nframe() == 0L) {

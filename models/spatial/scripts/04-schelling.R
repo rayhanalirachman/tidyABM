@@ -15,7 +15,8 @@ schelling <- function(tol, w = 51, vacancy = 0.10, minority = 0.30, seed = 6) {
     agents = abm_agents(
       occ  = ~sample(c(rep(TRUE, n_occ), rep(FALSE, n - n_occ))),
       type = ~if_else(occ, sample(c("A", "B"), n, TRUE, c(1 - minority, minority)),
-                      NA_character_)),
+                      NA_character_),
+      same = NA_real_, unhappy = FALSE),
     space = abm_space(type = "grid", dims = c(w, w),
                       diagonals = TRUE, torus = TRUE),
     globals = list(tol = tol), seed = seed)
@@ -29,13 +30,13 @@ go <- abm_go(
     type ~ if_else(!occ & !is.na(partner_type), partner_type,
                    if_else(unhappy, NA_character_, type)),
     occ  ~ case_when(!occ & !is.na(partner_type) ~ TRUE,
-                     unhappy ~ FALSE, TRUE ~ occ)),
-  abm_global(seg ~ mean(same, na.rm = TRUE),
-             unhappy_n ~ sum(unhappy, na.rm = TRUE)))
+                     unhappy ~ FALSE, TRUE ~ occ)))
 
 run_one <- function(tol, ticks = 100, seed = 6) {
-  g <- abm_globals(abm_run(schelling(tol, seed = seed), go, ticks = ticks,
-                           seed = seed, record = "globals", progress = FALSE))
+  g <- abm_run(schelling(tol, seed = seed), go, ticks = ticks,
+               seed = seed, record = "globals", progress = FALSE,
+               measures = list(seg       = ~mean(same, na.rm = TRUE),
+                               unhappy_n = ~sum(unhappy, na.rm = TRUE)))$model
   c(start = g$seg[2], end = g$seg[nrow(g)], unhappy = g$unhappy_n[nrow(g)])
 }
 

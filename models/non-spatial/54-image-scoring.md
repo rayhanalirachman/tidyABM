@@ -61,10 +61,11 @@ image_scoring <- function(n = 100, q = 0.5, rounds = 60, gens = 60,
                             prob = payoff - min(payoff) + 1e-6)),
     abm_rules(k ~ ifelse(runif(n()) < mu, sample(-5:6, n(), replace = TRUE),
                          k[pick])),
-    abm_rules(payoff ~ 0, view ~ lapply(seq_len(n()), function(i) rep(0, n()))),
-    abm_global(mean_k ~ mean(k), coop ~ mean(k <= 0))
+    abm_rules(payoff ~ 0, view ~ lapply(seq_len(n()), function(i) rep(0, n())))
   )
-  abm_run(m, go, ticks = gens, seed = seed)
+  abm_run(m, go, ticks = gens, seed = seed,
+          measures = list(mean_k = ~mean(k),
+                          coop   = ~mean(k <= 0)))
 }
 
 result <- image_scoring(q = 0.1, rounds = 40, gens = 40)

@@ -15,14 +15,14 @@ go <- abm_go(
 
 result <- abm_run(economy, go, ticks = 1000, seed = 1)
 
-start <- result$money[result$tick == 0]
-final <- result$money[result$tick == 1000]
+start <- result$agents$money[result$agents$tick == 0]
+final <- result$agents$money[result$agents$tick == 1000]
 
 cat("500 agents, $100 each, 1000 ticks\n\n")
 cat(sprintf("%-8s %7s %7s %7s %7s %7s\n", "tick", "min", "p25", "median",
             "p90", "max"))
 for (t in c(0, 10, 100, 1000)) {
-  m <- result$money[result$tick == t]
+  m <- result$agents$money[result$agents$tick == t]
   cat(sprintf("%-8d %7.0f %7.0f %7.0f %7.0f %7.0f\n", t, min(m),
               quantile(m, 0.25), median(m), quantile(m, 0.90), max(m)))
 }

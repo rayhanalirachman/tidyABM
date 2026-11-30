@@ -90,13 +90,12 @@ zi_market <- function(constrained = TRUE, n_each = 12, rounds = 25,
     abm_tell(traded ~ TRUE, price ~ trade_price,
              to = buyer_id,  when = .id == seller_id),
     abm_tell(traded ~ TRUE, price ~ trade_price,
-             to = seller_id, when = .id == buyer_id),
-
-    abm_global(volume ~ sum(traded) / 2)
+             to = seller_id, when = .id == buyer_id)
   )
 
-  r <- abm_run(m, shout, ticks = rounds, seed = seed)
-  final <- r[r$tick == max(r$tick), ]
+  r <- abm_run(m, shout, ticks = rounds, seed = seed,
+               measures = list(volume = ~sum(traded) / 2))
+  final <- r$agents[r$agents$tick == max(r$agents$tick), ]
 
   b <- final[final$.group == "buyers"  & final$traded, ]
   s <- final[final$.group == "sellers" & final$traded, ]

@@ -48,18 +48,18 @@ cat("N = 24, T=5 R=3 P=1 S=0, 400 ticks; average payoff = score / games\n\n")
 
 cd <- pdn_run(half("cooperate", "defect"))
 cat(sprintf("cooperate vs defect      defect %.2f, cooperate %.2f\n",
-            avg(cd, "defect", 400), avg(cd, "cooperate", 400)))
+            avg(cd$agents, "defect", 400), avg(cd$agents, "cooperate", 400)))
 
 tc <- pdn_run(half("tit-for-tat", "cooperate"))
 cat(sprintf("tit-for-tat vs cooperate TFT %.2f, cooperate %.2f\n",
-            avg(tc, "tit-for-tat", 400), avg(tc, "cooperate", 400)))
+            avg(tc$agents, "tit-for-tat", 400), avg(tc$agents, "cooperate", 400)))
 
 td <- pdn_run(half("tit-for-tat", "defect"))
 cat("tit-for-tat vs defect\n")
 cat(sprintf("  %-8s %8s %8s\n", "tick", "defect", "TFT"))
 for (t in c(5, 20, 100, 400)) {
-  cat(sprintf("  %-8d %8.2f %8.2f\n", t, avg(td, "defect", t),
-              avg(td, "tit-for-tat", t)))
+  cat(sprintf("  %-8d %8.2f %8.2f\n", t, avg(td$agents, "defect", t),
+              avg(td$agents, "tit-for-tat", t)))
 }
 
 all6 <- pdn_run(rep(c("random", "cooperate", "defect", "tit-for-tat",
@@ -67,7 +67,7 @@ all6 <- pdn_run(rep(c("random", "cooperate", "defect", "tit-for-tat",
 cat("\nall six strategies together, tick 400\n")
 for (s in c("unforgiving", "tit-for-tat", "defect", "unknown", "random",
             "cooperate")) {
-  cat(sprintf("  %-14s %6.2f\n", s, avg(all6, s, 400)))
+  cat(sprintf("  %-14s %6.2f\n", s, avg(all6$agents, s, 400)))
 }
 cat("\nOne honest difference from NetLogo: there, agents wander a 441-patch world\n")
 cat("and meet sparsely, so opponents recur rarely. Here everyone is paired\n")
@@ -83,10 +83,10 @@ library(ggplot2)
 .file <- grep("^--file=", commandArgs(), value = TRUE)
 source(file.path(dirname(sub("^--file=", "", c(.file, "x")[1])), "../../fig_file.R"))
 
-ticks <- sort(unique(td$tick)); ticks <- ticks[ticks > 0]
+ticks <- sort(unique(td$agents$tick)); ticks <- ticks[ticks > 0]
 d <- do.call(rbind, lapply(c("defect", "tit-for-tat"), function(s)
   data.frame(strategy = s, tick = ticks,
-             payoff = vapply(ticks, function(t) avg(td, s, t), numeric(1)))))
+             payoff = vapply(ticks, function(t) avg(td$agents, s, t), numeric(1)))))
 
 p <- ggplot(d, aes(tick, payoff, colour = strategy)) +
   geom_line(linewidth = 0.7) +

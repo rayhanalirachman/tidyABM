@@ -75,14 +75,16 @@ beer_game <- function(weeks = 50, demand_before = 4, demand_after = 8,
     abm_rules(orders_in ~ 0),
     abm_tell(orders_in ~ order_sent, to = up, when = !is.na(up)),
     # the factory brews its own order rather than passing it on
-    abm_rules(ship_in2 ~ ship_in2 + order_sent, when = idx == 4L),
-
-    abm_global(o1 ~ order_sent[1], o2 ~ order_sent[2],
-               o3 ~ order_sent[3], o4 ~ order_sent[4],
-               i1 ~ inventory[1] - backlog[1], i4 ~ inventory[4] - backlog[4])
+    abm_rules(ship_in2 ~ ship_in2 + order_sent, when = idx == 4L)
   )
 
-  abm_globals(abm_run(m, go, ticks = weeks, seed = seed))
+  abm_run(m, go, ticks = weeks, seed = seed,
+          measures = list(o1 = ~order_sent[1],
+                          o2 = ~order_sent[2],
+                          o3 = ~order_sent[3],
+                          o4 = ~order_sent[4],
+                          i1 = ~inventory[1] - backlog[1],
+                          i4 = ~inventory[4] - backlog[4]))$model
 }
 
 if (sys.nframe() == 0L) {

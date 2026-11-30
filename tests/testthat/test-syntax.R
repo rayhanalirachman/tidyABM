@@ -153,7 +153,7 @@ test_that("a quoted condition is refused with the unquoted form", {
                class = "tidyABM_bad_condition")
   # a numeric condition still coerces as it always did
   r <- abm_run(m, abm_go(abm_death(when = x)), ticks = 1)
-  expect_equal(sum(r$tick == 1), 0)
+  expect_equal(sum(r$agents$tick == 1), 0)
 })
 
 test_that("opposite_group checks its two values among the agents taking part", {
@@ -163,7 +163,7 @@ test_that("opposite_group checks its two values among the agents taking part", {
   go <- abm_go(abm_match(pair = "opposite_group", by = side, eligible = side != "none"),
                abm_rules(x ~ 1))
   r <- abm_run(m, go, ticks = 1, seed = 1)
-  expect_equal(r$x[r$tick == 1], c(1, 1, 0, 1, 1, 0))
+  expect_equal(r$agents$x[r$agents$tick == 1], c(1, 1, 0, 1, 1, 0))
   # three values among the participants is still an error
   go3 <- abm_go(abm_match(pair = "opposite_group", by = side), abm_rules(x ~ 1))
   e <- expect_error(abm_run(m, go3, ticks = 1), class = "tidyABM_bad_by")

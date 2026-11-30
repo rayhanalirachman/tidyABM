@@ -39,7 +39,7 @@ landscape_search <- function(n_firms = 100, N = 10, K = 0, ticks = 200,
                  form, trial))
   )
   r <- abm_run(m, go, ticks = ticks, seed = seed)
-  f <- r[r$tick == ticks, ]
+  f <- r$agents[r$agents$tick == ticks, ]
   list(fit   = mean(vapply(f$form, fit1, numeric(1), nk = nk)),
        forms = length(unique(vapply(f$form, paste, character(1), collapse = ""))))
 }

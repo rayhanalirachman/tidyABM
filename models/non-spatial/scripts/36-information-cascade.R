@@ -29,7 +29,7 @@ result <- abm_run(setup, go, ticks = 1, seed = 1, reps = 400,
                   measures = list(share_A = ~mean(decision == "A")),
                   record   = "globals")
 
-sweep <- abm_measures(result) |>
+sweep <- result$model |>
   filter(tick == 1) |>
   summarise(observed = mean(share_A > 0.5), .by = p) |>
   mutate(bhw = p^2 / (p^2 + (1 - p)^2))

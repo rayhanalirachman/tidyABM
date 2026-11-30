@@ -62,6 +62,7 @@ abm_view_lattice <- function(result, fill = NULL, file = NULL, agents = FALSE,
                              labels = NULL, fill_colours = NULL,
                              agent_colours = NULL, mark_colours = NULL,
                              fps = 8) {
+  if (inherits(result, "abm_result")) result <- result$agents
   fill <- rlang::enquo(fill)
   colour <- rlang::enquo(colour)
   mark <- rlang::enquo(mark)

@@ -33,8 +33,8 @@ virus_model <- function(n = 80, degree = 6, seed = 1) {
 }
 
 test_that("resistance is what turns an endemic virus into a burnt-out one", {
-  sis <- abm_globals(abm_run(virus_model(), virus_go(0), ticks = 400, seed = 1))
-  sir <- abm_globals(abm_run(virus_model(), virus_go(1), ticks = 400, seed = 1))
+  sis <- abm_run(virus_model(), virus_go(0), ticks = 400, seed = 1)$model
+  sir <- abm_run(virus_model(), virus_go(1), ticks = 400, seed = 1)$model
   # SIS: nobody ever becomes resistant and the virus stays
   expect_equal(max(sis$resistant, na.rm = TRUE), 0)
   expect_gt(sis$infected[nrow(sis)], 0.5)
@@ -49,11 +49,11 @@ cascade_final <- function(z, phi = 0.18, n = 800, seed = 1, ticks = 40) {
   m <- abm_setup(agents = abm_agents(n = n, on = ~seq_len(n) == 1L, share = 0),
                  network = abm_network(type = "poisson", degree = z),
                  seed = seed)
-  g <- abm_globals(abm_run(m, abm_go(
+  g <- abm_run(m, abm_go(
     abm_neighbours(share ~ mean(on)),
     abm_rules(on ~ on | coalesce(share, 0) >= phi),
     abm_global(active ~ mean(on))
-  ), ticks = ticks, seed = seed))
+  ), ticks = ticks, seed = seed)$model
   g$active[nrow(g)]
 }
 
@@ -73,14 +73,14 @@ sznajd_run <- function(n = 14, p_up = 0.5, ticks = 250, seed = 1) {
     agents = abm_agents(n = n, spin = ~ifelse(runif(n) < p_up, 1L, -1L),
                         speaking = FALSE),
     network = abm_network(type = "ring", degree = 2), seed = seed)
-  abm_globals(abm_run(m, abm_go(
+  abm_run(m, abm_go(
     abm_match(pair = "network", eligible = seq_len(n()) == sample.int(n(), 1)),
     abm_rules(speaking ~ !is.na(.partner) & spin == partner_spin),
     abm_tell(speaking ~ TRUE, to = .partner, when = speaking),
     abm_tell(spin ~ spin, to = "neighbours", when = speaking),
     abm_rules(speaking ~ FALSE, .scope = "population"),
     abm_global(up ~ mean(spin > 0))
-  ), ticks = ticks, seed = seed))$up
+  ), ticks = ticks, seed = seed)$model$up
 }
 
 test_that("outflow dynamics reach consensus and favour the larger camp", {
@@ -97,7 +97,7 @@ test_that("the naming game converges on exactly one shared name", {
   n <- 30
   m <- abm_setup(agents = abm_agents(n = n, inventory = ~vector("list", n),
                                      utterance = NA_integer_), seed = 1)
-  g <- abm_globals(abm_run(m, abm_go(
+  g <- abm_run(m, abm_go(
     abm_match(pair = "random", role = list(speaker = TRUE, hearer = TRUE)),
     abm_rules(utterance ~ {
       s <- which(.role == "speaker")[[1]]
@@ -113,7 +113,7 @@ test_that("the naming game converges on exactly one shared name", {
     }),
     abm_global(words ~ sum(lengths(inventory)),
                distinct_names ~ length(unique(unlist(inventory))))
-  ), ticks = 400, seed = 1))
+  ), ticks = 400, seed = 1)$model
   expect_equal(g$distinct_names[nrow(g)], 1L)
   expect_equal(g$words[nrow(g)], 30L)          # one name each, no more
   expect_gt(max(g$words, na.rm = TRUE), 2 * 30L)  # but it grew a lot on the way
@@ -131,7 +131,7 @@ mg_volatility <- function(n = 51, m_mem = 5, s = 2, ticks = 800, seed = 1) {
       score = ~lapply(seq_len(n), function(i) numeric(s)),
       action = 0L),
     globals = list(history = 1L, attendance = 0L), seed = seed)
-  g <- abm_globals(abm_run(mg, abm_go(
+  g <- abm_run(mg, abm_go(
     abm_rules(action ~ vapply(seq_along(strategies), function(i)
       as.integer(strategies[[i]][history, which.max(score[[i]])]), integer(1))),
     abm_global(attendance ~ sum(action)),
@@ -142,7 +142,7 @@ mg_volatility <- function(n = 51, m_mem = 5, s = 2, ticks = 800, seed = 1) {
     }),
     abm_global(history ~ (bitwAnd(history - 1L, 2L^(m_mem - 1) - 1L) * 2L +
                             as.integer(attendance < n() / 2)) + 1L)
-  ), ticks = ticks, seed = seed))
+  ), ticks = ticks, seed = seed)$model
   a <- 2 * g$attendance[g$tick > ticks / 2] - n
   stats::var(a) / n
 }
@@ -158,13 +158,13 @@ test_that("the minority game beats chance near alpha_c and loses badly below it"
 kirman_run <- function(n = 40, epsilon, delta = 0.05, ticks = 1500, seed = 1) {
   m <- abm_setup(agents = abm_agents(n = n, at_a = ~seq_len(n) <= n %/% 2),
                  seed = seed)
-  abm_globals(abm_run(m, abm_go(
+  abm_run(m, abm_go(
     abm_match(pair = "one_of"),
     abm_rules(at_a ~ dplyr::case_when(runif(n()) < epsilon ~ !at_a,
                                       runif(n()) < delta   ~ partner_at_a,
                                       TRUE                 ~ at_a)),
     abm_global(share_a ~ mean(at_a))
-  ), ticks = ticks, seed = seed))$share_a
+  ), ticks = ticks, seed = seed)$model$share_a
 }
 
 test_that("herding turns on when epsilon (n - 1) / delta drops below one", {
@@ -230,7 +230,7 @@ zi_efficiency <- function(constrained, n_each = 8, rounds = 20, max_price = 200,
              when = .id == buyer_id)
   ), ticks = rounds, seed = seed)
 
-  f <- r[r$tick == max(r$tick), ]
+  f <- r$agents[r$agents$tick == max(r$agents$tick), ]
   b <- f[f$.group == "buyers" & f$traded, ]
   s <- f[f$.group == "sellers" & f$traded, ]
   (sum(b$value - b$price) + sum(s$price - s$cost)) / best
@@ -264,7 +264,7 @@ test_that("two shops meet in the middle and the buyers pay for it", {
     list(abm_rules(x ~ if_else(customers > base, x, x_old),
                    .scope = "population"))))
   r <- abm_run(m, go, ticks = 250, seed = 1)
-  pos <- r$x[r$tick == 250 & r$.group == "shops"]
+  pos <- r$agents$x[r$agents$tick == 250 & r$agents$.group == "shops"]
   expect_lt(abs(mean(pos) - 50), 4)     # the midpoint
   expect_lt(diff(range(pos)), 4)        # and back to back
 })
@@ -279,7 +279,7 @@ beer_orders <- function(beta, weeks = 60, target = 17, alpha = 0.26) {
                         ship_in1 = 4, ship_in2 = 4, order_sent = 4,
                         want = 0, shipped = 0, supply_line = 0),
     globals = list(week = 0L, demand = 4))
-  abm_globals(abm_run(m, abm_go(
+  abm_run(m, abm_go(
     abm_global(week ~ week + 1L),
     abm_global(demand ~ if (week >= 5) 8 else 4),
     abm_rules(inventory ~ inventory + ship_in1, ship_in1 ~ ship_in2,
@@ -298,7 +298,7 @@ beer_orders <- function(beta, weeks = 60, target = 17, alpha = 0.26) {
     abm_rules(ship_in2 ~ if_else(idx == 4L, ship_in2 + order_sent, ship_in2)),
     abm_global(o1 ~ order_sent[1], o2 ~ order_sent[2], o3 ~ order_sent[3],
                o4 ~ order_sent[4])
-  ), ticks = weeks, seed = 1))
+  ), ticks = weeks, seed = 1)$model
 }
 
 test_that("a one-off step in demand amplifies up the chain", {

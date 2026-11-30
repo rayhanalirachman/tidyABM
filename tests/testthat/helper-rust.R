@@ -72,7 +72,7 @@ expect_engines_agree <- function(..., what = "model") {
     expect(identical(got, ref),
            paste0(what, ": engine \"", engine, "\" differs from \"r\" on ", rust_platform(),
                   "; ", diff_where(ref, got) %||% "?"))
-    for (a in c("globals", "measures", "network", "relations")) {
+    for (a in c("network", "relations")) {
       expect(identical(attr(got, a), attr(ref, a)), paste(what, engine, a))
     }
     expect_identical(rng_get(), seed_r, label = paste(what, engine, ".Random.seed after"))

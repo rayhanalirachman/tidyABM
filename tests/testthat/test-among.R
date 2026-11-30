@@ -9,7 +9,7 @@ test_that("among restricts who may be picked, eligible who takes part", {
     abm_tell(custom ~ 1, to = .partner, when = .group == "buyers",
              .resolve = "sum")
   ), ticks = 1, seed = 1)
-  shops <- r[r$tick == 1 & r$.group == "shops", ]
+  shops <- r$agents[r$agents$tick == 1 & r$agents$.group == "shops", ]
   expect_equal(shops$custom, c(3, 3, 3))
 })
 
@@ -19,7 +19,7 @@ test_that("one_of only ever draws a candidate", {
   r <- abm_run(m, abm_go(abm_match(pair = "one_of", among = side == "b"),
                          abm_rules(got ~ partner_side)),
                ticks = 1, seed = 1)
-  expect_true(all(r$got[r$tick == 1] == "b"))
+  expect_true(all(r$agents$got[r$agents$tick == 1] == "b"))
 })
 
 test_that("among is refused by the modes that cannot use it", {
@@ -43,7 +43,7 @@ test_that("a per-chooser among reads a set-valued column with %in%", {
                                      among = !!among),
                            abm_rules(pick ~ .partner, .scope = "population")),
                  ticks = 1, seed = 1)
-    r$pick[r$tick == 1 & r$.group == "hh"]
+    r$agents$pick[r$agents$tick == 1 & r$agents$.group == "hh"]
   }
 
   expect_true(all(picked(rlang::quo(.group == "f" & .id %in% own_sellers))

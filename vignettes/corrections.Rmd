@@ -47,7 +47,7 @@ short_go <- abm_go(
 
 short <- abm_run(short_pop, short_go, ticks = 40, seed = 2)
 
-tail(abm_globals(short)$last_attendance, 12)
+tail(short$model$last_attendance, 12)
 ```
 
 Everybody goes, then nobody goes, forever. With a single shared forecast the
@@ -119,7 +119,7 @@ farol <- function(n_strat = 10, setup_seed = 1, ticks = 300, memory = 5) {
   abm_run(m, go, ticks = ticks, record = "globals")
 }
 
-attendance <- abm_globals(farol())$attendance[-(1:101)]
+attendance <- farol()$model$attendance[-(1:101)]
 c(mean = round(mean(attendance), 1), sd = round(sd(attendance), 1),
   min = min(attendance), max = max(attendance),
   distinct = length(unique(attendance)))
@@ -142,7 +142,7 @@ with and the history they start from, and nothing in the tick draws a random
 number.
 
 ```{r}
-tail(abm_globals(farol(n_strat = 1))$attendance, 8)
+tail(farol(n_strat = 1)$model$attendance, 8)
 ```
 
 **What this exposes about the grammar.** Nothing, as it turns out, and that is
@@ -214,7 +214,7 @@ well_mixed_go <- abm_go(
 
 mixed <- abm_run(start_pop(), well_mixed_go, ticks = 400, seed = 1)
 
-shares(mixed, 400)
+shares(mixed$agents, 400)
 ```
 
 Egoists, at half the population. This is not a failure. It is Hammond and
@@ -244,7 +244,7 @@ local_go <- abm_go(
 local <- abm_run(start_pop(abm_network(type = "random", degree = 4)), local_go,
                  ticks = 400, seed = 1)
 
-shares(local, 400)
+shares(local$agents, 400)
 ```
 
 Egoists collapse, from about half the population to about an eighth, and the two
@@ -261,7 +261,7 @@ to refuse them saves little by doing so.
 
 ```{r}
 edges <- abm_edges(local)
-final <- local[local$tick == 400, ]
+final <- local$agents[local$agents$tick == 400, ]
 tags  <- setNames(final$tag, final$.id)
 mean(tags[as.character(edges$from)] == tags[as.character(edges$to)], na.rm = TRUE)
 ```

@@ -36,11 +36,6 @@ sugarscape <- abm_setup(
                         at         = "unique")),                # one per cell
   space = abm_space(type = "grid", dims = c(50, 50), on = "patches",
                     diagonals = FALSE, torus = TRUE),
-  globals = list(pop    = ~sum(.group == "people"),
-                 wealth = ~mean(wealth[.group == "people"]),
-                 gini   = ~gini(wealth[.group == "people"]),
-                 vis    = ~mean(vision[.group == "people"]),
-                 met    = ~mean(metabolism[.group == "people"])),
   seed = 1)
 
 go <- abm_go(
@@ -52,15 +47,15 @@ go <- abm_go(
   abm_tell(sugar ~ 0L, to = .cell, when = .group == "people"),
   abm_death(when = .group == "people" & wealth <= 0),
   # rule G1: constant growback
-  abm_rules(sugar ~ pmin(capacity, sugar + 1L)),
-  abm_global(pop    ~ sum(.group == "people"),
-             wealth ~ mean(wealth[.group == "people"]),
-             gini   ~ gini(wealth[.group == "people"]),
-             vis    ~ mean(vision[.group == "people"]),
-             met    ~ mean(metabolism[.group == "people"]))
+  abm_rules(sugar ~ pmin(capacity, sugar + 1L))
 )
 
-result <- abm_run(sugarscape, go, ticks = 500, seed = 1, record = 100)
+result <- abm_run(sugarscape, go, ticks = 500, seed = 1, record = 100,
+                  measures = list(pop    = ~sum(.group == "people"),
+                                  wealth = ~mean(wealth[.group == "people"]),
+                                  gini   = ~gini(wealth[.group == "people"]),
+                                  vis    = ~mean(vision[.group == "people"]),
+                                  met    = ~mean(metabolism[.group == "people"])))
 ```
 
 *The **L2+** model that exercises the three extra arguments of `abm_move()`:

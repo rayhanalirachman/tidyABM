@@ -50,12 +50,12 @@ go <- abm_go(
   abm_rules(grass     ~ grass | countdown == 0,
             countdown ~ case_when(grass          ~ countdown,
                                   countdown <= 0 ~ regrow,
-                                  TRUE           ~ countdown - 1)),
-  abm_global(n_sheep  ~ sum(.group == "sheep"),
-             n_wolves ~ sum(.group == "wolves"))
+                                  TRUE           ~ countdown - 1))
 )
 
-result <- abm_run(world, go, ticks = 400, seed = 1, record = "globals")
+result <- abm_run(world, go, ticks = 400, seed = 1, record = "globals",
+                  measures = list(n_sheep  = ~sum(.group == "sheep"),
+                                  n_wolves = ~sum(.group == "wolves")))
 ```
 
 *The model that exercises the whole **L2** spatial grammar at once:

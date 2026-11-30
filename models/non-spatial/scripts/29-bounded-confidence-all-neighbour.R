@@ -23,7 +23,7 @@ clusters <- function(res, tol = 1e-6) {
 sweep <- do.call(rbind, lapply(c(0.30, 0.25, 0.20, 0.15, 0.10, 0.05),
   function(eps) {
     r <- hk(eps)
-    k <- clusters(r)
+    k <- clusters(r$agents)
     cat(sprintf("eps = %.2f  clusters = %d   1/(2*eps) = %.1f\n",
                 eps, k, 1 / (2 * eps)))
     data.frame(eps = eps, clusters = k, predicted = 1 / (2 * eps))

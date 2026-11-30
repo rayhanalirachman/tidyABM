@@ -53,7 +53,7 @@ test_that("abm_neighbours aggregates over the whole neighbourhood", {
                  network = abm_network(type = "manual", edges = edges))
   r <- abm_run(m, abm_go(abm_neighbours(k ~ n(), total ~ sum(x))),
                ticks = 1, seed = 1)
-  last <- r[r$tick == 1, ]
+  last <- r$agents[r$agents$tick == 1, ]
   expect_equal(last$k, c(1, 2, 2, 1))
   expect_equal(last$total, c(20, 40, 60, 30))
 })
@@ -66,8 +66,8 @@ test_that("an agent with no neighbours aggregates over the empty set", {
   # nought; a mean over nobody still is unknown
   r <- abm_run(m, abm_go(abm_neighbours(k ~ n(), mu ~ mean(x))), ticks = 1,
                seed = 1)
-  expect_equal(r$k[r$tick == 1], c(1, 1, 0))
-  expect_equal(r$mu[r$tick == 1], c(1, 1, NA))
+  expect_equal(r$agents$k[r$agents$tick == 1], c(1, 1, 0))
+  expect_equal(r$agents$mu[r$agents$tick == 1], c(1, 1, NA))
 })
 
 test_that("abm_neighbours refuses a model with no network", {
@@ -107,8 +107,8 @@ test_that(".scope = 'population' ignores a standing match", {
   b <- abm_run(m, abm_go(abm_match(pair = "random"),
                          abm_rules(s ~ sum(x), .scope = "population")),
                ticks = 1, seed = 1)
-  expect_true(all(a$s[a$tick == 1] < sum(1:100)))
-  expect_true(all(b$s[b$tick == 1] == sum(1:100)))
+  expect_true(all(a$agents$s[a$agents$tick == 1] < sum(1:100)))
+  expect_true(all(b$agents$s[b$agents$tick == 1] == sum(1:100)))
 })
 
 test_that("abm_birth inherit applies to the newborn only", {
@@ -117,7 +117,7 @@ test_that("abm_birth inherit applies to the newborn only", {
   r <- abm_run(m, abm_go(abm_birth(when = age == 7,
                                    inherit = list(age ~ 0, trait ~ trait * 2))),
                ticks = 1, seed = 1)
-  last <- r[r$tick == 1, ]
+  last <- r$agents[r$agents$tick == 1, ]
   expect_equal(sort(last$age), c(0, 0, 0, 7, 7, 7))
   expect_equal(sort(last$trait), c(1, 1, 1, 2, 2, 2))
 })
@@ -129,7 +129,7 @@ test_that("births and deaths can see the standing match", {
   r <- abm_run(m, abm_go(abm_match(pair = "random"),
                          abm_death(when = partner_size > size)),
                ticks = 1, seed = 1)
-  expect_equal(nrow(r[r$tick == 1, ]), 50)
+  expect_equal(nrow(r$agents[r$agents$tick == 1, ]), 50)
 
   # ...and two-parent inheritance works through partner_ columns
   m2 <- abm_setup(agents = abm_agents(n = 100, v = ~rep(c(0, 10), 50)))
@@ -137,7 +137,7 @@ test_that("births and deaths can see the standing match", {
     abm_match(pair = "opposite_group", by = v),
     abm_birth(when = v == 0, inherit = v ~ (v + partner_v) / 2)),
     ticks = 1, seed = 1)
-  expect_equal(sum(r2$v[r2$tick == 1] == 5), 50)   # one child per couple
+  expect_equal(sum(r2$agents$v[r2$agents$tick == 1] == 5), 50)   # one child per couple
 })
 
 test_that("opposite_group tolerates a population that is briefly all one kind", {
@@ -146,7 +146,7 @@ test_that("opposite_group tolerates a population that is briefly all one kind", 
   r <- abm_run(m, abm_go(abm_match(pair = "opposite_group", by = sex),
                          abm_rules(mated ~ TRUE)),
                ticks = 1, seed = 1)
-  expect_true(all(!r$mated[r$tick == 1]))
+  expect_true(all(!r$agents$mated[r$agents$tick == 1]))
   # three values is still a specification error
   m3 <- abm_setup(agents = abm_agents(n = 9, k = ~rep(c("a", "b", "c"), 3)))
   expect_error(abm_run(m3, abm_go(abm_match(pair = "opposite_group", by = k),

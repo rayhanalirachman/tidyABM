@@ -15,13 +15,13 @@ result <- abm_run(drift, go, ticks = 800, seed = 3)
 
 counts <- do.call(rbind, lapply(1:5, function(a)
   data.frame(allele = factor(a),
-             tick = sort(unique(result$tick)),
-             n = as.numeric(tapply(result$allele == a, result$tick, sum)))))
+             tick = sort(unique(result$agents$tick)),
+             n = as.numeric(tapply(result$agents$allele == a, result$agents$tick, sum)))))
 
 cat("200 agents, five alleles, 800 ticks\n\n")
 cat(sprintf("%-6s %8s %s\n", "tick", "alive", "counts"))
 for (t in c(0, 50, 100, 200, 400, 800)) {
-  a <- result$allele[result$tick == t]
+  a <- result$agents$allele[result$agents$tick == t]
   tab <- table(factor(a, levels = 1:5))
   cat(sprintf("%-6d %8d %s\n", t, sum(tab > 0),
               paste(sprintf("%3d", as.integer(tab)), collapse = " ")))
@@ -32,7 +32,7 @@ fixed <- vapply(1:120, function(s) {
   m <- abm_setup(agents = abm_agents(
     n = 200, allele = ~as.integer(seq_len(n) <= 60)))   # 30% carry allele 1
   r <- abm_run(m, go, ticks = 800, seed = s, record = "final")
-  mean(r$allele[r$tick == 800]) > 0.5
+  mean(r$agents$allele[r$agents$tick == 800]) > 0.5
 }, logical(1))
 cat(sprintf("minority allele fixed in %d of 120 runs (%.0f%%); theory says 30%%\n",
             sum(fixed), 100 * mean(fixed)))

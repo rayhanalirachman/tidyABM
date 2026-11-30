@@ -42,7 +42,7 @@ cat("121x121 torus, one ant, heading 0 = north\n\n")
 for (N in c(100, 500, 2000)) {
   r <- abm_run(langton, go, ticks = N, seed = 1, record = "final",
                progress = FALSE)
-  fin <- r[r$tick == N, ]
+  fin <- r$agents[r$agents$tick == N, ]
   p <- fin[fin$.group == "patches", ]; p <- p[order(p$.id), ]
   a <- fin[fin$.group == "ant", ]
   ref <- reference(N)
@@ -76,7 +76,7 @@ p <- abm_plot_lattice(r_fig, fill = white, agents = TRUE,
   theme(panel.border = element_rect(fill = NA, colour = "grey70")) +
   labs(title = sprintf("Langton's Ant after %s steps", format(N, big.mark = ",")),
        subtitle = sprintf("121x121 torus, %d black cells; the ant (orange) is on the highway",
-                          sum(!r_fig$white[r_fig$.group == "patches"])))
+                          sum(!r_fig$agents$white[r_fig$agents$.group == "patches"])))
 print(p)
 ggsave(fig_file("09-langton.png"), p, width = 6, height = 6.4, dpi = 150,
        bg = "white")

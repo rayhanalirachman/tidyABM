@@ -34,7 +34,7 @@ res <- abm_run(world, go, ticks = 100, seed = 1)
 options(tidyABM.engine = "r")
 res_r <- abm_run(world, go, ticks = 100, seed = 1)
 
-identical(res, res_r)
+identical(res$agents, res_r$agents)
 #> [1] TRUE
 ```
 

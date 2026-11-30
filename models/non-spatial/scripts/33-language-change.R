@@ -47,9 +47,9 @@ degree_of <- function(res) {
 sweep <- do.call(rbind, lapply(c("threshold", "reward"), function(alg)
   do.call(rbind, lapply(c(0.2, 0.4, 0.5, 0.6, 0.8), function(s0) {
     r <- language(alg, start = s0)
-    final <- r[r$tick == max(r$tick), ]
+    final <- r$agents[r$agents$tick == max(r$agents$tick), ]
     row <- data.frame(algorithm = alg, target = s0,
-                      start = mean(r$w[r$tick == 0]), end = mean(final$w))
+                      start = mean(r$agents$w[r$agents$tick == 0]), end = mean(final$w))
     cat(sprintf("%-9s start %.1f (actual %.2f) -> end %.2f\n",
                 alg, s0, row$start, row$end))
     row

@@ -47,10 +47,11 @@ vaccination <- function(n = 500, cost = 0.2, type = "random", degree = 6,
     abm_match(pair = "network"),
     abm_rules(vax ~ if_else(!is.na(.partner) &
                             runif(1) < 1 / (1 + exp(-beta * (partner_payoff - payoff))),
-                            partner_vax, vax)),
-    abm_global(coverage ~ mean(vax), attack ~ mean(infected & !vax))
+                            partner_vax, vax))
   )
-  abm_run(m, go, ticks = seasons, seed = seed)
+  abm_run(m, go, ticks = seasons, seed = seed,
+          measures = list(coverage = ~mean(vax),
+                          attack   = ~mean(infected & !vax)))
 }
 
 result <- vaccination(seasons = 100)

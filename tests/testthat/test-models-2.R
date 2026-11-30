@@ -64,7 +64,7 @@ test_that("fireflies synchronise", {
     abm_rules(clock ~ if_else(clock >= FLASH & coalesce(seen, 0) >= 1, FLASH, clock)),
     abm_rules(flashing ~ clock < FLASH)), ticks = 120, seed = 1)
 
-  lit <- tapply(r$flashing, r$tick, sum)
+  lit <- tapply(r$agents$flashing, r$agents$tick, sum)
   early <- lit[2:30]; late <- tail(lit, 40)
   expect_lt(max(early), 400)          # scattered phases to begin with
   expect_gt(max(late), 3 * max(early))# then almost everyone flashing at once
@@ -89,7 +89,7 @@ test_that("an epidemic on a network has a threshold in the transmission rate", {
       abm_rules(timer ~ if_else(state == "infected", timer + 1, timer)),
       abm_rules(state ~ if_else(state == "infected" & timer > DURATION,
                                 "recovered", state))), ticks = ticks, seed = 2)
-    mean(r$state[r$tick == ticks] != "susceptible")
+    mean(r$agents$state[r$agents$tick == ticks] != "susceptible")
   }
   expect_lt(attack(0.01), 0.05)   # R0 well below 1: it dies out
   expect_gt(attack(0.06), 0.7)    # R0 well above 1: it takes off
@@ -101,15 +101,15 @@ test_that("neutral drift fixes, and each allele wins with its starting frequency
 
   r <- abm_run(abm_setup(agents = abm_agents(
     n = 200, allele = ~sample(1:5, n, replace = TRUE))), go, ticks = 800, seed = 3)
-  expect_equal(length(unique(r$allele[r$tick == 0])), 5)
-  expect_equal(length(unique(r$allele[r$tick == 800])), 1)
+  expect_equal(length(unique(r$agents$allele[r$agents$tick == 0])), 5)
+  expect_equal(length(unique(r$agents$allele[r$agents$tick == 800])), 1)
 
   skip_on_cran()
   # theory: P(allele 1 fixes) = its starting frequency, here 0.3
   wins <- replicate(120, {
     rr <- abm_run(abm_setup(agents = abm_agents(
       n = 80, allele = ~c(rep(1, 24), rep(2, 56)))), go, ticks = 450)
-    last <- rr$allele[rr$tick == 450]
+    last <- rr$agents$allele[rr$agents$tick == 450]
     if (length(unique(last)) == 1) last[[1]] else NA
   })
   # essentially everything fixes; the tail of the fixation-time distribution is
@@ -137,7 +137,7 @@ test_that("hawks settle at the evolutionarily stable frequency V/C", {
 
   observed <- function(cc) {
     r <- abm_run(m, go(cc), ticks = 200, seed = 4)
-    mean(tapply(r$strategy == "hawk", r$tick, mean)[as.character(120:200)])
+    mean(tapply(r$agents$strategy == "hawk", r$agents$tick, mean)[as.character(120:200)])
   }
   expect_equal(observed(100), 0.50, tolerance = 0.05)
   expect_equal(observed(200), 0.25, tolerance = 0.05)
@@ -160,8 +160,8 @@ test_that("divide the cake settles on the fair split", {
     abm_death(when = runif(n()) < pmax(0, (n() - K) / n()))),
     ticks = 150, seed = 1)
 
-  start <- table(r$appetite[r$tick == 0]) / sum(r$tick == 0)
-  end   <- table(factor(r$appetite[r$tick == 150], levels = c(2, 3, 4)))
+  start <- table(r$agents$appetite[r$agents$tick == 0]) / sum(r$agents$tick == 0)
+  end   <- table(factor(r$agents$appetite[r$agents$tick == 150], levels = c(2, 3, 4)))
   end   <- end / sum(end)
   expect_true(all(abs(start - 1/3) < 0.05))   # started at random
   expect_gt(end[["3"]], 0.95)                 # fair division wins
@@ -190,11 +190,11 @@ test_that("the sex ratio converges on a half from either side", {
 
   for (p0 in c(0.25, 0.75)) {
     r <- abm_run(pop(p0), go, ticks = 1200, seed = 2)
-    share <- tapply(r$sex == "male", r$tick, mean)
+    share <- tapply(r$agents$sex == "male", r$agents$tick, mean)
     expect_equal(share[["0"]], p0, tolerance = 0.06)
     expect_equal(share[["1200"]], 0.5, tolerance = 0.06)
     # the heritable trait, not just the head count, has moved
-    expect_equal(mean(r$mcc[r$tick == 1200]), 0.5, tolerance = 0.06)
+    expect_equal(mean(r$agents$mcc[r$agents$tick == 1200]), 0.5, tolerance = 0.06)
   }
 })
 
@@ -225,7 +225,7 @@ test_that("axelrod leaves more cultures the more traits there are", {
                 f4 ~ if_else(interact & k4 == best, partner_f4, f4),
                 f5 ~ if_else(interact & k5 == best, partner_f5, f5))),
       ticks = 400, seed = 3)
-    last <- r[r$tick == 400, ]
+    last <- r$agents[r$agents$tick == 400, ]
     nrow(dplyr::distinct(last[, paste0("f", 1:5)]))
   }
   few <- culture(2); many <- culture(10)
@@ -263,7 +263,7 @@ test_that("iterated PD with per-opponent memory shows tit-for-tat overtaking def
         else if (s == "tit-for-tat") if (d) union(g, p) else setdiff(g, p)
         else g
       }, grudges, .partner, partner_defect_now, strategy))),
-      ticks = ticks, seed = 5)
+      ticks = ticks, seed = 5)$agents
     r$avg <- r$score / pmax(1, r$games)
     r
   }

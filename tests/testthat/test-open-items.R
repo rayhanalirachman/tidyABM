@@ -14,20 +14,20 @@ test_that("within = gives a neighbourhood in attribute space", {
                    function(x) mean(opinion[abs(opinion - x) <= eps]),
                    numeric(1)))),
                  ticks = 20)
-  expect_equal(new$opinion, old$opinion)
+  expect_equal(new$agents$opinion, old$agents$opinion)
 })
 
 test_that("within = needs no network, and the focal agent is inside its own", {
   pop <- abm_setup(agents = abm_agents(n = 10, x = 1:10), seed = 1)
   r <- abm_run(pop, abm_go(abm_neighbours(near ~ dplyr::n(), within = x == own_x)),
                ticks = 1)
-  expect_true(all(dplyr::filter(r, tick == 1)$near == 1))
+  expect_true(all(dplyr::filter(r$agents, tick == 1)$near == 1))
 
   r2 <- abm_run(pop, abm_go(abm_neighbours(
     near ~ dplyr::n(), within = x == own_x & .id != own_.id)), ticks = 1)
   # nobody else shares an x, so every confidence set is empty -- and the
   # count of an empty set is nought, not unknown
-  expect_true(all(dplyr::filter(r2, tick == 1)$near == 0L))
+  expect_true(all(dplyr::filter(r2$agents, tick == 1)$near == 0L))
 })
 
 test_that("bounded confidence fragments below its critical eps", {
@@ -37,7 +37,7 @@ test_that("bounded confidence fragments below its critical eps", {
     r <- abm_run(pop, abm_go(abm_neighbours(
       opinion ~ mean(opinion), within = abs(opinion - own_opinion) <= eps)),
       ticks = 40)
-    length(unique(round(dplyr::filter(r, tick == 40)$opinion, 3)))
+    length(unique(round(dplyr::filter(r$agents, tick == 40)$opinion, 3)))
   }
   expect_equal(clusters(0.30), 1)
   expect_gt(clusters(0.05), 3)
@@ -49,7 +49,7 @@ test_that("abm_draw() hands both endpoints the same number", {
   r <- abm_run(m, abm_go(abm_draw(happened ~ runif(n()) < 0.4),
                          abm_neighbours(met ~ sum(happened))),
                ticks = 3, seed = 1)
-  last <- dplyr::filter(r, tick == 3)
+  last <- dplyr::filter(r$agents, tick == 3)
   # every meeting is counted by both of its participants, so the total is even
   expect_equal(sum(last$met, na.rm = TRUE) %% 2, 0)
 })
@@ -65,7 +65,7 @@ test_that("endpoint draws make two neighbourhood passes describe one event", {
     abm_neighbours(suffered ~ sum(own_defected & saw_back < own_seen &
                                     hit_back < veng))
   )
-  last <- dplyr::filter(abm_run(m, go, ticks = 1, seed = 2), tick == 1)
+  last <- dplyr::filter(abm_run(m, go, ticks = 1, seed = 2)$agents, tick == 1)
   # what I did to you, summed, is what was done to you, summed
   expect_equal(sum(last$acts), sum(last$suffered))
 })
@@ -88,17 +88,17 @@ test_that("a draw is retired, loudly, once abm_link() adds edges after it", {
   # draw -> read -> link: the draw was consumed before the edge set changed
   r <- abm_run(mk(), abm_go(abm_draw(w ~ 7), abm_neighbours(sv ~ sum(w)), !!!grow),
                ticks = 1, seed = 1)
-  expect_equal(r$sv[r$tick == 1][1:2], c(7, 7))
+  expect_equal(r$agents$sv[r$agents$tick == 1][1:2], c(7, 7))
 
   # a fresh draw covers the new edge and clears the record
   r <- abm_run(mk(), abm_go(abm_draw(w ~ 7), !!!grow, abm_draw(w ~ 7),
                             abm_neighbours(sv ~ sum(w))), ticks = 1, seed = 1)
-  expect_equal(r$sv[r$tick == 1], c(7, 7, 7, 7))
+  expect_equal(r$agents$sv[r$agents$tick == 1], c(7, 7, 7, 7))
 
   # reading something that was never drawn is unaffected
   r <- abm_run(mk(), abm_go(abm_draw(w ~ 7), !!!grow, abm_neighbours(sv ~ n())),
                ticks = 1, seed = 1)
-  expect_equal(r$sv[r$tick == 1], c(1, 1, 1, 1))
+  expect_equal(r$agents$sv[r$agents$tick == 1], c(1, 1, 1, 1))
 })
 
 test_that("a draw is retired when abm_birth() attaches a newborn after it", {
@@ -113,7 +113,7 @@ test_that("a draw is retired when abm_birth() attaches a newborn after it", {
   # a birth that attaches nothing changes no edge, so the draw stands
   r <- abm_run(m, abm_go(abm_draw(w ~ 7), abm_birth(n = 1),
                          abm_neighbours(sv ~ sum(w))), ticks = 1, seed = 1)
-  expect_equal(r$sv[r$tick == 1][1:3], c(14, 14, 14))
+  expect_equal(r$agents$sv[r$agents$tick == 1][1:3], c(14, 14, 14))
 })
 
 test_that("a manual edge list with columns beyond from/to is refused", {
@@ -147,7 +147,7 @@ test_that(".by turns a global into a table indexed by a category", {
                  globals = list(cnt = c(a = 0, b = 0)), seed = 1)
   r <- abm_run(m, abm_go(abm_global(cnt ~ sum(kind == .key), .by = kind)),
                ticks = 1)
-  expect_equal(abm_globals(r)$cnt[[2]], c(a = 3, b = 3))
+  expect_equal(r$model$cnt[[2]], c(a = 3, b = 3))
 })
 
 test_that("a declared index updates keys no agent currently holds", {
@@ -156,7 +156,7 @@ test_that("a declared index updates keys no agent currently holds", {
   r <- abm_run(m, abm_go(abm_global(s ~ s + 1 - sum(task == .key), .by = 1:3)),
                ticks = 1)
   # task 3 has nobody on it, so its stimulus rises unopposed
-  expect_equal(abm_globals(r)$s[[2]], c("1" = -1, "2" = -1, "3" = 1))
+  expect_equal(r$model$s[[2]], c("1" = -1, "2" = -1, "3" = 1))
 })
 
 test_that("a keyed global is read back by an ordinary rule", {
@@ -164,7 +164,7 @@ test_that("a keyed global is read back by an ordinary rule", {
                                      paid = 0),
                  globals = list(price = c(x = 2, y = 5)), seed = 1)
   r <- abm_run(m, abm_go(abm_rules(paid ~ price[good])), ticks = 1)
-  expect_equal(dplyr::filter(r, tick == 1)$paid, c(2, 5, 2, 5))
+  expect_equal(dplyr::filter(r$agents, tick == 1)$paid, c(2, 5, 2, 5))
 })
 
 test_that("a keyed global still has to collapse to one value per key", {
@@ -191,7 +191,7 @@ test_that("the response-threshold colony puts delta/alpha on each task", {
       task)),
     abm_global(s ~ max(0, s + 1 - 3 * sum(task == .key) / dplyr::n()), .by = 1:2)
   )
-  last <- dplyr::filter(abm_run(pop, go, ticks = 2000, seed = 7), tick > 1800)
+  last <- dplyr::filter(abm_run(pop, go, ticks = 2000, seed = 7)$agents, tick > 1800)
   expect_equal(mean(last$task == 1), 1 / 3, tolerance = 0.05)
   expect_equal(mean(last$task == 2), 1 / 3, tolerance = 0.05)
 })
@@ -206,12 +206,12 @@ test_that(".order makes abm_tell's first, last and collect determinate", {
   r <- abm_run(m, abm_go(abm_tell(serving ~ .id, to = 5L, when = queueing,
                                   .resolve = "first", .order = arrived)),
                ticks = 1)
-  expect_equal(dplyr::filter(r, tick == 1, .id == 5)$serving, 2L)
+  expect_equal(dplyr::filter(r$agents, tick == 1, .id == 5)$serving, 2L)
 
   r2 <- abm_run(m, abm_go(abm_tell(serving ~ .id, to = 5L, when = queueing,
                                    .resolve = "last", .order = arrived)),
                 ticks = 1)
-  expect_equal(dplyr::filter(r2, tick == 1, .id == 5)$serving, 1L)
+  expect_equal(dplyr::filter(r2$agents, tick == 1, .id == 5)$serving, 1L)
 })
 
 test_that("collect hands the recipient its messages in the order it named", {
@@ -222,7 +222,7 @@ test_that("collect hands the recipient its messages in the order it named", {
   r <- abm_run(m, abm_go(abm_tell(queue ~ .id, to = 5L, when = queueing,
                                   .resolve = "collect", .order = arrived)),
                ticks = 1)
-  got <- unlist(dplyr::filter(r, tick == 1, .id == 5)$queue[[1]])
+  got <- unlist(dplyr::filter(r$agents, tick == 1, .id == 5)$queue[[1]])
   expect_equal(got, c(2L, 4L, 3L, 1L))
 })
 
@@ -234,20 +234,20 @@ test_that("an NA order sits the sender out", {
   r <- abm_run(m, abm_go(abm_tell(queue ~ .id, to = 4L, when = queueing,
                                   .resolve = "collect", .order = arrived)),
                ticks = 1)
-  expect_equal(unlist(dplyr::filter(r, tick == 1, .id == 4)$queue[[1]]), c(3L, 1L))
+  expect_equal(unlist(dplyr::filter(r$agents, tick == 1, .id == 4)$queue[[1]]), c(3L, 1L))
 })
 
 test_that("times gives a parent more than one offspring", {
   m <- abm_setup(agents = abm_agents(n = 4, mature = c(TRUE, TRUE, FALSE, FALSE),
                                      litter = c(3, 2, 0, 0)), seed = 1)
   r <- abm_run(m, abm_go(abm_birth(when = mature, times = litter)), ticks = 1)
-  expect_equal(nrow(dplyr::filter(r, tick == 1)), 9L)
+  expect_equal(nrow(dplyr::filter(r$agents, tick == 1)), 9L)
 })
 
 test_that("times = 0 and NA are simply no offspring", {
   m <- abm_setup(agents = abm_agents(n = 3, k = c(0, NA, 2)), seed = 1)
   r <- abm_run(m, abm_go(abm_birth(when = TRUE, times = k)), ticks = 1)
-  expect_equal(nrow(dplyr::filter(r, tick == 1)), 5L)
+  expect_equal(nrow(dplyr::filter(r$agents, tick == 1)), 5L)
 })
 
 test_that("each offspring gets its own inherit, so siblings differ", {
@@ -255,7 +255,7 @@ test_that("each offspring gets its own inherit, so siblings differ", {
   r <- abm_run(m, abm_go(abm_birth(when = TRUE, times = 5,
                                    inherit = trait ~ runif(dplyr::n()))),
                ticks = 1, seed = 2)
-  kids <- dplyr::filter(r, tick == 1, .id > 1)$trait
+  kids <- dplyr::filter(r$agents, tick == 1, .id > 1)$trait
   expect_length(unique(kids), 5L)
 })
 
@@ -263,7 +263,7 @@ test_that("cost is paid once by the parent and shared by every offspring", {
   m <- abm_setup(agents = abm_agents(n = 1, resource = 12), seed = 1)
   r <- abm_run(m, abm_go(abm_birth(when = TRUE, times = 3,
                                    cost = resource ~ resource / 4)), ticks = 1)
-  expect_equal(dplyr::filter(r, tick == 1)$resource, rep(3, 4))
+  expect_equal(dplyr::filter(r$agents, tick == 1)$resource, rep(3, 4))
 })
 
 test_that("times and n are different questions", {
@@ -290,22 +290,22 @@ test_that("record thins what abm_run keeps without touching what it computes", {
   final <- abm_run(m, go, ticks = 10, record = "final")
   none <- abm_run(m, go, ticks = 10, record = "globals")
 
-  expect_equal(sort(unique(all$tick)), 0:10)
-  expect_equal(sort(unique(every2$tick)), c(0L, 2L, 4L, 6L, 8L, 10L))
-  expect_equal(unique(final$tick), 10L)
-  expect_equal(nrow(none), 0L)
+  expect_equal(sort(unique(all$agents$tick)), 0:10)
+  expect_equal(sort(unique(every2$agents$tick)), c(0L, 2L, 4L, 6L, 8L, 10L))
+  expect_equal(unique(final$agents$tick), 10L)
+  expect_equal(nrow(none$agents), 0L)
   # the run itself is unchanged: the last tick is the same however much is kept
-  expect_equal(dplyr::filter(every2, tick == 10)$x,
-               dplyr::filter(all, tick == 10)$x)
-  expect_equal(final$x, dplyr::filter(all, tick == 10)$x)
+  expect_equal(dplyr::filter(every2$agents, tick == 10)$x,
+               dplyr::filter(all$agents, tick == 10)$x)
+  expect_equal(final$agents$x, dplyr::filter(all$agents, tick == 10)$x)
 })
 
 test_that("globals are recorded every tick however little else is", {
   m <- abm_setup(agents = abm_agents(n = 5, x = 1), globals = list(total = 0))
   r <- abm_run(m, abm_go(abm_global(total ~ sum(x))), ticks = 6,
                record = "globals")
-  expect_equal(nrow(abm_globals(r)), 7L)
-  expect_equal(nrow(r), 0L)
+  expect_equal(nrow(r$model), 7L)
+  expect_equal(nrow(r$agents), 0L)
 })
 
 test_that("a thinned run keeps its columns and its attributes", {
@@ -313,7 +313,7 @@ test_that("a thinned run keeps its columns and its attributes", {
                  network = abm_network(type = "ring", degree = 2))
   r <- abm_run(m, abm_go(abm_match(pair = "network"), abm_rules(x ~ x + 1)),
                ticks = 5, record = "globals")
-  expect_named(r, c("tick", ".id", ".group", "x"))
+  expect_named(r$agents, c("tick", ".id", ".group", "x"))
   expect_equal(nrow(abm_edges(r)), 4L)
 })
 
@@ -328,7 +328,7 @@ test_that("record has to be something abm_run can act on", {
 test_that("abm_sequential widens a column rather than refusing the write", {
   m <- abm_setup(agents = abm_agents(n = 3, x = 1L), seed = 1)
   r <- abm_run(m, abm_go(abm_sequential(x ~ x + 0.5, .order = .id)), ticks = 1)
-  expect_equal(dplyr::filter(r, tick == 1)$x, rep(1.5, 3))
+  expect_equal(dplyr::filter(r$agents, tick == 1)$x, rep(1.5, 3))
 })
 
 test_that("an abm_sequential rule must give one value", {
@@ -343,7 +343,7 @@ test_that("abm_sequential creates a column mid-step and later rules see it", {
   m <- abm_setup(agents = abm_agents(n = 4, a = 1:4), seed = 1)
   r <- abm_run(m, abm_go(abm_sequential(b ~ a * 2, c ~ b + 1, .order = .id)),
                ticks = 1)
-  last <- dplyr::filter(r, tick == 1)
+  last <- dplyr::filter(r$agents, tick == 1)
   expect_equal(last$b, c(2, 4, 6, 8))
   expect_equal(last$c, c(3, 5, 7, 9))
 })
@@ -366,7 +366,7 @@ test_that("abm_sequential is fast enough to reproduce a bank run", {
     abm_global(empty ~ mean(ran))
   )
   elapsed <- system.time(r <- abm_run(m, go, ticks = 50, seed = 1))[["elapsed"]]
-  expect_equal(mean(dplyr::filter(r, tick > 30)$ran), 0.507, tolerance = 0.01)
+  expect_equal(mean(dplyr::filter(r$agents, tick > 30)$ran), 0.507, tolerance = 0.01)
   # 50,000 agent-rules. The dplyr::mutate()-per-agent version took over a
   # minute; anything near that is a regression, not a slow machine.
   expect_lt(elapsed, 20)

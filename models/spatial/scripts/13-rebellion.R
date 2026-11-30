@@ -44,13 +44,13 @@ run_one <- function(legitimacy, w = 22, ticks = 200, seed = 1, record = "globals
       abm_tell(active ~ FALSE, jail ~ sample.int(max_jail, 1L), to = .partner,
                when = .group == "cops" & !is.na(.partner))
     ),
-    abm_rules(jail ~ pmax(0L, jail - 1L)),
-    abm_global(n_active ~ sum(active, na.rm = TRUE),
-               n_jail   ~ sum(jail > 0, na.rm = TRUE)))
+    abm_rules(jail ~ pmax(0L, jail - 1L)))
 
-  abm_run(rebel, go, ticks = ticks, seed = seed, record = record, progress = FALSE)
+  abm_run(rebel, go, ticks = ticks, seed = seed, record = record, progress = FALSE,
+          measures = list(n_active = ~sum(active, na.rm = TRUE),
+                          n_jail   = ~sum(jail > 0, na.rm = TRUE)))
 }
-series <- function(r) abm_globals(r)[-1, ]
+series <- function(r) r$model[-1, ]
 
 cat("22x22 torus, 339 people, 19 cops, 200 ticks\n\n")
 traces <- list()

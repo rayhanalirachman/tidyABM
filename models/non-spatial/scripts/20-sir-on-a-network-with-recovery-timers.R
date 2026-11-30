@@ -31,9 +31,9 @@ runs <- list()
 for (beta in c(0.01, 0.03, 0.06)) {
   r <- sir_run(beta)
   inf <- data.frame(
-    tick = sort(unique(r$tick)),
-    n = as.numeric(tapply(r$state == "infected", r$tick, sum)))
-  final <- r[r$tick == 100, ]
+    tick = sort(unique(r$agents$tick)),
+    n = as.numeric(tapply(r$agents$state == "infected", r$agents$tick, sum)))
+  final <- r$agents[r$agents$tick == 100, ]
   ever <- mean(final$state != "susceptible")
   cat(sprintf("%-8.2f %8.1f %13.1f%% %12d %10d\n", beta, beta * 6 * 8,
               100 * ever, max(inf$n), inf$tick[which.max(inf$n)]))

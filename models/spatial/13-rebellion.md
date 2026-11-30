@@ -41,12 +41,12 @@ go <- abm_go(
     abm_tell(active ~ FALSE, jail ~ sample.int(max_jail, 1L), to = .partner,
              when = .group == "cops" & !is.na(.partner))
   ),
-  abm_rules(jail ~ pmax(0L, jail - 1L)),
-  abm_global(n_active ~ sum(active, na.rm = TRUE),
-             n_jail   ~ sum(jail > 0, na.rm = TRUE))
+  abm_rules(jail ~ pmax(0L, jail - 1L))
 )
 
-result <- abm_run(rebel, go, ticks = 200, seed = 1, record = "globals")
+result <- abm_run(rebel, go, ticks = 200, seed = 1, record = "globals",
+                  measures = list(n_active = ~sum(active, na.rm = TRUE),
+                                  n_jail   = ~sum(jail > 0, na.rm = TRUE)))
 ```
 
 *L2+, and a canonical social-science model landing in the same bucket as

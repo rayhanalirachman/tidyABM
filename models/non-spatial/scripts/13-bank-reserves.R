@@ -32,7 +32,7 @@ go <- abm_go(
 )
 
 result <- abm_run(bankres, go, ticks = 100, seed = 13)
-g <- abm_globals(result)
+g <- result$model
 
 cat("100 agents, reserve ratio 0.1, 100 ticks\n\n")
 cat(sprintf("%-6s %14s %12s %14s\n", "tick", "deposits", "loans", "reserves"))

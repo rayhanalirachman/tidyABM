@@ -3,7 +3,7 @@ test_that("abm_tell writes into the partner's row, not the sender's", {
   r <- abm_run(m, abm_go(abm_match(pair = "random"),
                          abm_tell(tag ~ .id, to = .partner)),
                ticks = 1, seed = 2)
-  final <- r[r$tick == 1, ]
+  final <- r$agents[r$agents$tick == 1, ]
   # everyone was told by exactly one other agent, and never by themselves
   expect_setequal(final$tag, final$.id)
   expect_true(all(final$tag != final$.id))
@@ -16,7 +16,7 @@ test_that("abm_tell to neighbours reaches every neighbour", {
   r <- abm_run(m, abm_go(abm_tell(load ~ 1, to = "neighbours",
                                   when = shouting, .resolve = "sum")),
                ticks = 1, seed = 1)
-  final <- r[r$tick == 1, ]
+  final <- r$agents[r$agents$tick == 1, ]
   # two shouters: the quiet three heard both, each shouter heard the other
   expect_equal(final$load[final$shouting], c(1, 1))
   expect_equal(final$load[!final$shouting], c(2, 2, 2))
@@ -30,7 +30,7 @@ test_that(".resolve decides what happens when two senders collide", {
     r <- abm_run(m, abm_go(abm_tell(load ~ .id, to = "neighbours",
                                     when = shouting, .resolve = resolve)),
                  ticks = 1, seed = 1)
-    r$load[r$tick == 1 & r$.id == 3L]
+    r$agents$load[r$agents$tick == 1 & r$agents$.id == 3L]
   }
   expect_equal(build("sum"), 3)
   expect_equal(build("max"), 2)
@@ -43,7 +43,7 @@ test_that("agents nobody wrote to keep what they had", {
   r <- abm_run(m, abm_go(abm_match(pair = "one_of"),
                          abm_tell(tag ~ 99L, to = .partner, when = speaks)),
                ticks = 1, seed = 1)
-  final <- r[r$tick == 1, ]
+  final <- r$agents[r$agents$tick == 1, ]
   expect_equal(sum(final$tag == 99L), 1L)
   expect_equal(sum(final$tag == -1L), 3L)
 })

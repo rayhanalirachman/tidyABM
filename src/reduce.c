@@ -121,7 +121,9 @@ static double two_pass_mean(const double *x, ptrdiff_t n) {
  * R for Apple silicon (differential tests, R 4.6.1) rounds each product on its own
  * for the first 8 * (n / 8) rows and fuses the rest, which is spelled out so that it
  * does not depend on the flags this file is built with (pkgload builds with -O0).
- * Elsewhere the plain loop is built with R's own flags.
+ * Elsewhere the deviations from the (double) means and their products are long
+ * double, the form that gives R's values on x86_64 (R 4.6.2); where long double is
+ * a double this is the plain loop, built with R's own flags.
  */
 double tidyabm_ld_cov(const double *x, const double *y, ptrdiff_t n) {
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -137,7 +139,7 @@ double tidyabm_ld_cov(const double *x, const double *y, ptrdiff_t n) {
     }
     for (ptrdiff_t i = whole; i < n; i++) s = fma(x[i] - mx, y[i] - my, (double) s);
 #else
-    for (ptrdiff_t i = 0; i < n; i++) s += (x[i] - mx) * (y[i] - my);
+    for (ptrdiff_t i = 0; i < n; i++) s += (x[i] - (ldouble) mx) * (y[i] - (ldouble) my);
 #endif
     return (double) (s / (n - 1));
 }
@@ -167,7 +169,7 @@ double tidyabm_ld_cov_narm(const double *x, ptrdiff_t n) {
 #if defined(__APPLE__) && defined(__aarch64__)
             ss = fma(x[i] - mu, x[i] - mu, (double) ss);
 #else
-            ss += (x[i] - mu) * (x[i] - mu);
+            ss += (x[i] - (ldouble) mu) * (x[i] - (ldouble) mu);
 #endif
         }
     return (double) (ss / (m - 1));

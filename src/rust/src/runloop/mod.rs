@@ -2918,8 +2918,9 @@ impl RunLoop {
             rapi::protect(move || {
                 let sym = rapi::Rf_install(c".Random.seed".as_ptr());
                 let g = rapi::R_GlobalEnv;
+                // (evaluating the symbol: `Rf_findVarInFrame()` is not API)
                 let v = if rapi::R_existsVarInFrame(g, sym) != 0 {
-                    rapi::Rf_findVarInFrame(g, sym)
+                    rapi::Rf_eval(sym, g)
                 } else {
                     rapi::R_NilValue
                 };

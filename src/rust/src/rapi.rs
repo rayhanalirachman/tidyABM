@@ -194,7 +194,6 @@ extern "C" {
     pub fn R_CheckUserInterrupt();
     // saving `.Random.seed` before a native attempt that draws (R >= 4.2)
     pub fn R_existsVarInFrame(rho: SEXP, sym: SEXP) -> c_int;
-    pub fn Rf_findVarInFrame(rho: SEXP, sym: SEXP) -> SEXP;
 }
 
 // src/reduce.c (tidyABM's own C; pure computation, safe on any thread)

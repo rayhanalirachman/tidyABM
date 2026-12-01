@@ -151,7 +151,7 @@ mod tests {
                 for want_max in [false, true] {
                     let mut plain: Option<f64> = None;
                     for &v in x.iter().filter(|v| !v.is_nan()) {
-                        if plain.is_none_or(|b| if want_max { v > b } else { v < b }) {
+                        if plain.map_or(true, |b| if want_max { v > b } else { v < b }) {
                             plain = Some(v);
                         }
                     }

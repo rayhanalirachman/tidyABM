@@ -6,6 +6,7 @@
 
 pub mod calls;
 pub mod expr;
+pub mod more;
 pub mod neighbours;
 pub mod reduce;
 pub mod sample;

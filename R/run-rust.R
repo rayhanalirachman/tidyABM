@@ -33,6 +33,24 @@ active_kernels <- function(engine) {
   ks
 }
 
+#' Can kernel `k` take `step`? Its check reads only the step, so it is worked
+#' out once per step, not at every run: kept by the addresses of the step's parts
+#' (a run's planned copy shares them) and confirmed with `identical()` (an
+#' address R reuses for another step does not match)
+#' @noRd
+kernel_can <- function(k, step) {
+  if (is.null(k$can)) return(TRUE)
+  parts <- unclass(step)[names(step) != "plan"]
+  key <- paste(vapply(parts, rlang::obj_address, ""), collapse = " ")
+  hit <- .kernel_can[[key]]
+  if (!is.null(hit) && identical(hit$parts, parts)) return(hit$ok)
+  ok <- isTRUE(k$can(step))
+  if (length(.kernel_can) > 2000L) rm(list = ls(.kernel_can), envir = .kernel_can)
+  assign(key, list(parts = parts, ok = ok), envir = .kernel_can)
+  ok
+}
+.kernel_can <- new.env(parent = emptyenv())
+
 #' The run function `abm_run()` calls for one run under `engine`
 #'
 #' "r" never uses the store; "auto" uses it only when a step has an "auto"
@@ -47,7 +65,7 @@ engine_run_once <- function(engine, steps, has_until = FALSE) {
   steps <- leaves$steps[leaves$kinds == 0L]
   has <- any(vapply(steps, function(s) {
     k <- kernels[[class(s)[[1]]]]
-    !is.null(k) && (is.null(k$can) || isTRUE(k$can(s)))
+    !is.null(k) && kernel_can(k, s)
   }, NA))
   native <- has && any(vapply(steps, rl_kind, 0L, kernels = kernels) > 0L)
   # a run with no step the loop takes natively is the R engine's own: the store

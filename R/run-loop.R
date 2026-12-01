@@ -41,8 +41,9 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
 
   global_log <- vector("list", ticks + 1L)
   measure_log <- if (length(measures)) vector("list", ticks + 1L) else NULL
-  first <- snapshot(state, 0L)
-  empty <- first[0, , drop = FALSE]
+  # the no-row table, from no-row groups (stacking every row only to drop them
+  # cost more than many a short run's steps)
+  empty <- snapshot(list(groups = lapply(state$groups, vctrs::vec_slice, 0L)), 0L)[0, , drop = FALSE]
   # the recorded ticks' groups (zero copy), stacked once after the run (FR9b)
   slog <- vector("list", ticks + 1L)
   if (keep[[1]]) slog[[1]] <- state$groups
@@ -74,7 +75,6 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   # make every R step copy what it changes instead of changing it in place)
   at <- 0L
   frame <- NULL
-  saved <- NULL
 
   # the state is bound in `ctx` only: the callbacks take it out while they work on
   # it, so the R engine's steps change it in place, as under run_once()
@@ -82,7 +82,8 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   seg <- function(i, j, restore) {
     st <- ctx$st
     ctx$st <- NULL
-    if (restore) rng_set(saved)
+    # `.Random.seed` as the loop bound it before the native attempt that declined
+    if (restore) rng_set(ctx$saved)
     frame <<- environment()
     for (k in i:j) {
       at <<- k
@@ -143,10 +144,8 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   tick_steps <- list(rl_tick_step(measures[mnat]), rl_tick_step(checks),
                      if (!is.null(until)) rl_tick_step(list(until = until)))
   mprep <- function(k) rl_prep_tick(tick_steps[[k]], ctx$st)
-  rng <- function() {
-    saved <<- rng_get()
-    NULL
-  }
+  # (no longer called: the loop binds `.Random.seed` as `ctx$saved` itself)
+  rng <- function() NULL
 
   lp <- RunLoop$new(kinds, prep, seg, tick, rng, ctx, mprep, until_cb)
   # the ticks whose book-keeping needs R; the loop logs the others' globals into
@@ -378,7 +377,7 @@ rl_population <- function(snapshots, empty) {
 #' @noRd
 rl_kind <- function(step, kernels) {
   k <- kernels[[class(step)[[1]]]]
-  if (is.null(k$native) || !(is.null(k$can) || isTRUE(k$can(step)))) return(0L)
+  if (is.null(k$native) || !kernel_can(k, step)) return(0L)
   # a `within` neighbourhood is compiled per schema only (5); a network one also
   # per edge set and agent count (3)
   if (inherits(step, "abm_neighbours") && !is.null(step$within)) return(5L)
@@ -462,7 +461,10 @@ rl_prep_memo <- function(step, state, slot, f) {
   topo <- if (inherits(step, c("abm_neighbours", "abm_draw", "abm_tell"))) {
     rl_topo_spec(step$via, state)
   }
-  sk <- list(schema_key(state), Filter(is.function, state$globals), isTRUE(.bound$on),
+  # the world's geometry by value: a plan holds its dims and torus (a cached one
+  # from a world of other dims measured `.dist` with those)
+  geo <- list(state$space, state$lattice[c("type", "dims", "torus", "diagonals", "on")])
+  sk <- list(geo, schema_key(state), Filter(is.function, state$globals), isTRUE(.bound$on),
              RNGkind(), step$by, step$scope, step$via, step$default,
              if (length(state$relations)) lapply(state$relations, function(r) names(r$edges)),
              if (inherits(step, "abm_neighbours")) {
@@ -486,17 +488,18 @@ rl_prep_memo <- function(step, state, slot, f) {
         else unclass(step)[names(step) != "plan"]
   check_lat <- inherits(step, "abm_move") ||
     (inherits(step, "abm_neighbours") && !is.null(step$where))
+  same <- function(a, b) (is.null(a) && is.null(b)) || rlang::is_reference(a, b)
   for (hit in memo) {
+    # a continuous move's plan holds the run's space (the Rust side checks it)
     if (identical(hit$step, me) && identical(hit$sk, sk) &&
-        (!check_lat || (is.null(hit$lat) && is.null(state$lattice)) ||
-           rlang::is_reference(hit$lat, state$lattice))) {
+        (!check_lat || (same(hit$lat, state$lattice) && same(hit$space, state$space)))) {
       return(hit$desc)
     }
   }
   desc <- f(step, state)
   assign(key, c(utils::tail(memo, 3L),
-                list(list(step = me, sk = sk,
-                          lat = if (check_lat) state$lattice, desc = desc))),
+                list(list(step = me, sk = sk, lat = if (check_lat) state$lattice,
+                          space = if (check_lat) state$space, desc = desc))),
          envir = .rl_desc)
   desc
 }

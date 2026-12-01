@@ -92,7 +92,7 @@ Rules the code follows (PLAN.md section 1):
 * **No code copied or ported from R's sources** (GPL; decision D13, the package is
   MIT). R's generator and math are reached only through R's public C API
   (`GetRNGstate`/`PutRNGstate`, `unif_rand`, `norm_rand`, `exp_rand`,
-  `R_unif_index`, the Rmath `Rf_r*` functions, `R_pow`, `fround`, `fprec`), declared by hand in
+  `R_unif_index`, Rmath's functions, `R_pow`, `fround`, `fprec`), declared by hand in
   `rapi.rs`. Behaviour that is not in the API (the long-double sums, mean's second
   pass, `sample.int()`'s algorithms) is written from R's documentation and pinned
   down by differential tests against R, never by reading R's C sources. Where
@@ -203,16 +203,22 @@ reached through its C API (`R_pow`, `fround`, `fprec`). Bits that depend on how 
 loop is compiled (the long-double accumulations, the fused multiply-adds of
 `var()` and `%%`) are C loops in `src/reduce.c`. Only differential tests say they
 are R's, so run them on every new platform and R version: `var()` on Apple silicon
-spells out which multiplies R fuses (seen with CRAN's R 4.6.1), elsewhere it is the
-plain loop built with R's compiler flags. Where
+spells out which multiplies R fuses (seen with CRAN's R 4.6.1), elsewhere the
+deviations and their products are long double (seen on x86_64 with R 4.6.2, in CI). Where
 R warns or errs the function declines.
 A distribution function is Rmath's own, reached per element through
-`Host::dist()` (`pnorm`, `qnorm`, `plogis`). The elementary functions (`exp`,
+`Host::dist()`, a whole vector per call (the kinds are `rx_dist_kinds` in
+`R/rust-expr.R`); the special functions go through `Host::math2()`. Sequences,
+`range()`, `cor()`, `weighted.mean()`, `findInterval()` and dplyr's vector
+functions are the `More` enum in `tidyabm-core/src/more.rs`; the rest of that
+group (`factorial()`, `IQR()`, `mad()`, `xor()`, ...) is composed from compiled
+functions in R. The elementary functions (`exp`,
 `log`, `sqrt`, `sin`, `floor`, ...) are the platform's math library
 (`Node::Libm`), the one exception to D13 and to bit-for-bit results (decided
 2026-11-29 for the trigonometric ones, extended to the rest the next day, for
 speed): `exp`, `log1p`, `expm1`, `sin`, `cos` and `tan` may differ from R's in the
-last bit for some arguments (seen near zero on macOS arm64).
+last bit for some arguments (seen near zero on macOS arm64); so may the inverse
+and hyperbolic functions and `atan2()` (seen for `atan()`).
 Group 3's draws (`rbeta`, `rgamma`, `rgeom`: `Node::RDist` kinds 4-6) take
 vector parameters, recycled per draw (`RRng::fill_vec()`); they decline before
 drawing wherever R would make a NaN (the conditions measured against R, e.g. a

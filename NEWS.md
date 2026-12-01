@@ -1,5 +1,33 @@
 # tidyABM (development version)
 
+## Faster small models
+
+* `abm_neighbours(within =)` whose rules are all `sum()`, `mean()`, `any()`,
+  `all()` of an elementwise argument or `n()` evaluates each argument once over
+  every (agent, neighbour) pair instead of once per agent, then summarises per
+  agent in the same order: same values, many times faster when each agent has
+  few neighbours (the comparison benchmark's Flocking: 95 to 20 ms).
+* `round(x)` without digits runs in Rust (half to even, as `?Round` says)
+  instead of calling R once per agent and neighbour.
+* `abm_move(to = "random_empty")` keeps its list of free cells up to date move
+  by move instead of rebuilding it for every mover; same draws and cells.
+* Grids are built without a loop over cells (40 x 40: 7 to 1 ms per
+  `abm_setup()`).
+* The Rust side's protection around calls into R no longer saves the signal
+  mask, two system calls per call on macOS.
+* `abm_match(.by =)` partitions by sorting instead of hashing and reuses its
+  buffers; agents' setup builds plain lists and one tibble per group (no
+  `dplyr::relocate()`); the Rust loop saves `.Random.seed` itself before a
+  native step that draws, instead of calling R.
+* Fixed: a continuous-space `abm_move(to = offset()/forward())` declined to R
+  in every run after the first one with the same `abm_go()` (sweeps and
+  replicates); it now stays native.
+* Fixed: the Rust engine reused a step's compiled plan from an earlier run in a
+  world of other dims, so `abm_neighbours(within = .dist <= r)` on a torus
+  measured `.dist` across the edge with the old dims and gave wrong values
+  (seen with the same `abm_go()` run on a 12 x 12 and then a 5 x 5 torus). The
+  plan cache now keys on the world's geometry.
+
 ## More base functions compile to Rust
 
 * `rev()`, `head()`/`tail()` (any whole `n`, negative included), `diff()`
@@ -25,6 +53,21 @@
   `log1p()`, `expm1()`, `sin()`, `cos()` and `tan()` can differ from the R
   engine's in the last bit for some arguments (seen on macOS near zero), which
   `options(tidyABM.engine = "both")` reports as a difference.
+* More common functions compile: `asin()`, `acos()`, `atan()`, `atan2()` and the
+  hyperbolic ones; `gamma()`, `lgamma()`, `digamma()`, `factorial()`,
+  `lfactorial()`, `beta()`, `lbeta()`, `choose()`, `lchoose()`; the density,
+  distribution and quantile functions of the normal, logistic, uniform,
+  exponential, binomial, Poisson, geometric, log-normal and gamma
+  distributions, with `dbeta()` and `pbeta()` (not `qbeta()`); `:`, `seq()`,
+  `range()`, `cor()`, `cov()`, `weighted.mean()`, `IQR()`, `mad()`, `anyNA()`,
+  `anyDuplicated()`, `findInterval()`, `xor()`, `round(digits =)`,
+  `signif(digits =)`; and dplyr's `lag()`, `lead()`, `first()`, `last()`,
+  `nth()`, `na_if()`, `n_distinct()`, `cumany()`, `cumall()`, `cummean()`,
+  `row_number()`, `min_rank()`, `dense_rank()`, `percent_rank()` and
+  `cume_dist()`. Results are R's bit for bit, except that the inverse and
+  hyperbolic functions and `atan2()` use the platform's math library and may
+  differ in the last bit (seen for `atan()`). Where R would warn or error, R
+  computes the step.
 * `rbeta()`, `rgamma()` (`rate` or `scale`) and `rgeom()` draw natively, with
   R's Rmath code and R's generator, parameters recycled as R recycles them
   (`rgeom()` integer while every value fits). `rbeta()` with `ncp`, `rgamma()`

@@ -2298,6 +2298,7 @@ fn vals_as_f64(v: &Vals, na_real: f64) -> Option<Vec<f64>> {
 
 /// Torus-aware Euclidean distance between `(x1, y1)` and `(x2, y2)`, matching
 /// `space_distance()` bit-for-bit.
+#[inline]
 fn space_dist_pair(
     x1: f64,
     y1: Option<f64>,
@@ -2859,7 +2860,8 @@ enum Slot {
 /// next)` the book-keeping after tick `done` (0: none) and before tick `next` (0:
 /// none) -- both bind the new state in `ctx` and return it; `tick(-done, 0)` the
 /// R part of a tick closed natively (measures that do not compile, the progress
-/// bar), leaving the state as it is; `rng()` saves `.Random.seed`.
+/// bar), leaving the state as it is. `rng()` is no longer called: the loop binds
+/// `.Random.seed` as `saved` in `ctx` itself before a native attempt that draws.
 #[savvy]
 pub struct RunLoop {
     kinds: Vec<i32>,
@@ -2867,7 +2869,6 @@ pub struct RunLoop {
     prep: H,
     seg: H,
     tick: H,
-    rng: H,
     /// the environment whose `st` binds the state (its only reference, so the R
     /// engine's steps change it in place as under [run_once()])
     ctx: H,
@@ -2904,6 +2905,27 @@ impl RunLoop {
         // SAFETY: main thread; `x` protected by the caller, `env` kept; defineVar
         // may allocate a binding, hence `protect`.
         unsafe { rapi::protect(move || rapi::Rf_defineVar(sym, x, env)) }
+    }
+
+    /// Bind the current `.Random.seed` (`NULL` when there is none) as `saved` in the
+    /// context environment, where `seg()` restores it from after a decline. The
+    /// object itself, not a copy: R's generator writes a new one when it draws.
+    fn save_seed(&self) -> savvy::Result<()> {
+        let env = self.ctx.get();
+        // SAFETY: main thread; `env` kept; install and defineVar may allocate,
+        // hence `protect`; the seed is reachable from the global environment.
+        unsafe {
+            rapi::protect(move || {
+                let sym = rapi::Rf_install(c".Random.seed".as_ptr());
+                let g = rapi::R_GlobalEnv;
+                let v = if rapi::R_existsVarInFrame(g, sym) != 0 {
+                    rapi::Rf_findVarInFrame(g, sym)
+                } else {
+                    rapi::R_NilValue
+                };
+                rapi::Rf_defineVar(rapi::Rf_install(c"saved".as_ptr()), v, env);
+            })
+        }
     }
 
     /// Run R callback `f(ints...)` that reads `ctx$st` and binds the new state
@@ -2955,7 +2977,7 @@ impl RunLoop {
             return Ok(None);
         };
         if plan.draws {
-            call_r(&self.rng, &[])?;
+            self.save_seed()?;
             self.saved = true;
         }
         let out = exec(plan, st)?;
@@ -3082,6 +3104,8 @@ impl RunLoop {
         mprep: Sexp,
         until: Sexp,
     ) -> savvy::Result<Self> {
+        // kept in the signature (R's wrapper passes it): the loop saves the seed itself
+        let _ = rng;
         run(|| {
             // SAFETY: main thread; installing a symbol may allocate, hence protect.
             let st_sym = unsafe {
@@ -3114,7 +3138,6 @@ impl RunLoop {
                 prep: keep(prep.0)?,
                 seg: keep(seg.0)?,
                 tick: keep(tick.0)?,
-                rng: keep(rng.0)?,
                 ctx: keep(ctx.0)?,
                 st_sym,
                 stats: [0; 4],

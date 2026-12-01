@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use crate::expr::{
     any_of, as_dbl, common_len, order_rows, pick_rows, vec2, Decline, Host, Vals, Vec1,
 };
+use crate::more::{self, More};
 use crate::sample::NA_INT;
 
 type R<T> = Result<T, Decline>;
@@ -42,6 +43,13 @@ pub enum Fun {
     BitwAnd,
     /// `rank()`, ties: 0 average, 1 first, 2 min, 3 max
     Rank(u8),
+    /// `atan2()` (0), `beta()`, `lbeta()`, `choose()`, `lchoose()` (4)
+    MathTwo(u8),
+    /// `gamma()` (0), `lgamma()`, `digamma()` (2)
+    Gamma(u8),
+    /// Rmath's distribution function `kind`, `lower.tail`, `log`/`log.p`
+    Dist(u8, bool, bool),
+    More(More),
 }
 
 fn dbl(v: Vec<f64>) -> Vals<'static> {
@@ -110,7 +118,7 @@ fn is_na(v: f64, na: f64) -> bool {
 
 /// What `round()`, `signif()` and `log(x, base)` give for a `NaN` operand: `NA` if
 /// either is `NA`, else `NaN`.
-fn missing2(a: f64, b: f64, h: &dyn Host) -> f64 {
+pub(crate) fn missing2(a: f64, b: f64, h: &dyn Host) -> f64 {
     let na = h.na_real();
     if is_na(a, na) || is_na(b, na) {
         na
@@ -356,7 +364,7 @@ fn first_extreme<T: Copy + PartialOrd>(
     Some(at)
 }
 
-fn rank<'a>(x: &Vals, ties: u8) -> R<Vals<'a>> {
+pub(crate) fn rank<'a>(x: &Vals, ties: u8) -> R<Vals<'a>> {
     // ascending and stable, missing values last in their own order
     let o = order_rows(x, false, 1)?;
     let n = o.len();
@@ -413,6 +421,17 @@ fn bits(v: Vals) -> R<Cow<[i32]>> {
 pub(crate) fn call<'a>(f: Fun, mut vals: Vec<Vals<'a>>, h: &mut dyn Host) -> R<Vals<'a>> {
     let na = h.na_real();
     match f {
+        Fun::More(f) => more::call(f, vals, h),
+        Fun::Dist(kind, lower, log) => more::dist(kind, lower, log, vals, h),
+        Fun::MathTwo(which) => {
+            let b = vals.pop().ok_or(Decline("a missing operand"))?;
+            let a = vals.pop().ok_or(Decline("a missing operand"))?;
+            more::math_two(which, a, b, h)
+        }
+        Fun::Gamma(which) => {
+            let x = vals.pop().ok_or(Decline("a missing operand"))?;
+            more::gamma(which, x, h)
+        }
         Fun::Pow | Fun::Mod(_) | Fun::Round(_) | Fun::LogBase | Fun::BitwAnd => {
             let b = vals.pop().ok_or(Decline("a missing operand"))?;
             let a = vals.pop().ok_or(Decline("a missing operand"))?;
@@ -457,6 +476,18 @@ pub(crate) fn call<'a>(f: Fun, mut vals: Vec<Vals<'a>>, h: &mut dyn Host) -> R<V
                 Fun::Round(_) if y.is_empty() => {
                     return Err(Decline("round() without digits (R errs)"))
                 }
+                // `round(x)` goes to the even neighbour on a .5 (?Round), without a
+                // call into R (each call there costs more than the rounding)
+                Fun::Round(false) if y.len() == 1 && y[0] == 0.0 => x
+                    .iter()
+                    .map(|&v| {
+                        if v.is_nan() {
+                            missing2(v, 0.0, h)
+                        } else {
+                            v.round_ties_even()
+                        }
+                    })
+                    .collect(),
                 Fun::Round(signif) => {
                     let mut out = h.math2(1 + u8::from(signif), &x, &y, m)?;
                     for (i, o) in out.iter_mut().enumerate() {

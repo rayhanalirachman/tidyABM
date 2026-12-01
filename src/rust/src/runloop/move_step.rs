@@ -774,6 +774,15 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 Vec::new()
             };
             let ncell = mv.ncell.max(0) as usize;
+            // the free cells in ascending order, kept up to date move by move
+            let mut free: Vec<i32> = if mv.avoid {
+                (0..ncell)
+                    .filter(|&i| occupied[i] == 0)
+                    .map(|i| i as i32 + 1)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             for &m in &ord {
                 let (gk, rw) = owner[m];
                 let here = cells[gk][rw];
@@ -781,24 +790,26 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     continue;
                 }
                 let target = if mv.avoid {
-                    let free: Vec<i32> = (0..ncell)
-                        .filter(|&i| occupied[i] == 0)
-                        .map(|i| i as i32 + 1)
-                        .collect();
                     if free.is_empty() {
                         continue;
                     }
-                    let t = if free.len() == 1 {
-                        free[0]
+                    let k = if free.len() == 1 {
+                        0
                     } else {
-                        free[tidyabm_core::sample::RDraws::unif_index(r, free.len() as f64)
-                            as usize]
+                        tidyabm_core::sample::RDraws::unif_index(r, free.len() as f64) as usize
                     };
+                    let t = free[k];
                     if here < 1 || here as usize > occupied.len() {
                         return Ok(None);
                     }
                     occupied[here as usize - 1] -= 1;
                     occupied[t as usize - 1] += 1;
+                    free.remove(k);
+                    if occupied[here as usize - 1] == 0 && here as usize <= ncell {
+                        if let Err(pos) = free.binary_search(&here) {
+                            free.insert(pos, here);
+                        }
+                    }
                     t
                 } else {
                     if ncell == 0 {

@@ -885,44 +885,56 @@ pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         if !matches!(key, Vals::Int(_) | Vals::Dbl(_)) {
                             return Ok(None);
                         }
-                        let rows: Vec<usize> = (0..n)
+                        let mut rows: Vec<usize> = (0..n)
                             .filter(|&i| elig[i] && keys[i].is_some() && side_at(side, i).is_some())
                             .collect();
-                        let mut parts: Vec<(f64, Vec<usize>)> = Vec::new();
-                        let mut at: std::collections::HashMap<u64, usize> =
-                            std::collections::HashMap::new();
-                        for &i in &rows {
-                            let kv = keys[i].unwrap_or(0.0);
-                            let b = if kv == 0.0 { 0 } else { kv.to_bits() };
-                            let p = *at.entry(b).or_insert_with(|| {
-                                parts.push((kv, Vec::new()));
-                                parts.len() - 1
-                            });
-                            parts[p].1.push(i);
-                        }
-                        let mut todo: Vec<(f64, Vec<usize>, Side, Side)> = Vec::new();
-                        for (kv, loc) in parts {
-                            let vals: Vec<Side> =
-                                loc.iter().filter_map(|&i| side_at(side, i)).collect();
-                            let Some(two) = two_sides(&vals) else {
-                                return Ok(None);
-                            };
-                            if let Some((v1, v2)) = two {
-                                todo.push((kv, loc, v1, v2));
-                            }
-                        }
-                        todo.sort_by(|a, b| {
-                            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+                        // partitions in key order, each one's rows in their order (a
+                        // stable sort; 0 and -0 are one key, as R partitions them)
+                        let kv = |i: usize| keys[i].unwrap_or(0.0);
+                        rows.sort_by(|&a, &b| {
+                            kv(a)
+                                .partial_cmp(&kv(b))
+                                .unwrap_or(std::cmp::Ordering::Equal)
                         });
+                        // first every partition's sides (more than two: decline before
+                        // any draw), then the draws, partition by partition
+                        let mut todo: Vec<(usize, usize, Side, Side)> = Vec::new();
+                        let mut vals: Vec<Side> = Vec::new();
+                        let mut a = 0;
+                        while a < rows.len() {
+                            let mut b = a + 1;
+                            while b < rows.len() && kv(rows[b]) == kv(rows[a]) {
+                                b += 1;
+                            }
+                            // one row has one side
+                            if b - a >= 2 {
+                                vals.clear();
+                                vals.extend(rows[a..b].iter().filter_map(|&i| side_at(side, i)));
+                                let Some(two) = two_sides(&vals) else {
+                                    return Ok(None);
+                                };
+                                if let Some((v1, v2)) = two {
+                                    todo.push((a, b, v1, v2));
+                                }
+                            }
+                            a = b;
+                        }
                         let mut off = 0i32;
-                        for (_, loc, v1, v2) in todo {
-                            let pick = |v: Side| -> Vec<i32> {
-                                loc.iter()
-                                    .filter(|&&i| side_at(side, i).is_some_and(|s| same_side(s, v)))
-                                    .map(|&i| ids[i])
-                                    .collect()
+                        let (mut g1, mut g2): (Vec<i32>, Vec<i32>) = (Vec::new(), Vec::new());
+                        for (a, b, v1, v2) in todo {
+                            let loc = &rows[a..b];
+                            let pick = |v: Side, g: &mut Vec<i32>| {
+                                g.clear();
+                                g.extend(
+                                    loc.iter()
+                                        .filter(|&&i| {
+                                            side_at(side, i).is_some_and(|s| same_side(s, v))
+                                        })
+                                        .map(|&i| ids[i]),
+                                );
                             };
-                            let (mut g1, mut g2) = (pick(v1), pick(v2));
+                            pick(v1, &mut g1);
+                            pick(v2, &mut g2);
                             shuffle(r, &mut g1)?;
                             shuffle(r, &mut g2)?;
                             let k = g1.len().min(g2.len());

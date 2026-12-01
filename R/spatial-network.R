@@ -101,9 +101,7 @@ build_lattice <- function(spec, group_name) {
     east <- shift_line(x, 1L, w, torus[[1]])
     dir_nb <- list(west = west, east = east,
                    left = west, right = east)
-    nb <- lapply(seq_len(ncell), function(i) {
-      c(west[[i]], east[[i]])[!is.na(c(west[[i]], east[[i]]))]
-    })
+    nb <- nb_lists(list(west, east), ncell)
   } else {
     w <- dims[[1]]; h <- dims[[2]]
     ncell <- w * h
@@ -119,10 +117,7 @@ build_lattice <- function(spec, group_name) {
       offs <- c(offs, list(c(1L, 1L), c(1L, -1L), c(-1L, 1L), c(-1L, -1L)))
     }
     cols <- lapply(offs, function(o) grid_shift(x, y, o[[1]], o[[2]], w, h, torus[[1]], torus[[2]]))
-    nb <- lapply(seq_len(ncell), function(i) {
-      v <- vapply(cols, function(cc) cc[[i]], integer(1))
-      v[!is.na(v)]
-    })
+    nb <- nb_lists(cols, ncell)
   }
   if (any(torus) && any(dims <= 2L)) {
     nb <- lapply(seq_len(ncell), function(i) setdiff(unique(nb[[i]]), i))
@@ -136,6 +131,15 @@ build_lattice <- function(spec, group_name) {
     x = as.integer(x), y = if (is.null(y)) NULL else as.integer(y),
     nb = nb, dir_nb = dir_nb
   )
+}
+
+#' Each cell's neighbours, in the order of `cols` (one neighbour id per cell
+#' and direction, `NA` past an edge), without the `NA`s
+#' @noRd
+nb_lists <- function(cols, ncell) {
+  m <- do.call(rbind, cols)
+  keep <- !is.na(m)
+  vctrs::vec_chop(m[keep], sizes = colSums(keep))
 }
 
 #' 1-D neighbour index in direction `d` (+/-1), NA past a bounded edge
@@ -165,9 +169,10 @@ grid_shift <- function(x, y, dx, dy, w, h, torus_x, torus_y = torus_x) {
 lattice_edges <- function(lat) {
   from <- rep(seq_len(lat$ncell), lengths(lat$nb))
   to <- unlist(lat$nb, use.names = FALSE)
-  if (!length(to)) return(tibble::tibble(from = integer(), to = integer()))
+  if (!length(to)) return(tibble::new_tibble(list(from = integer(), to = integer()), nrow = 0L))
   keep <- from < to
-  tibble::tibble(from = as.integer(from[keep]), to = as.integer(to[keep]))
+  tibble::new_tibble(list(from = as.integer(from[keep]), to = as.integer(to[keep])),
+                     nrow = sum(keep))
 }
 
 # --- setup: build the lattice before the agent columns --------------------
@@ -286,7 +291,7 @@ setup_lattice <- function(specs, network, globals, extra_network = NULL,
 #' @noRd
 materialise_lattice_group <- function(spec, group_name, lat, globals) {
   n <- lat$ncell
-  out <- tibble::tibble(.id = seq_len(n))
+  out <- list(.id = seq_len(n))
   out$.x <- lat$x
   if (!is.null(lat$y)) out$.y <- lat$y
   mask_extra <- list(n = n, dims = lat$dims)
@@ -311,8 +316,8 @@ materialise_lattice_group <- function(spec, group_name, lat, globals) {
     }
     out[[nm]] <- value
   }
-  out$.group <- group_name
-  dplyr::relocate(out, ".id", ".group")
+  out$.group <- rep(group_name, n)
+  front_cols(out, c(".id", ".group"), n)
 }
 
 #' Give a mobile group its `.cell` (and the `.x` / `.y` that mirror it)

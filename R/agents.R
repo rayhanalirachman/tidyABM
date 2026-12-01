@@ -151,7 +151,8 @@ setup_eval_env <- function(quo, n, globals = list()) {
 materialise_agents <- function(spec, group_name, id_offset = 0L,
                                globals = list(), call = rlang::caller_env()) {
   n <- spec$n
-  out <- tibble::tibble(.id = id_offset + seq_len(n))
+  # a plain list while the columns are added, one tibble at the end
+  out <- list(.id = id_offset + seq_len(n))
   mask_extra <- list(n = n)
 
   for (nm in names(spec$cols)) {
@@ -180,8 +181,16 @@ materialise_agents <- function(spec, group_name, id_offset = 0L,
     }
     out[[nm]] <- value
   }
-  out$.group <- group_name
-  dplyr::relocate(out, ".id", ".group")
+  out$.group <- rep(group_name, n)
+  front_cols(out, c(".id", ".group"), n)
+}
+
+#' The columns `front` first, the rest in their order, as one tibble (what
+#' `dplyr::relocate()` gives, without its tidyselect machinery)
+#' @noRd
+front_cols <- function(cols, front, n) {
+  nms <- names(cols)
+  tibble::new_tibble(unclass(cols)[c(front, nms[!nms %in% front])], nrow = n)
 }
 
 #' Say which setup formula failed, and what it could have read

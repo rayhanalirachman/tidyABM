@@ -437,3 +437,81 @@ test_that("the functions once computed by R give R's bits natively, or decline",
   # (every one of them is native for most inputs, not merely declined)
   expect_identical(names(native)[native < 20L], character())
 })
+
+test_that("the later native functions give R's bits, or decline", {
+  forms <- c("atan2(x, y)", "gamma(a)", "lgamma(a)", "digamma(a)", "factorial(i)", "lfactorial(i)",
+             "beta(a, a)", "lbeta(a, 2)", "choose(i, j)", "choose(x, j)", "lchoose(i, j)",
+             "xor(b, u > 0.5)", "dnorm(x, y, a)", "pnorm(x, y, a, lower.tail = FALSE)", "qlogis(u)",
+             "dlogis(x)", "dunif(x, y, a)", "punif(u)", "qunif(u, y, a)", "dexp(a)", "pexp(a, a)",
+             "qexp(u)", "dbinom(j, i, u)", "pbinom(j, i, u)", "qbinom(u, i, u)", "dpois(j, a)",
+             "ppois(j, a)", "qpois(u, a)", "dgeom(j, u)", "pgeom(j, u)", "qgeom(u, u)",
+             "dlnorm(a)", "plnorm(a)", "qlnorm(u)", "dbeta(u, a, a)", "pbeta(u, a, a)",
+             "dgamma(a, a)", "pgamma(a, a)", "qgamma(u, a)",
+             "1:k1", "x1:y1", "i1:j1", "seq(x1, y1, s1)", "seq(i1, j1, w1)", "seq(x)",
+             "seq(x1, y1, length.out = k1)", "seq(i1, y1, length.out = w1)",
+             "seq(x1, x1, length.out = w1)", "seq(i1, j1, length.out = w1)",
+             "range(x)", "range(i, na.rm = TRUE)", "cor(x, y)", "cov(x, y)",
+             "weighted.mean(x, a)", "weighted.mean(i, j, na.rm = TRUE)", "IQR(x)", "mad(x)",
+             "anyNA(x)", "anyDuplicated(i)", "findInterval(x, sv)", "round(x, digits = 2)",
+             "round(x)", "round(x * 5)", "round(y)",
+             "cumany(b)", "cumall(b)", "cummean(x)", "cummean(i)", "lag(x)", "lead(i, 2)",
+             "lag(i, default = 5L)", "first(x)", "last(i)", "nth(x, 2)", "row_number(x)",
+             "min_rank(i)", "dense_rank(x)", "percent_rank(x)", "cume_dist(i)", "na_if(i, j)",
+             "n_distinct(i)",
+             "asin(u)", "acos(u)", "atan(x)", "sinh(x)", "cosh(x)", "asinh(x)", "acosh(a)",
+             "atanh(u)")
+  # the platform's math library: within the last bit
+  loose <- c("atan2(x, y)", "asin(u)", "acos(u)", "atan(x)", "sinh(x)", "cosh(x)", "asinh(x)",
+             "acosh(a)", "atanh(u)")
+  dplyr_fns <- c("cumany", "cumall", "cummean", "lag", "lead", "first", "last", "nth",
+                 "row_number", "min_rank", "dense_rank", "percent_rank", "cume_dist", "na_if",
+                 "n_distinct")
+  env <- list2env(mget(dplyr_fns, asNamespace("dplyr")), parent = asNamespace("stats"))
+  spec <- c(NA, NaN, 0, -0, 1, -1, 0.5, -2.5, 3, Inf, -Inf, 1e-300, 1e300, 2^53 + 2, 100)
+  withr::local_seed(13)
+  native <- setNames(integer(length(forms)), forms)
+  for (n in rep(c(0:5, 9, 17), 12)) {
+    clean <- runif(1) < 0.6
+    pick <- function(v, p = 0.2) { k <- !clean & runif(length(v)) < p; v[k] <- sample(spec, sum(k), TRUE); v }
+    x1 <- sample(c(0, 1, -3, 0.5, 1e15), 1)
+    k1 <- sample(c(0:6, 2.5), 1)
+    # ends just short of a whole number of steps, and equal ones
+    d <- list(x = pick(round(runif(n, -5, 5), 1)), y = pick(runif(n, -5, 5)),
+              a = pick(runif(n, 0.1, 9)), u = pick(runif(n)),
+              i = if (clean) sample(0:9, n, TRUE) else sample(c(NA, -3:9), n, TRUE),
+              j = sample(c(if (!clean) NA, 0:6), n, TRUE),
+              b = sample(c(TRUE, FALSE, if (!clean) NA), n, TRUE),
+              sv = sort(round(runif(3, -4, 4), 1)),
+              x1 = x1, y1 = x1 + sample(c(1, -1), 1) * (k1 + sample(c(0, 1, 1 - 1e-7, 1 - 1e-6), 1)),
+              s1 = sample(c(1, -1, 0.25, 0.7), 1), k1 = k1, i1 = sample(-5:5, 1),
+              j1 = sample(-5:5, 1), w1 = sample(1:4, 1))
+    for (s in forms) {
+      e <- str2lang(s)
+      cp <- rx_compile(e)
+      expect_false(is_rx_no(cp), label = s)
+      warned <- FALSE
+      r <- tryCatch(withCallingHandlers(eval(e, d, env), warning = function(w) {
+        warned <<- TRUE
+        invokeRestart("muffleWarning")
+      }), error = function(err) structure(list(), class = "rx_r_error"))
+      fine <- !warned && !inherits(r, "rx_r_error")
+      prog <- RxProgram$new(list(rx_bind(cp$ir, cp$syms)), -1L)
+      got <- prog$eval(unname(d[cp$syms]), as.integer(n),
+                       as.integer(if (fine) length(r) else n), FALSE)
+      if (is.null(got)) next
+      # a value where R warns or errs would be the failure
+      if (!fine) {
+        fail(paste(s, "gives a value where R does not"))
+        next
+      }
+      native[[s]] <- native[[s]] + 1L
+      if (s %in% loose) {
+        expect_equal(got[[1]], unname(r), tolerance = 1e-15, label = s)
+      } else {
+        expect_same_as_r(got[[1]], unname(r), paste0(s, ", n = ", n))
+      }
+    }
+  }
+  # (every one of them is native for some inputs, not merely declined)
+  expect_identical(names(native)[native < 10L], character())
+})

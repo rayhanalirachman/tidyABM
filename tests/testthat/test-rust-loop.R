@@ -116,6 +116,49 @@ test_that("network neighbours fold natively over several groups, by id", {
   expect_identical(.rl_last$stats[[2]], 0L)
 })
 
+test_that("within-neighbour summaries over all pairs at once give R's values", {
+  # aggregates of `own_` and `.dist` arguments: evaluated over every pair, then
+  # summarised per agent; NA and .5 values reach sum, mean, any and all
+  m <- abm_setup(agents = abm_agents(n = 120, v = ~c(NA, round(runif(n - 1), 1)),
+                                     g = ~sample(1:2, n, TRUE), s = 0, a = 0, b = NA, c = NA, k = 0L),
+                 space = abm_space(type = "continuous", dims = c(10, 10), torus = TRUE),
+                 globals = list(r = 1.5, w = 10), seed = 3)
+  go <- abm_go(
+    abm_neighbours(s ~ sum(.x - own_.x - w * round((.x - own_.x) / w)),
+                   a ~ mean(v * .dist, na.rm = TRUE), b ~ any(g == own_g & v > 0.5),
+                   c ~ all(.dist < r / 2), k ~ n(),
+                   within = .dist <= r & .id != own_.id, .default = 0),
+    abm_move(to = offset(0.3, -0.2)))
+  expect_engines_agree(m, go, ticks = 4, seed = 2, what = "pair summaries")
+  run_in("rust", m, go, ticks = 4, seed = 2)
+  expect_identical(.rl_last$stats[[2]], 0L)
+})
+
+test_that("a within-neighbourhood plan is not reused in a world of other dims", {
+  # the cached plan held the first world's dims: `.dist` across the torus edge
+  # in the second world was measured with them
+  world <- function(w) abm_setup(agents = abm_agents(n = 80, v = ~runif(n), s = 0),
+                                 space = abm_space(type = "continuous", dims = c(w, w),
+                                                   torus = TRUE), seed = 4)
+  go <- abm_go(abm_neighbours(s ~ sum(v * .dist), within = .dist <= 1.5 & .id != own_.id,
+                              .default = 0))
+  run_in("rust", world(12), go, ticks = 1, seed = 1)
+  expect_identical(run_in("rust", world(5), go, ticks = 2, seed = 1),
+                   run_in("r", world(5), go, ticks = 2, seed = 1))
+})
+
+test_that("a continuous move stays native in the next run's new world", {
+  # the step's cached plan held the first world's space: later runs declined
+  world <- function(s) abm_setup(agents = abm_agents(n = 5, vx = 0.5, vy = -0.3),
+                                 space = abm_space(type = "continuous", dims = c(4, 4),
+                                                   torus = TRUE), seed = s)
+  go <- abm_go(abm_move(to = offset(vx, vy)))
+  for (s in 1:2) {
+    run_in("rust", world(s), go, ticks = 3, seed = s)
+    expect_identical(.rl_last$stats[[2]], 0L)
+  }
+})
+
 test_that("ticks logged natively (FR9) give R's globals table", {
   m <- abm_setup(agents = abm_agents(n = 20, x = ~runif(n), g = ~sample(1:3, n, TRUE)),
                  globals = list(tot = 0, v = c(1, 2)), seed = 8)

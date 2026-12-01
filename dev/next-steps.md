@@ -40,6 +40,12 @@ recommendation is from the audit. Tick the box when done.
 - 7. Explicit arguments in place of left-hand-side prefix routing
   (`partner_x ~`, `R_v ~`).
 - 10. Making reading `.role` / `.partner` with no match standing an error.
+- Keeping the run state in Rust between native steps (tried 2026-12-02): an
+  `RState` of the groups' columns, written by a store-mode `abm_rules()` and
+  turned back into the R state once a tick, gave the same results and was not
+  faster (3.87 vs 3.80 us per rules step at 15 agents, Apple M1). Writing the
+  R objects is not where a step's time goes; the expression evaluator, name
+  lookups and the per-tick book-keeping are. Removed.
 
 ## Other open ideas
 

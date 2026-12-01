@@ -26,6 +26,12 @@
 # `sort()`/`order()` (one key, literal `decreasing`/`na.last`; `sort()` only with
 # `na.last = NA`, declining for values with `NA`), `prod()` and `min()`/`max(na.rm =)`.
 # All of them are computed natively; `^`, `round()` and `signif()` by Rmath.
+# Group 4, also native: the inverse and hyperbolic functions, `atan2()`, `gamma()`,
+# `beta()`, `choose()` and the like, the `d`/`p`/`q` functions in `rx_dist_kinds`
+# (Rmath), `:`, `seq()`, `range()`, `cor()`, `cov()`, `weighted.mean()`, `IQR()`,
+# `mad()`, `anyNA()`, `anyDuplicated()`, `findInterval()`, `xor()` and dplyr's
+# `lag()`, `lead()`, `first()`, `last()`, `nth()`, `na_if()`, `n_distinct()`,
+# `cumany()`, `cumall()`, `cummean()` and ranking functions.
 # Group 2, computed natively:
 # `match()` (`nomatch`), `duplicated()` (`fromLast`), `union()`/`intersect()`/
 # `setdiff()` (base's, or the generics dplyr exports), `tabulate()` (`nbins`),
@@ -37,6 +43,27 @@
 # (`rate` or `scale`, not both) and `rgeom()`, Rmath's own draws with parameters
 # recycled. Every function name must find the standard function from the
 # formula's scope.
+
+# the elementwise functions of the platform's math library taken by `rx_walk_g2()`
+rx_trig <- c("sin", "cos", "tan", "tanh", "asin", "acos", "atan", "sinh", "cosh",
+             "asinh", "acosh", "atanh")
+
+# Rmath's distribution functions: the kind `Host::dist()` knows each by. (No
+# `qbeta()`: it warns of lost accuracy unpredictably.)
+rx_dist_kinds <- c(
+  pnorm = 0L, qnorm = 1L, plogis = 2L, dnorm = 3L, dlogis = 4L, dunif = 5L, punif = 6L,
+  qunif = 7L, dexp = 8L, pexp = 9L, qexp = 10L, dbinom = 11L, pbinom = 12L, qbinom = 13L,
+  dpois = 14L, ppois = 15L, qpois = 16L, dgeom = 17L, pgeom = 18L, qgeom = 19L,
+  dlnorm = 20L, plnorm = 21L, qlnorm = 22L, dbeta = 23L, pbeta = 24L, dgamma = 26L,
+  pgamma = 27L, qgamma = 28L, qlogis = 29L)
+
+# group 4: special functions, sequences, statistics and dplyr's vector functions
+rx_g4_dplyr <- c("cumany", "cumall", "cummean", "lag", "lead", "first", "last", "nth",
+                 "row_number", "min_rank", "dense_rank", "percent_rank", "cume_dist",
+                 "na_if", "n_distinct")
+rx_g4 <- c(rx_g4_dplyr, "atan2", "beta", "lbeta", "choose", "lchoose", "gamma", "lgamma",
+           "digamma", "factorial", "lfactorial", "xor", ":", "seq", "range", "cor", "cov",
+           "weighted.mean", "anyNA", "anyDuplicated", "findInterval", "IQR", "mad")
 
 # The functions the IR takes, and what each name must find (cached per session)
 rx_fns <- function() {
@@ -72,7 +99,8 @@ rx_fns <- function() {
       tanh = base::tanh,
       pnorm = stats::pnorm, qnorm = stats::qnorm, plogis = stats::plogis,
       # group 3
-      rbeta = stats::rbeta, rgamma = stats::rgamma, rgeom = stats::rgeom), rx_plain_fns())
+      rbeta = stats::rbeta, rgamma = stats::rgamma, rgeom = stats::rgeom),
+      rx_plain_fns(), rx_g4_fns())
   }
   .rx_memo$fns
 }
@@ -90,7 +118,7 @@ rx_fn_names <- c(
   "rank", "table", "sort", "order", "rev", "var", "prod", "diff", "head", "tail",
   "quantile", "match", "duplicated", "union", "intersect", "setdiff", "tabulate",
   "as.logical", "rep", "numeric", "integer", "sin", "cos", "tan", "tanh", "pnorm",
-  "qnorm", "plogis", "rbeta", "rgamma", "rgeom"
+  "qnorm", "plogis", "rbeta", "rgamma", "rgeom", rx_trig, names(rx_dist_kinds), rx_g4
 )
 
 # the set operations dplyr exports (the generics package's): for the bare vectors
@@ -276,8 +304,9 @@ rx_fr3_fns <- c("coalesce", "sum", "mean", "any", "all", "between", "ifelse",
                 "rbeta", "rgamma", "rgeom", "c", "rank", "table", "sort", "order", "rev", "prod", "diff", "head",
                 "tail", "quantile", "match", "duplicated", "union", "intersect", "setdiff",
                 "tabulate", "as.logical", "rep", "numeric", "integer", "sin", "cos", "tan", "tanh",
-                "pnorm", "qnorm", "plogis", names(rx_plain))
+                "pnorm", "qnorm", "plogis", names(rx_plain), rx_trig, names(rx_dist_kinds), rx_g4)
 rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
+  if ((fn == "round" || fn == "signif") && identical(nms, c("", "digits"))) nms <- c("", "")
   if (fn %in% c("coalesce", "between") && !rx_dplyr_ok()) {
     no(paste0("dplyr ", utils::packageVersion("dplyr"), " is outside the verified range"))
   }
@@ -423,7 +452,10 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
          log = return(rx_walk_g1(fn, e, args, nms, walk, no)),
          match = , duplicated = , union = , intersect = , setdiff = , tabulate = ,
          as.logical = , rep = , numeric = , integer = , sin = , cos = , tan = , tanh = ,
-         pnorm = , qnorm = , plogis = return(rx_walk_g2(fn, e, args, nms, walk, no)))
+         asin = , acos = , atan = , sinh = , cosh = , asinh = , acosh = ,
+         atanh = return(rx_walk_g2(fn, e, args, nms, walk, no)))
+  if (fn %in% names(rx_dist_kinds)) return(rx_walk_dist(fn, e, walk, no))
+  if (fn %in% rx_g4) return(rx_walk_g4(fn, e, args, nms, walk, no))
   if ((fn == "min" || fn == "max") && any(nzchar(nms))) {
     # `na.rm` anywhere; any other name is a value to R, left to it
     if (!identical(nms[nzchar(nms)], "na.rm") || all(nzchar(nms))) {
@@ -484,6 +516,142 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
   NULL
 }
 
+rx_walk_dist <- function(fn, e, walk, no) {
+  f <- rx_fns()[[fn]]
+  m <- tryCatch(as.list(match.call(f, e))[-1], error = function(err) NULL)
+  pn <- names(formals(f))
+  flags <- intersect(c("lower.tail", "log", "log.p"), pn)
+  par <- setdiff(pn[-1L], c(flags, "ncp"))
+  if (is.null(m) || is.null(m[[pn[1L]]]) || !all(names(m) %in% c(pn[1L], par, flags))) {
+    no(paste0("`", fn, "()` with unsupported arguments"))
+  }
+  flag <- function(a, dflt) {
+    v <- if (a %in% names(m)) m[[a]] else dflt
+    if (!(isTRUE(v) || isFALSE(v))) no(paste0("`", fn, "()` with a flag that is not a literal TRUE or FALSE"))
+    v
+  }
+  # a parameter as given, else its default (`binom`, `pois`, ... have none)
+  opt <- function(a, dflt) {
+    if (a %in% names(m)) return(walk(m[[a]]))
+    if (is.null(dflt)) no(paste0("`", fn, "()` without `", a, "`"))
+    list("const", dflt)
+  }
+  family <- substring(fn, 2L)
+  # `scale` is `1 / rate`, as R's default computes it
+  over <- function(r) list("/", list("const", 1), r)
+  two <- switch(family,
+    norm = list(opt("mean", 0), opt("sd", 1)),
+    logis = list(opt("location", 0), opt("scale", 1)),
+    unif = list(opt("min", 0), opt("max", 1)),
+    lnorm = list(opt("meanlog", 0), opt("sdlog", 1)),
+    binom = list(opt("size", NULL), opt("prob", NULL)),
+    beta = list(opt("shape1", NULL), opt("shape2", NULL)),
+    pois = list(opt("lambda", NULL), list("const", 0)),
+    geom = list(opt("prob", NULL), list("const", 0)),
+    exp = list(over(opt("rate", 1)), list("const", 0)),
+    gamma = {
+      if (!is.null(m$rate) && !is.null(m$scale)) no(paste0("`", fn, "()` with both `rate` and `scale`"))
+      list(opt("shape", NULL), if (!is.null(m$scale)) walk(m$scale) else over(opt("rate", 1)))
+    })
+  list("pdist", rx_dist_kinds[[fn]], "lower.tail" %in% flags && flag("lower.tail", TRUE),
+       flag(if ("log" %in% flags) "log" else "log.p", FALSE), walk(m[[pn[1L]]]),
+       two[[1L]], two[[2L]])
+}
+
+rx_g4_fns <- function() {
+  lapply(rlang::set_names(c(rx_trig, names(rx_dist_kinds), rx_g4)), function(fn) {
+    pkg <- if (fn %in% rx_g4_dplyr) "dplyr"
+           else if (fn %in% c("cor", "cov", "weighted.mean", "IQR", "mad", names(rx_dist_kinds))) "stats"
+           else "base"
+    getExportedValue(pkg, fn)
+  })
+}
+
+rx_walk_g4 <- function(fn, e, args, nms, walk, no) {
+  if (fn %in% rx_g4_dplyr && !rx_dplyr_ok()) {
+    no(paste0("dplyr ", utils::packageVersion("dplyr"), " is outside the verified range"))
+  }
+  sig <- switch(fn,
+    atan2 = function(y, x) NULL, beta = , lbeta = function(a, b) NULL,
+    choose = , lchoose = function(n, k) NULL, xor = , cor = , cov = function(x, y) NULL,
+    ":" = function(x, y) NULL, seq = function(from, to, by, length.out) NULL,
+    range = function(..., na.rm) NULL, weighted.mean = function(x, w, na.rm) NULL,
+    lag = , lead = function(x, n, default) NULL, nth = function(x, n) NULL,
+    na_if = function(x, y) NULL, findInterval = function(x, vec) NULL,
+    IQR = , mad = function(x, na.rm) NULL, function(x) NULL)
+  m <- if (fn == ":") list(x = args[[1L]], y = args[[2L]])
+       else tryCatch(as.list(match.call(sig, e, expand.dots = FALSE))[-1], error = function(err) NULL)
+  if (is.null(m)) no(paste0("`", fn, "()` with unsupported arguments"))
+  need <- function(...) {
+    for (a in c(...)) if (!a %in% names(m)) no(paste0("`", fn, "()` without `", a, "`"))
+    lapply(m[c(...)], walk)
+  }
+  node <- function(op, ...) unname(c(list(op), need(...)))
+  na_rm <- function() {
+    v <- if ("na.rm" %in% names(m)) m$na.rm else FALSE
+    if (!(isTRUE(v) || isFALSE(v))) no("`na.rm` that is not TRUE or FALSE")
+    v
+  }
+  # a function written as others over `x` more than once: only where `x` draws nothing
+  twice <- function(...) {
+    if (any(unlist(lapply(list(...), all.names)) %in% c(rx_draw_heads, "rank"))) {
+      no(paste0("`", fn, "()` of a draw"))
+    }
+  }
+  num <- function(v) list("const", v)
+  switch(fn,
+    atan2 = node("atan2", "y", "x"),
+    beta = , lbeta = node(fn, "a", "b"),
+    choose = , lchoose = node(fn, "n", "k"),
+    gamma = , lgamma = , digamma = node(fn, "x"),
+    factorial = , lfactorial = list(if (fn == "factorial") "gamma" else "lgamma",
+                                    list("+", need("x")[[1L]], num(1))),
+    xor = {
+      a <- need("x", "y")
+      twice(m$x, m$y)
+      list("&", list("|", a[[1L]], a[[2L]]), list("!", list("&", a[[1L]], a[[2L]])))
+    },
+    ":" = node(":", "x", "y"),
+    seq = {
+      has <- names(m)
+      if (identical(has, "from")) node("seq1", "from")
+      else if (setequal(has, c("from", "to"))) node(":", "from", "to")
+      else if (setequal(has, c("from", "to", "by"))) node("seq_by", "from", "to", "by")
+      else if (setequal(has, c("from", "to", "length.out"))) {
+        node("seq_out", "from", "to", "length.out")
+      } else no("`seq()` with these arguments")
+    },
+    range = {
+      if (length(m$...) != 1L || !is.null(names(m$...))) no("`range()` of other than one vector")
+      list(if (na_rm()) "range_narm" else "range", walk(m$...[[1L]]))
+    },
+    cor = node("cor", "x", "y"),
+    cov = node("var", "x", "y"),
+    weighted.mean = node(if (na_rm()) "weighted.mean_narm" else "weighted.mean", "x", "w"),
+    anyNA = list("any", list("is.na", need("x")[[1L]])),
+    anyDuplicated = , cumany = , cumall = , cummean = , row_number = , min_rank = ,
+    dense_rank = , percent_rank = , cume_dist = node(fn, "x"),
+    n_distinct = list("length", list("unique", need("x")[[1L]])),
+    first = , last = list("nth", need("x")[[1L]], num(if (fn == "first") 1 else -1)),
+    nth = node("nth", "x", "n"),
+    lag = , lead = c(list(fn, need("x")[[1L]], if ("n" %in% names(m)) walk(m$n) else num(1)),
+                     if ("default" %in% names(m)) list(walk(m$default))),
+    na_if = node("na_if", "x", "y"),
+    findInterval = node("findInterval", "x", "vec"),
+    IQR = {
+      x <- need("x")[[1L]]
+      twice(m$x)
+      q <- function(p) list(if (na_rm()) "quantile_narm" else "quantile", x, num(p))
+      list("-", q(0.75), q(0.25))
+    },
+    mad = {
+      x <- need("x")[[1L]]
+      twice(m$x)
+      if (na_rm()) x <- list("[", x, list("!", list("is.na", x)))
+      list("*", num(1.4826), list("median", list("abs", list("-", x, list("median", x)))))
+    })
+}
+
 # group 1: the arguments matched as the R functions match them, literal flags
 rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
   sig <- switch(fn, rev = function(x) NULL, sort = function(x, decreasing, na.last) NULL,
@@ -540,7 +708,7 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
 # group 2: the arguments matched as the R functions match them (a primitive takes
 # its one argument unnamed or as `x`), literal flags and `nomatch`
 rx_walk_g2 <- function(fn, e, args, nms, walk, no) {
-  if (fn %in% c("as.logical", "sin", "cos", "tan", "tanh")) {
+  if (fn %in% c("as.logical", rx_trig)) {
     if (length(args) != 1L || !nms %in% c("", "x")) no(paste0("`", fn, "()` with other than one `x`"))
     return(list(if (fn == "as.logical") "as_lgl" else fn, walk(args[[1]])))
   }
@@ -590,13 +758,7 @@ rx_walk_g2 <- function(fn, e, args, nms, walk, no) {
       list("rep", walk(m$x), opt("times"), opt("length.out"), opt("each"))
     },
     numeric = , integer = list(fn, opt("length", list("const", 0L))),
-    {
-      pn <- names(formals(sig))
-      if (!has(pn[1])) no(paste0("`", fn, "()` without `", pn[1], "`"))
-      list("pdist", match(fn, c("pnorm", "qnorm", "plogis")) - 1L, flag("lower.tail", TRUE),
-           flag("log.p", FALSE), walk(m[[pn[1]]]), opt(pn[2], list("const", 0)),
-           opt(pn[3], list("const", 1)))
-    })
+    no(paste0("`", fn, "()` is not compiled yet")))
 }
 
 #' Does every function a formula calls find the standard one from `env`?

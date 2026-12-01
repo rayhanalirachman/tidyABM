@@ -13,6 +13,8 @@ use crate::rapi::{self, LGLSXP, REALSXP, STRSXP, VECSXP};
 use crate::rng::{self, Draw, RRng};
 use crate::store::{self, H};
 use crate::{reduce, run, typed_error};
+use std::os::raw::c_int;
+
 use savvy::ffi::SEXP;
 use savvy::{savvy, ListSexp, NullSexp, OwnedListSexp, Sexp};
 use std::borrow::Cow;
@@ -21,6 +23,7 @@ use tidyabm_core::calls::Fun;
 use tidyabm_core::expr::{
     self as ce, any_of, Bin, Decline, Host, Konst, Libm, Node, Red, Un, Vals, Vec1,
 };
+use tidyabm_core::more::More;
 
 thread_local! {
     /// Why the last `eval()` declined, for coverage reports (main thread only).
@@ -133,6 +136,14 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
         "ceiling" => Node::Libm(Libm::Ceiling, boxed(1)?),
         "trunc" => Node::Libm(Libm::Trunc, boxed(1)?),
         "sign" => Node::Libm(Libm::Sign, boxed(1)?),
+        "asin" => Node::Libm(Libm::Asin, boxed(1)?),
+        "acos" => Node::Libm(Libm::Acos, boxed(1)?),
+        "atan" => Node::Libm(Libm::Atan, boxed(1)?),
+        "sinh" => Node::Libm(Libm::Sinh, boxed(1)?),
+        "cosh" => Node::Libm(Libm::Cosh, boxed(1)?),
+        "asinh" => Node::Libm(Libm::Asinh, boxed(1)?),
+        "acosh" => Node::Libm(Libm::Acosh, boxed(1)?),
+        "atanh" => Node::Libm(Libm::Atanh, boxed(1)?),
         "sum" => Node::Reduce(Red::Sum, boxed(1)?),
         "mean" => Node::Reduce(Red::Mean, boxed(1)?),
         "sum_narm" => Node::ReduceNaRm(Red::Sum, boxed(1)?),
@@ -180,6 +191,46 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
                 "rank_first" => Fun::Rank(1),
                 "rank_min" => Fun::Rank(2),
                 _ => Fun::Rank(3),
+            };
+            Node::Fun(f, (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?)
+        }
+        "atan2" | "beta" | "lbeta" | "choose" | "lchoose" | "gamma" | "lgamma" | "digamma"
+        | ":" | "seq1" | "seq_by" | "seq_out" | "range" | "range_narm" | "cor"
+        | "weighted.mean" | "weighted.mean_narm" | "anyDuplicated" | "cumany" | "cumall"
+        | "cummean" | "lag" | "lead" | "nth" | "row_number" | "min_rank" | "dense_rank"
+        | "percent_rank" | "cume_dist" | "na_if" | "findInterval" => {
+            let f = match op.as_str() {
+                "atan2" => Fun::MathTwo(0),
+                "beta" => Fun::MathTwo(1),
+                "lbeta" => Fun::MathTwo(2),
+                "choose" => Fun::MathTwo(3),
+                "lchoose" => Fun::MathTwo(4),
+                "gamma" => Fun::Gamma(0),
+                "lgamma" => Fun::Gamma(1),
+                "digamma" => Fun::Gamma(2),
+                ":" => Fun::More(More::Colon),
+                "seq1" => Fun::More(More::Seq1),
+                "seq_by" => Fun::More(More::SeqBy),
+                "seq_out" => Fun::More(More::SeqOut),
+                "range" => Fun::More(More::Range(false)),
+                "range_narm" => Fun::More(More::Range(true)),
+                "cor" => Fun::More(More::Cor),
+                "weighted.mean" => Fun::More(More::WeightedMean(false)),
+                "weighted.mean_narm" => Fun::More(More::WeightedMean(true)),
+                "anyDuplicated" => Fun::More(More::AnyDuplicated),
+                "cumany" => Fun::More(More::CumLogic(true)),
+                "cumall" => Fun::More(More::CumLogic(false)),
+                "cummean" => Fun::More(More::CumMean),
+                "lag" => Fun::More(More::Lag(false)),
+                "lead" => Fun::More(More::Lag(true)),
+                "nth" => Fun::More(More::Nth),
+                "row_number" => Fun::More(More::RowRank(0)),
+                "min_rank" => Fun::More(More::RowRank(1)),
+                "dense_rank" => Fun::More(More::RowRank(2)),
+                "percent_rank" => Fun::More(More::RowRank(3)),
+                "cume_dist" => Fun::More(More::RowRank(4)),
+                "na_if" => Fun::More(More::NaIf),
+                _ => Fun::More(More::FindInterval),
             };
             Node::Fun(f, (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?)
         }
@@ -304,8 +355,8 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
                 Ok(v.first() == Some(&1))
             };
             let kind = u8::try_from(k[0]).map_err(|_| bad("pdist kind"))?;
-            Node::Vec1(
-                Vec1::Dist(kind, flag(2)?, flag(3)?),
+            Node::Fun(
+                Fun::Dist(kind, flag(2)?, flag(3)?),
                 (4..7).map(arg).collect::<savvy::Result<Vec<_>>>()?,
             )
         }
@@ -694,21 +745,86 @@ impl Host for RHost<'_> {
         // SAFETY: reading a static of R's.
         unsafe { rapi::R_NaN }
     }
-    fn dist(&self, kind: u8, x: f64, a: f64, b: f64, lower: bool, log: bool) -> f64 {
-        let (lo, lg) = (lower as std::os::raw::c_int, log as std::os::raw::c_int);
-        // SAFETY: Rmath's distribution functions are pure computations.
-        unsafe {
-            match kind {
-                0 => rapi::Rf_pnorm5(x, a, b, lo, lg),
-                1 => rapi::Rf_qnorm5(x, a, b, lo, lg),
-                _ => rapi::Rf_plogis(x, a, b, lo, lg),
+    fn dist(
+        &mut self,
+        kind: u8,
+        x: &[f64],
+        a: &[f64],
+        b: &[f64],
+        m: usize,
+        lower: bool,
+        log: bool,
+    ) -> Result<Vec<f64>, Decline> {
+        match call_dist(kind, [x, a, b], m, lower, log) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                self.err = Some(e);
+                Err(Decline("an R condition in a distribution function"))
             }
         }
     }
 }
 
-/// R's exported `R_pow()` (0), `fround()` (1) or `fprec()` (2) element by element
-/// over operands of length 1 or `m`.
+/// Rmath's distribution functions over `v` = `(x, a, b)`, each of length 1 or `m`.
+fn call_dist(
+    kind: u8,
+    v: [&[f64]; 3],
+    m: usize,
+    lower: bool,
+    log: bool,
+) -> savvy::Result<Vec<f64>> {
+    let mut out = vec![0.0; m];
+    let op = out.as_mut_ptr();
+    let [(xp, nx), (ap, na), (bp, nb)] = v.map(|s| (s.as_ptr(), s.len()));
+    let (lo, lg) = (c_int::from(lower), c_int::from(log));
+    // SAFETY: main thread; `protect` catches a warning R raises; the loop cannot
+    // panic and reads and writes within the four slices (operands of length 1 or
+    // `m`, checked by the caller).
+    unsafe {
+        rapi::protect(move || {
+            for i in 0..m {
+                let x = *xp.add(if nx == 1 { 0 } else { i });
+                let a = *ap.add(if na == 1 { 0 } else { i });
+                let b = *bp.add(if nb == 1 { 0 } else { i });
+                *op.add(i) = match kind {
+                    0 => rapi::Rf_pnorm5(x, a, b, lo, lg),
+                    1 => rapi::Rf_qnorm5(x, a, b, lo, lg),
+                    2 => rapi::Rf_plogis(x, a, b, lo, lg),
+                    3 => rapi::Rf_dnorm4(x, a, b, lg),
+                    4 => rapi::Rf_dlogis(x, a, b, lg),
+                    5 => rapi::Rf_dunif(x, a, b, lg),
+                    6 => rapi::Rf_punif(x, a, b, lo, lg),
+                    7 => rapi::Rf_qunif(x, a, b, lo, lg),
+                    8 => rapi::Rf_dexp(x, a, lg),
+                    9 => rapi::Rf_pexp(x, a, lo, lg),
+                    10 => rapi::Rf_qexp(x, a, lo, lg),
+                    11 => rapi::Rf_dbinom(x, a, b, lg),
+                    12 => rapi::Rf_pbinom(x, a, b, lo, lg),
+                    13 => rapi::Rf_qbinom(x, a, b, lo, lg),
+                    14 => rapi::Rf_dpois(x, a, lg),
+                    15 => rapi::Rf_ppois(x, a, lo, lg),
+                    16 => rapi::Rf_qpois(x, a, lo, lg),
+                    17 => rapi::Rf_dgeom(x, a, lg),
+                    18 => rapi::Rf_pgeom(x, a, lo, lg),
+                    19 => rapi::Rf_qgeom(x, a, lo, lg),
+                    20 => rapi::Rf_dlnorm(x, a, b, lg),
+                    21 => rapi::Rf_plnorm(x, a, b, lo, lg),
+                    22 => rapi::Rf_qlnorm(x, a, b, lo, lg),
+                    23 => rapi::Rf_dbeta(x, a, b, lg),
+                    24 => rapi::Rf_pbeta(x, a, b, lo, lg),
+                    26 => rapi::Rf_dgamma(x, a, b, lg),
+                    27 => rapi::Rf_pgamma(x, a, b, lo, lg),
+                    28 => rapi::Rf_qgamma(x, a, b, lo, lg),
+                    _ => rapi::Rf_qlogis(x, a, b, lo, lg),
+                };
+            }
+        })
+    }?;
+    Ok(out)
+}
+
+/// R's exported Rmath functions of two numbers (`Host::math2()` lists them) element
+/// by element over operands of length 1 or `m`.
 fn call_math2(kind: u8, x: &[f64], y: &[f64], m: usize) -> savvy::Result<Vec<f64>> {
     let mut out = vec![0.0; m];
     let (xp, yp, op) = (x.as_ptr(), y.as_ptr(), out.as_mut_ptr());
@@ -718,16 +834,21 @@ fn call_math2(kind: u8, x: &[f64], y: &[f64], m: usize) -> savvy::Result<Vec<f64
     // `m`, checked by the caller).
     unsafe {
         rapi::protect(move || {
-            let f: unsafe extern "C" fn(f64, f64) -> f64 = match kind {
-                0 => rapi::R_pow,
-                1 => rapi::Rf_fround,
-                _ => rapi::Rf_fprec,
-            };
             for i in 0..m {
-                *op.add(i) = f(
-                    *xp.add(if nx == 1 { 0 } else { i }),
-                    *yp.add(if ny == 1 { 0 } else { i }),
-                );
+                let x = *xp.add(if nx == 1 { 0 } else { i });
+                let y = *yp.add(if ny == 1 { 0 } else { i });
+                *op.add(i) = match kind {
+                    0 => rapi::R_pow(x, y),
+                    1 => rapi::Rf_fround(x, y),
+                    2 => rapi::Rf_fprec(x, y),
+                    3 => rapi::Rf_beta(x, y),
+                    4 => rapi::Rf_lbeta(x, y),
+                    5 => rapi::Rf_choose(x, y),
+                    6 => rapi::Rf_lchoose(x, y),
+                    7 => rapi::Rf_gammafn(x),
+                    8 => rapi::Rf_lgammafn(x),
+                    _ => rapi::Rf_digamma(x),
+                };
             }
         })
     }?;

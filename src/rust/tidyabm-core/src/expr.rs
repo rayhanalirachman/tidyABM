@@ -116,8 +116,22 @@ pub enum Libm {
     Ceiling,
     Trunc,
     Sign,
+    Asin,
+    Acos,
+    Atan,
+    Sinh,
+    Cosh,
+    Asinh,
+    Acosh,
+    Atanh,
     /// `log(x, base)` with a literal base, finite, positive and not 1
     Log(f64),
+}
+
+extern "C" {
+    fn asinh(x: f64) -> f64;
+    fn acosh(x: f64) -> f64;
+    fn atanh(x: f64) -> f64;
 }
 
 /// `f` over `x`: a `NaN` (or `NA`) comes back as it is.
@@ -159,8 +173,6 @@ pub enum Vec1 {
     Rep(bool, bool, bool),
     /// `numeric(n)` (`false`) / `integer(n)` (`true`)
     Zeros(bool),
-    /// Rmath's `pnorm` (0), `qnorm` (1), `plogis` (2) of `(x, a, b)`, `lower.tail`, `log.p`
-    Dist(u8, bool, bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,7 +279,8 @@ pub trait Host {
     /// `runif(n)` from R's generator.
     fn runif(&mut self, n: usize) -> Result<Vec<f64>, Decline>;
     /// Rmath over `m` rows, operands of length 1 or `m`: 0 `R_pow(x, y)`,
-    /// 1 `fround(x, y)`, 2 `fprec(x, y)`.
+    /// 1 `fround(x, y)`, 2 `fprec(x, y)`, 3 `beta`, 4 `lbeta`, 5 `choose`,
+    /// 6 `lchoose`, 7 `gammafn(x)`, 8 `lgammafn(x)`, 9 `digamma(x)`.
     fn math2(&mut self, kind: u8, x: &[f64], y: &[f64], m: usize) -> Result<Vec<f64>, Decline>;
     /// `x %% y`, or `x %/% y` (`div`), of doubles; declines where R warns.
     fn modulus(&self, x: &[f64], y: &[f64], m: usize, div: bool) -> Result<Vec<f64>, Decline>;
@@ -305,8 +318,19 @@ pub trait Host {
         -> Result<Vals<'static>, Decline>;
     /// R's `NaN` (`R_NaN`), read at run time.
     fn nan(&self) -> f64;
-    /// Rmath at one point: 0 `pnorm(x, a, b)`, 1 `qnorm(x, a, b)`, 2 `plogis(x, a, b)`.
-    fn dist(&self, kind: u8, x: f64, a: f64, b: f64, lower: bool, log: bool) -> f64;
+    /// Rmath's distribution function `kind` (`call_dist()` in the bridge lists
+    /// them) over `m` rows of `(x, a, b)`, each of length 1 or `m`.
+    #[allow(clippy::too_many_arguments)]
+    fn dist(
+        &mut self,
+        kind: u8,
+        x: &[f64],
+        a: &[f64],
+        b: &[f64],
+        m: usize,
+        lower: bool,
+        log: bool,
+    ) -> Result<Vec<f64>, Decline>;
 }
 
 type R<T> = Result<T, Decline>;
@@ -479,6 +503,8 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
                     any_of(&x, |v| v < 0.0)
                 }
                 Libm::Log1p => any_of(&x, |v| v < -1.0),
+                Libm::Asin | Libm::Acos | Libm::Atanh => any_of(&x, |v| v.abs() > 1.0),
+                Libm::Acosh => any_of(&x, |v| v < 1.0),
                 _ => false,
             };
             if warns {
@@ -509,6 +535,16 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
                         0.0
                     }
                 }),
+                Libm::Asin => libm(&x, |v| (v + 0.0).asin()),
+                Libm::Acos => libm(&x, f64::acos),
+                Libm::Atan => libm(&x, |v| (v + 0.0).atan()),
+                Libm::Sinh => libm(&x, |v| (v + 0.0).sinh()),
+                Libm::Cosh => libm(&x, f64::cosh),
+                // the C library's: Rust's own formulas are less accurate
+                // SAFETY: pure functions of libm.
+                Libm::Asinh => libm(&x, |v| unsafe { asinh(v + 0.0) }),
+                Libm::Acosh => libm(&x, |v| unsafe { acosh(v) }),
+                Libm::Atanh => libm(&x, |v| unsafe { atanh(v + 0.0) }),
                 Libm::Log(b) => {
                     let d = b.ln();
                     libm(&x, |v| v.ln() / d)
@@ -995,35 +1031,6 @@ pub(crate) fn vec2<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Val
                 Vals::Dbl(Cow::Owned(filled(0.0, k)?))
             })
         }
-        Vec1::Dist(kind, lower, log) => {
-            let x = as_dbl(x, na)?;
-            let a = as_dbl(vals.remove(0), na)?;
-            let b = as_dbl(vals.remove(0), na)?;
-            if x.is_empty() || a.is_empty() || b.is_empty() {
-                return Ok(Vals::Dbl(Cow::Owned(Vec::new())));
-            }
-            let m = common_len(&[x.len(), a.len(), b.len()])?;
-            let is_na = |v: f64| v.is_nan() && (v.to_bits() & 0xFFFF_FFFF) == na_low;
-            let mut out = Vec::with_capacity(m);
-            for i in 0..m {
-                let (xi, ai, bi) = (at(&x, i), at(&a, i), at(&b, i));
-                if xi.is_nan() || ai.is_nan() || bi.is_nan() {
-                    // an NA anywhere gives NA, else R's NaN
-                    out.push(if is_na(xi) || is_na(ai) || is_na(bi) {
-                        na
-                    } else {
-                        h.nan()
-                    });
-                    continue;
-                }
-                let r = h.dist(kind, xi, ai, bi, lower, log);
-                if r.is_nan() {
-                    return Err(Decline("pnorm()/qnorm()/plogis() made NaN (R warns)"));
-                }
-                out.push(r);
-            }
-            Ok(Vals::Dbl(Cow::Owned(out)))
-        }
         _ => unreachable!("group 1 is vec1()'s"),
     }
 }
@@ -1254,7 +1261,7 @@ pub fn any_of(x: &[f64], is: impl Fn(f64) -> bool) -> bool {
 
 /// Room for `m` values, or a decline where the allocation fails (R raises its
 /// error; Rust would abort the session): for lengths user values decide.
-fn try_vec<T>(m: usize) -> R<Vec<T>> {
+pub(crate) fn try_vec<T>(m: usize) -> R<Vec<T>> {
     let mut v = Vec::new();
     v.try_reserve_exact(m)
         .map_err(|_| Decline("a vector too long to allocate (R errs)"))?;
@@ -2581,13 +2588,27 @@ mod tests {
         fn nan(&self) -> f64 {
             f64::NAN
         }
-        fn dist(&self, kind: u8, x: f64, a: f64, b: f64, _lower: bool, _log: bool) -> f64 {
+        fn dist(
+            &mut self,
+            kind: u8,
+            x: &[f64],
+            a: &[f64],
+            b: &[f64],
+            m: usize,
+            _lower: bool,
+            _log: bool,
+        ) -> R<Vec<f64>> {
             // a stand-in: the logistic distribution function (kind 1 makes NaN)
-            if kind == 1 {
-                f64::NAN
-            } else {
-                1.0 / (1.0 + (-(x - a) / b).exp())
-            }
+            Ok((0..m)
+                .map(|i| {
+                    let (x, a, b) = (x[i % x.len()], a[i % a.len()], b[i % b.len()]);
+                    if kind == 1 {
+                        f64::NAN
+                    } else {
+                        1.0 / (1.0 + (-(x - a) / b).exp())
+                    }
+                })
+                .collect())
         }
         fn rdist(&mut self, kind: u8, a: &[f64], _b: &[f64], n: usize) -> R<Vals<'static>> {
             let v: Vec<f64> = self
@@ -2942,16 +2963,21 @@ mod tests {
         )
         .is_err());
         // a NaN or NA in: NA if any is NA, else R's NaN; a new NaN declines
-        let p = vec2(
-            Vec1::Dist(0, true, false),
+        let mut h = h;
+        let p = crate::more::dist(
+            0,
+            true,
+            false,
             vec![d(vec![0.0, f64::NAN]), d(vec![0.0]), i(vec![NA_INT, 1])],
-            &h,
+            &mut h,
         );
         assert_eq!(dbls(p.unwrap()), [na_real().to_bits(), f64::NAN.to_bits()]);
-        assert!(vec2(
-            Vec1::Dist(1, true, false),
+        assert!(crate::more::dist(
+            1,
+            true,
+            false,
             vec![d(vec![0.5]), d(vec![0.0]), d(vec![1.0])],
-            &h
+            &mut h
         )
         .is_err());
     }

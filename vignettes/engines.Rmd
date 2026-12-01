@@ -57,7 +57,8 @@ version, and dependency versions — including `.Random.seed`, column attributes
 One exception, made for speed: the elementary functions (`exp()`, `log()`,
 `sin()` and the like) are computed with the platform's math library. For some
 arguments of `exp()`, `log1p()`, `expm1()`, `sin()`, `cos()` and `tan()` (seen on
-macOS near zero) the result differs from R's in the last bit,
+macOS near zero), and possibly of the inverse and hyperbolic functions and
+`atan2()`, the result differs from R's in the last bit,
 so `identical()` can be `FALSE` (compare with `all.equal()`), and `"both"` stops
 with a mismatch. A difference that small can still grow in a model that feeds it
 back over many ticks or compares it with a threshold.

@@ -42,6 +42,40 @@ extern "C" {
     pub fn Rf_rgamma(shape: f64, scale: f64) -> f64;
     pub fn Rf_rgeom(p: f64) -> f64;
     pub fn R_pow(x: f64, y: f64) -> f64;
+    // distribution and special functions (Rmath)
+    pub fn Rf_dnorm4(x: f64, mu: f64, sigma: f64, log_p: c_int) -> f64;
+    pub fn Rf_dlogis(x: f64, location: f64, scale: f64, log_p: c_int) -> f64;
+    pub fn Rf_dunif(x: f64, a: f64, b: f64, log_p: c_int) -> f64;
+    pub fn Rf_punif(q: f64, a: f64, b: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_qunif(p: f64, a: f64, b: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_dexp(x: f64, scale: f64, log_p: c_int) -> f64;
+    pub fn Rf_pexp(q: f64, scale: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_qexp(p: f64, scale: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_dbinom(x: f64, n: f64, p: f64, log_p: c_int) -> f64;
+    pub fn Rf_pbinom(q: f64, n: f64, p: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_qbinom(p: f64, n: f64, prob: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_dpois(x: f64, lambda: f64, log_p: c_int) -> f64;
+    pub fn Rf_ppois(q: f64, lambda: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_qpois(p: f64, lambda: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_dgeom(x: f64, prob: f64, log_p: c_int) -> f64;
+    pub fn Rf_pgeom(q: f64, prob: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_qgeom(p: f64, prob: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_dlnorm(x: f64, meanlog: f64, sdlog: f64, log_p: c_int) -> f64;
+    pub fn Rf_plnorm(q: f64, meanlog: f64, sdlog: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_qlnorm(p: f64, meanlog: f64, sdlog: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_dbeta(x: f64, a: f64, b: f64, log_p: c_int) -> f64;
+    pub fn Rf_pbeta(q: f64, a: f64, b: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_dgamma(x: f64, shape: f64, scale: f64, log_p: c_int) -> f64;
+    pub fn Rf_pgamma(q: f64, shape: f64, scale: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_qgamma(p: f64, shape: f64, scale: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_qlogis(p: f64, location: f64, scale: f64, lower: c_int, log_p: c_int) -> f64;
+    pub fn Rf_beta(a: f64, b: f64) -> f64;
+    pub fn Rf_lbeta(a: f64, b: f64) -> f64;
+    pub fn Rf_choose(n: f64, k: f64) -> f64;
+    pub fn Rf_lchoose(n: f64, k: f64) -> f64;
+    pub fn Rf_gammafn(x: f64) -> f64;
+    pub fn Rf_lgammafn(x: f64) -> f64;
+    pub fn Rf_digamma(x: f64) -> f64;
     pub fn Rf_fround(x: f64, digits: f64) -> f64;
     pub fn Rf_fprec(x: f64, digits: f64) -> f64;
 
@@ -49,8 +83,16 @@ extern "C" {
     pub fn Rf_revsort(a: *mut f64, ib: *mut c_int, n: c_int);
 }
 
-/// Run `f` inside `R_UnwindProtect` (through `savvy::unwind_protect`): an R error or
-/// a warning turned into one does not unwind through Rust frames but comes back as
+extern "C" {
+    // src/unwind.c: savvy's `unwind_protect` without saving the signal mask
+    fn tidyabm_unwind_protect(
+        fun: unsafe extern "C" fn(*mut std::os::raw::c_void) -> SEXP,
+        data: *mut std::os::raw::c_void,
+    ) -> SEXP;
+}
+
+/// Run `f` inside `R_UnwindProtect` (src/unwind.c): an R error or a warning turned
+/// into one does not unwind through Rust frames but comes back as
 /// `savvy::Error::Aborted`, which R re-raises once the entry point returns.
 ///
 /// `f` runs inside a C callback, so it must not panic (a panic there aborts the
@@ -61,15 +103,21 @@ extern "C" {
 ///
 /// Call it on the R main thread only (it enters R).
 pub unsafe fn protect<F: FnOnce() + Copy>(f: F) -> savvy::Result<()> {
-    // SAFETY: main thread (caller's contract); `unwind_protect` catches R's longjmp;
-    // `R_NilValue` is a valid SEXP to return.
-    unsafe {
-        savvy::unwind_protect(move || {
-            f();
-            R_NilValue
-        })
+    unsafe extern "C" fn call<F: FnOnce() + Copy>(data: *mut std::os::raw::c_void) -> SEXP {
+        // SAFETY: `data` points at the caller's `F`, alive for the whole call.
+        let f = unsafe { *(data as *const F) };
+        f();
+        // SAFETY: reading a static of R's.
+        unsafe { R_NilValue }
     }
-    .map(|_| ())
+    let mut g = f;
+    // SAFETY: main thread (caller's contract); the C side catches R's longjmp and
+    // returns the unwind token tagged in its low bit.
+    let res = unsafe { tidyabm_unwind_protect(call::<F>, (&mut g as *mut F).cast()) };
+    if res as usize & 1 == 1 {
+        return Err(savvy::Error::Aborted(res));
+    }
+    Ok(())
 }
 
 /// [`protect`] for a closure that returns a plain value (a number, a raw pointer, a
@@ -144,6 +192,9 @@ extern "C" {
     pub fn Rf_mkChar(s: *const std::os::raw::c_char) -> SEXP;
     // R_ext/Utils.h: honour Ctrl-C in long native runs
     pub fn R_CheckUserInterrupt();
+    // saving `.Random.seed` before a native attempt that draws (R >= 4.2)
+    pub fn R_existsVarInFrame(rho: SEXP, sym: SEXP) -> c_int;
+    pub fn Rf_findVarInFrame(rho: SEXP, sym: SEXP) -> SEXP;
 }
 
 // src/reduce.c (tidyABM's own C; pure computation, safe on any thread)

@@ -99,6 +99,7 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
   # base eval, so a column formula's environment is what it always was. An R
   # variable wins, as it always did; a global is found only where none is
   arg <- function(q) {
+    if (rlang::quo_is_null(q)) return(NULL)
     env <- rlang::quo_get_env(q)
     free <- plain[!vapply(names(plain), exists, NA, envir = env)]
     if (length(free)) env <- list2env(free, parent = env)
@@ -275,12 +276,18 @@ freeze_value <- function(x, memo) {
   x
 }
 
+.null_quo <- rlang::new_quosure(NULL, emptyenv())
+
 #' The recipe with setup's arguments and formula globals reading frozen values,
 #' and the globals an argument read an R variable for instead (`shadowed`)
 #' @noRd
 freeze_recipe <- function(recipe, plain_names) {
   memo <- new.env(parent = emptyenv())
   for (a in c("agents", "network", "space", "relations")) {
+    if (rlang::quo_is_null(recipe[[a]])) {
+      recipe[[a]] <- .null_quo
+      next
+    }
     expr <- rlang::quo_get_expr(recipe[[a]])
     # an object spliced in whole, as `do.call()` does
     if (!is.call(expr) && !is.symbol(expr)) expr <- freeze_value(expr, memo)
@@ -289,7 +296,9 @@ freeze_recipe <- function(recipe, plain_names) {
     recipe[[a]] <- rlang::new_quosure(expr, env)
   }
   is_f <- vapply(recipe$globals, rlang::is_formula, NA)
-  recipe$globals[is_f] <- lapply(recipe$globals[is_f], freeze_value, memo)
+  if (any(is_f)) {
+    recipe$globals[is_f] <- lapply(recipe$globals[is_f], freeze_value, memo)
+  }
   recipe
 }
 

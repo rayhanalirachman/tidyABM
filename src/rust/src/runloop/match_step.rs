@@ -28,9 +28,40 @@ pub(super) fn match_table(
     let has_cost = n > 0 && cost.is_some_and(|c| c.len() == n);
     let cp = cost.map_or(std::ptr::null(), |c| c.as_ptr());
     let ncol: isize = if has_cost { 5 } else { 4 };
+    let id_ch = cached_char(|s| s.id_ch.get(), c".id")?;
+    let pt_ch = cached_char(|s| s.partner_ch.get(), c".partner")?;
+    let rl_ch = cached_char(|s| s.role_ch.get(), c".role")?;
+    let gd_ch = cached_char(|s| s.gid_ch.get(), c".group_id")?;
+    let cs_ch = cached_char(|s| s.cost_ch.get(), c".cost")?;
+    let ch_ptrs = [
+        id_ch.get(),
+        pt_ch.get(),
+        rl_ch.get(),
+        gd_ch.get(),
+        cs_ch.get(),
+    ];
+    let rn_sym = cached_sym(|s| s.row_names_sym.get(), c"row.names")?;
+    let cl_sym = cached_sym(|s| s.class_sym.get(), c"class")?;
+    let cl_vec = if let Some(c) = active_sym(|s| s.tbl_class.get()) {
+        Sexps::Borrowed(c)
+    } else {
+        // SAFETY: main thread; `cl` protected while filled and kept immediately.
+        Sexps::Owned(unsafe {
+            build(|| {
+                let cl = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 3));
+                for (q, s) in [c"tbl_df", c"tbl", c"data.frame"].iter().enumerate() {
+                    rapi::SET_STRING_ELT(cl, q as isize, rapi::Rf_mkChar(s.as_ptr()));
+                }
+                rapi::Rf_unprotect(1);
+                cl
+            })
+        }?)
+    };
+    let (rns, cls, clv) = (rn_sym.get(), cl_sym.get(), cl_vec.get());
     // SAFETY: main thread; every vector is protected from its allocation until
     // it is stored in the protected list; `ip`/`pp`/`gp`/`cp` point at `n` elements
-    // each, alive for this call; the list is kept before anything else allocates.
+    // each, alive for this call; `ch_ptrs`/`rns`/`cls`/`clv` are kept alive;
+    // the list is kept before anything else allocates.
     unsafe {
         build(move || {
             let x = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, ncol));
@@ -58,27 +89,17 @@ pub(super) fn match_table(
                 std::ptr::copy_nonoverlapping(cp, rapi::DATAPTR_OR_NULL(cv) as *mut f64, n);
             }
             let nm = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, ncol));
-            for (k, s) in [c".id", c".partner", c".role", c".group_id"]
-                .iter()
-                .enumerate()
-            {
-                rapi::SET_STRING_ELT(nm, k as isize, rapi::Rf_mkChar(s.as_ptr()));
-            }
-            if has_cost {
-                rapi::SET_STRING_ELT(nm, 4, rapi::Rf_mkChar(c".cost".as_ptr()));
+            for (k, &ch) in ch_ptrs[..ncol as usize].iter().enumerate() {
+                rapi::SET_STRING_ELT(nm, k as isize, ch);
             }
             rapi::Rf_setAttrib(x, rapi::R_NamesSymbol, nm);
             let rn = rapi::Rf_protect(rapi::Rf_allocVector(INTSXP, 2));
             let rp = rapi::DATAPTR_OR_NULL(rn) as *mut i32;
             *rp = tidyabm_core::sample::NA_INT;
             *rp.add(1) = -(n as i32);
-            rapi::Rf_setAttrib(x, rapi::Rf_install(c"row.names".as_ptr()), rn);
-            let cl = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 3));
-            for (k, s) in [c"tbl_df", c"tbl", c"data.frame"].iter().enumerate() {
-                rapi::SET_STRING_ELT(cl, k as isize, rapi::Rf_mkChar(s.as_ptr()));
-            }
-            rapi::Rf_setAttrib(x, rapi::Rf_install(c"class".as_ptr()), cl);
-            rapi::Rf_unprotect(4);
+            rapi::Rf_setAttrib(x, rns, rn);
+            rapi::Rf_setAttrib(x, cls, clv);
+            rapi::Rf_unprotect(3);
             x
         })
     }
@@ -122,16 +143,470 @@ fn two_sides(vals: &[Side]) -> Option<Option<(Side, Side)>> {
     Some(Some(if a_first { (a, b) } else { (b, a) }))
 }
 
+enum TwoGroupOutcome {
+    Done(NativeMatch),
+    Fallback,
+    Decline(&'static str),
+}
+
+enum GroupElig<'a> {
+    AlwaysTrue,
+    Lgl(&'a [i32]),
+    Bool(Vec<bool>),
+}
+
+impl GroupElig<'_> {
+    #[inline(always)]
+    fn at(&self, i: usize) -> bool {
+        match self {
+            GroupElig::AlwaysTrue => true,
+            GroupElig::Lgl(s) => s[i] == 1,
+            GroupElig::Bool(v) => v[i],
+        }
+    }
+}
+
+/// Zero-stack fast path for 2-group `abm_match(pair = "opposite_group", sides = .group, .by = <int>)`:
+/// borrows `.id`, `.by`, and bare logical eligibility directly from each group without stacking.
+fn exec_two_group_match(
+    plan: &Plan,
+    st: SEXP,
+    all_groups: SEXP,
+    mt: &MatchPlan,
+    tg: &TwoGroupMatch,
+) -> savvy::Result<TwoGroupOutcome> {
+    use tidyabm_core::sample::NA_INT;
+    let Some(key_col) = mt.dot_by else {
+        return Ok(TwoGroupOutcome::Fallback);
+    };
+    let gnames = names_of(all_groups)?;
+    let (Some(idx_a), Some(idx_b)) = (
+        find(gnames, tg.sides[0].group),
+        find(gnames, tg.sides[1].group),
+    ) else {
+        return Ok(TwoGroupOutcome::Fallback);
+    };
+    if idx_a >= idx_b {
+        return Ok(TwoGroupOutcome::Fallback);
+    }
+    let g_a = elt(all_groups, idx_a);
+    let g_b = elt(all_groups, idx_b);
+    let n_a = match rows(g_a) {
+        Some(r) => r,
+        None => return Ok(TwoGroupOutcome::Decline("a group without columns")),
+    };
+    let n_b = match rows(g_b) {
+        Some(r) => r,
+        None => return Ok(TwoGroupOutcome::Decline("a group without columns")),
+    };
+    let empty_match = || NativeMatch {
+        id: Vec::new(),
+        partner: Vec::new(),
+        role: Vec::new(),
+        _role_keep: Vec::new(),
+        gid: Vec::new(),
+        cost: None,
+        size: mt.size_n as i32,
+        index: IdIndex::new(&[]),
+        r_obj: None,
+    };
+    if tg.sides[0].kind == 0 || tg.sides[1].kind == 0 || n_a == 0 || n_b == 0 {
+        return Ok(TwoGroupOutcome::Done(empty_match()));
+    }
+    let na_list = names_of(g_a)?;
+    let nb_list = names_of(g_b)?;
+    let (Some(ia_id), Some(ia_key), Some(ib_id), Some(ib_key)) = (
+        na_list.iter().position(|&c| bytes(c) == b".id"),
+        find(na_list, key_col),
+        nb_list.iter().position(|&c| bytes(c) == b".id"),
+        find(nb_list, key_col),
+    ) else {
+        return Ok(TwoGroupOutcome::Fallback);
+    };
+    let (sa_id, sa_key, sb_id, sb_key) = (
+        elt(g_a, ia_id),
+        elt(g_a, ia_key),
+        elt(g_b, ib_id),
+        elt(g_b, ib_key),
+    );
+    if !st_all_bare(&[sa_id, sa_key, sb_id, sb_key])? {
+        return Ok(TwoGroupOutcome::Fallback);
+    }
+    let (Some(ids_a), Some(key_a), Some(ids_b), Some(key_b)) = (
+        store::numbers_of::<i32>(sa_id, INTSXP)?,
+        store::numbers_of::<i32>(sa_key, INTSXP)?,
+        store::numbers_of::<i32>(sb_id, INTSXP)?,
+        store::numbers_of::<i32>(sb_key, INTSXP)?,
+    ) else {
+        return Ok(TwoGroupOutcome::Fallback);
+    };
+    if ids_a.len() != n_a || key_a.len() != n_a || ids_b.len() != n_b || key_b.len() != n_b {
+        return Ok(TwoGroupOutcome::Fallback);
+    }
+    let need_scope = tg.sides[0].kind == 3 || tg.sides[1].kind == 3;
+    let svals = if need_scope {
+        let Some(sv) = scope_values(plan)? else {
+            return Ok(TwoGroupOutcome::Decline(
+                "a formula-environment value that cannot be read",
+            ));
+        };
+        sv
+    } else {
+        None
+    };
+    let eval_side_elig = |side: &TwoGroupSide,
+                          g: SEXP,
+                          gn: &[SEXP],
+                          n_s: usize|
+     -> savvy::Result<Option<GroupElig<'_>>> {
+        match side.kind {
+            1 => Ok(Some(GroupElig::AlwaysTrue)),
+            2 => {
+                let Some(col_nm) = side.col else {
+                    return Ok(None);
+                };
+                let Some(ci) = find(gn, col_nm) else {
+                    return Ok(None);
+                };
+                let cs = elt(g, ci);
+                if !st_all_bare(&[cs])? {
+                    return Ok(None);
+                }
+                let Some(lv) = store::numbers_of::<i32>(cs, rapi::LGLSXP)? else {
+                    return Ok(None);
+                };
+                if lv.len() != n_s {
+                    return Ok(None);
+                }
+                Ok(Some(GroupElig::Lgl(lv)))
+            }
+            3 => {
+                let gp = plan
+                    .groups
+                    .get(side.pslot)
+                    .ok_or_else(|| bad("two_group pslot"))?;
+                let Some(ins) = entry_inputs(st, all_groups, g, gp, &svals, None)? else {
+                    return Ok(None);
+                };
+                // SAFETY: kept alive by plan descriptor.
+                let prog = unsafe { &*gp.prog };
+                let res = match prog.compute(ins, n_s, n_s)? {
+                    Ok(r) => r,
+                    Err(d) => {
+                        expr::note_decline(&d);
+                        return Ok(None);
+                    }
+                };
+                Ok(condition(&res[0], n_s).map(GroupElig::Bool))
+            }
+            _ => Ok(None),
+        }
+    };
+    let Some(elig_a) = eval_side_elig(&tg.sides[0], g_a, na_list, n_a)? else {
+        return Ok(TwoGroupOutcome::Fallback);
+    };
+    let Some(elig_b) = eval_side_elig(&tg.sides[1], g_b, nb_list, n_b)? else {
+        return Ok(TwoGroupOutcome::Fallback);
+    };
+
+    // Pass 1: find min_k, max_k, and check both sides have >= 1 eligible non-NA key
+    let mut min_k = i32::MAX;
+    let mut max_k = i32::MIN;
+    let mut cnt_a = 0usize;
+    for (i, &k) in key_a.iter().enumerate() {
+        if k == NA_INT || !elig_a.at(i) {
+            continue;
+        }
+        cnt_a += 1;
+        if k < min_k {
+            min_k = k;
+        }
+        if k > max_k {
+            max_k = k;
+        }
+    }
+    if cnt_a == 0 {
+        return Ok(TwoGroupOutcome::Done(empty_match()));
+    }
+    let mut cnt_b = 0usize;
+    for (i, &k) in key_b.iter().enumerate() {
+        if k == NA_INT || !elig_b.at(i) {
+            continue;
+        }
+        cnt_b += 1;
+        if k < min_k {
+            min_k = k;
+        }
+        if k > max_k {
+            max_k = k;
+        }
+    }
+    if cnt_b == 0 {
+        return Ok(TwoGroupOutcome::Done(empty_match()));
+    }
+    let span_i64 = i64::from(max_k) - i64::from(min_k);
+    if span_i64 > 131_072 {
+        return Ok(TwoGroupOutcome::Fallback);
+    }
+    let span = (span_i64 + 1) as usize;
+    let a_is_v1 = bytes(tg.sides[0].group) < bytes(tg.sides[1].group);
+
+    let mut out_id: Vec<i32> = Vec::new();
+    let mut out_partner: Vec<i32> = Vec::new();
+    let mut out_gid: Vec<i32> = Vec::new();
+    crate::rng::with_rng(|r| {
+        let mut c0 = vec![0u32; span];
+        let mut c1 = vec![0u32; span];
+        let mut first0 = vec![0i32; span];
+        let mut first1 = vec![0i32; span];
+        let mut both_buckets: Vec<usize> = Vec::new();
+
+        macro_rules! count_side {
+            ($n_s:expr, $key_s:expr, $ids_s:expr, $elig_s:expr, $is_side0:expr) => {
+                for i in 0..$n_s {
+                    let k = $key_s[i];
+                    if k == NA_INT || !$elig_s.at(i) {
+                        continue;
+                    }
+                    let b = (i64::from(k) - i64::from(min_k)) as usize;
+                    if $is_side0 {
+                        if c0[b] == 0 {
+                            first0[b] = $ids_s[i];
+                            if c1[b] > 0 {
+                                both_buckets.push(b);
+                            }
+                        }
+                        c0[b] += 1;
+                    } else {
+                        if c1[b] == 0 {
+                            first1[b] = $ids_s[i];
+                            if c0[b] > 0 {
+                                both_buckets.push(b);
+                            }
+                        }
+                        c1[b] += 1;
+                    }
+                }
+            };
+        }
+        count_side!(n_a, key_a, ids_a, elig_a, a_is_v1);
+        count_side!(n_b, key_b, ids_b, elig_b, !a_is_v1);
+
+        if both_buckets.is_empty() {
+            return Ok(());
+        }
+        if both_buckets.len() * 8 < span {
+            both_buckets.sort_unstable();
+        } else {
+            both_buckets.clear();
+            for b in 0..span {
+                if c0[b] > 0 && c1[b] > 0 {
+                    both_buckets.push(b);
+                }
+            }
+        }
+        let any_multi0 = both_buckets.iter().any(|&b| c0[b] > 1);
+        let any_multi1 = both_buckets.iter().any(|&b| c1[b] > 1);
+        let mut mp0: Vec<u32> = Vec::new();
+        let mut mp1: Vec<u32> = Vec::new();
+        let mut start0: Vec<usize> = Vec::new();
+        let mut start1: Vec<usize> = Vec::new();
+        let mut csr0: Vec<i32> = Vec::new();
+        let mut csr1: Vec<i32> = Vec::new();
+        let fill_side = |mp_tbl: &[u32],
+                         starts: &[usize],
+                         nm: usize,
+                         n_s: usize,
+                         key_s: &[i32],
+                         ids_s: &[i32],
+                         elig_s: &GroupElig<'_>,
+                         csr: &mut [i32]| {
+            let mut cur = starts[..nm].to_vec();
+            for i in 0..n_s {
+                let k = key_s[i];
+                if k == NA_INT || !elig_s.at(i) {
+                    continue;
+                }
+                let b = (i64::from(k) - i64::from(min_k)) as usize;
+                let mp = mp_tbl[b];
+                if mp != u32::MAX {
+                    let m = mp as usize;
+                    csr[cur[m]] = ids_s[i];
+                    cur[m] += 1;
+                }
+            }
+        };
+        if any_multi0 {
+            mp0.resize(span, u32::MAX);
+            let mut tot0 = 0usize;
+            let mut nm0 = 0usize;
+            for &b in &both_buckets {
+                if c0[b] > 1 {
+                    mp0[b] = nm0 as u32;
+                    nm0 += 1;
+                    start0.push(tot0);
+                    tot0 += c0[b] as usize;
+                }
+            }
+            start0.push(tot0);
+            csr0.resize(tot0, 0);
+            if a_is_v1 {
+                fill_side(&mp0, &start0, nm0, n_a, key_a, ids_a, &elig_a, &mut csr0);
+            } else {
+                fill_side(&mp0, &start0, nm0, n_b, key_b, ids_b, &elig_b, &mut csr0);
+            }
+        }
+        if any_multi1 {
+            mp1.resize(span, u32::MAX);
+            let mut tot1 = 0usize;
+            let mut nm1 = 0usize;
+            for &b in &both_buckets {
+                if c1[b] > 1 {
+                    mp1[b] = nm1 as u32;
+                    nm1 += 1;
+                    start1.push(tot1);
+                    tot1 += c1[b] as usize;
+                }
+            }
+            start1.push(tot1);
+            csr1.resize(tot1, 0);
+            if !a_is_v1 {
+                fill_side(&mp1, &start1, nm1, n_a, key_a, ids_a, &elig_a, &mut csr1);
+            } else {
+                fill_side(&mp1, &start1, nm1, n_b, key_b, ids_b, &elig_b, &mut csr1);
+            }
+        }
+        let max_pairs = cnt_a.min(cnt_b);
+        out_id.reserve(max_pairs * 2);
+        out_partner.reserve(max_pairs * 2);
+        out_gid.reserve(max_pairs * 2);
+        let mut off = 0i32;
+        let (mut g1, mut g2): (Vec<i32>, Vec<i32>) = (Vec::new(), Vec::new());
+        for &b in &both_buckets {
+            let n0 = c0[b];
+            let n1 = c1[b];
+            if n0 == 1 && n1 == 1 {
+                out_id.push(first0[b]);
+                out_id.push(first1[b]);
+                out_partner.push(first1[b]);
+                out_partner.push(first0[b]);
+                off += 1;
+                out_gid.push(off);
+                out_gid.push(off);
+            } else if n0 == 1 {
+                let m1 = mp1[b] as usize;
+                g2.clear();
+                g2.extend_from_slice(&csr1[start1[m1]..start1[m1 + 1]]);
+                shuffle(r, &mut g2)?;
+                let p0 = first0[b];
+                let p1 = g2[0];
+                out_id.push(p0);
+                out_id.push(p1);
+                out_partner.push(p1);
+                out_partner.push(p0);
+                off += 1;
+                out_gid.push(off);
+                out_gid.push(off);
+            } else if n1 == 1 {
+                let m0 = mp0[b] as usize;
+                g1.clear();
+                g1.extend_from_slice(&csr0[start0[m0]..start0[m0 + 1]]);
+                shuffle(r, &mut g1)?;
+                let p0 = g1[0];
+                let p1 = first1[b];
+                out_id.push(p0);
+                out_id.push(p1);
+                out_partner.push(p1);
+                out_partner.push(p0);
+                off += 1;
+                out_gid.push(off);
+                out_gid.push(off);
+            } else {
+                let m0 = mp0[b] as usize;
+                let m1 = mp1[b] as usize;
+                g1.clear();
+                g1.extend_from_slice(&csr0[start0[m0]..start0[m0 + 1]]);
+                g2.clear();
+                g2.extend_from_slice(&csr1[start1[m1]..start1[m1 + 1]]);
+                shuffle(r, &mut g1)?;
+                shuffle(r, &mut g2)?;
+                let k = g1.len().min(g2.len());
+                out_id.extend_from_slice(&g1[..k]);
+                out_id.extend_from_slice(&g2[..k]);
+                out_partner.extend_from_slice(&g2[..k]);
+                out_partner.extend_from_slice(&g1[..k]);
+                for half in 0..2 {
+                    let _ = half;
+                    out_gid.extend((1..=k as i32).map(|x| x + off));
+                }
+                off += k as i32;
+            }
+        }
+        Ok(())
+    })?;
+    let index = IdIndex::new(&out_id);
+    Ok(TwoGroupOutcome::Done(NativeMatch {
+        id: out_id,
+        partner: out_partner,
+        role: Vec::new(),
+        _role_keep: Vec::new(),
+        gid: out_gid,
+        cost: None,
+        size: mt.size_n as i32,
+        index,
+        r_obj: None,
+    }))
+}
+
 /// `abm_match()` natively (`run_match()`'s random, one_of and opposite_group
-/// modes without roles, and [match_by_opposite()]): `eligible`/`among` over the
-/// groups stacked, then the same draws in the same order from R's generator;
-/// `state$match <- list(match = <table>, size = <size>)`.
-pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
+/// modes without roles, and [match_by_opposite()]): returns an in-memory
+/// [`NativeMatch`] without allocating an R `tbl_df`.
+pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<NativeMatch>> {
     use tidyabm_core::sample::NA_INT;
     let mt = plan.mt.as_ref().ok_or_else(|| bad("no match"))?;
     let gp = plan.groups.first().ok_or_else(|| bad("no program"))?;
     let gi = find_str(st, b"groups")?.ok_or_else(|| bad("no groups"))?;
-    let groups = elt(st, gi);
+    let all_groups = elt(st, gi);
+    if let Some(ref tg) = mt.two_group {
+        match exec_two_group_match(plan, st, all_groups, mt, tg)? {
+            TwoGroupOutcome::Done(nm) => return Ok(Some(nm)),
+            TwoGroupOutcome::Decline(why) => return decline(why),
+            TwoGroupOutcome::Fallback => {}
+        }
+    }
+    let _active_hold: Option<OwnedListSexp>;
+    let groups = match &mt.active_groups {
+        None => all_groups,
+        Some(active) => {
+            if active.is_empty() {
+                return Ok(Some(NativeMatch {
+                    id: Vec::new(),
+                    partner: Vec::new(),
+                    role: Vec::new(),
+                    _role_keep: Vec::new(),
+                    gid: Vec::new(),
+                    cost: if mt.pair == 5 || mt.pair == 6 {
+                        Some(Vec::new())
+                    } else {
+                        None
+                    },
+                    size: mt.size_n as i32,
+                    index: IdIndex::new(&[]),
+                    r_obj: None,
+                }));
+            }
+            let gnames = names_of(all_groups)?;
+            let mut sub = OwnedListSexp::new(active.len(), false)?;
+            for (p, &nm) in active.iter().enumerate() {
+                let Some(k) = find(gnames, nm) else {
+                    return decline("active group not found");
+                };
+                sub.set_value(p, Sexp(elt(all_groups, k)))?;
+            }
+            _active_hold = Some(sub);
+            _active_hold.as_ref().expect("active hold").inner()
+        }
+    };
     let ng = len(groups);
     let mut sizes = Vec::with_capacity(ng);
     for k in 0..ng {
@@ -147,7 +622,8 @@ pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    // the conditions over the agents
+    // the conditions over the agents (and cached column stacks for reuse in by/.by)
+    let mut cached_cols: Vec<(SEXP, Vals<'_>)> = Vec::new();
     let mut elig = vec![true; n];
     let mut among = vec![true; n];
     let mut role_c: Option<(Vec<bool>, Vec<bool>)> = None;
@@ -159,7 +635,14 @@ pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         let mut ins: Vec<Vals> = Vec::with_capacity(gp.cols.len() + gp.globs.len());
         for &c in &gp.cols {
             match stacked_pad(groups, c, &sizes)? {
-                Some(v) => ins.push(v),
+                Some(v) => {
+                    if mt.by.iter().any(|&b| find(&[b], c).is_some())
+                        || mt.dot_by.is_some_and(|d| find(&[d], c).is_some())
+                    {
+                        cached_cols.push((c, v.clone()));
+                    }
+                    ins.push(v);
+                }
                 None => return decline("a column of another kind"),
             }
         }
@@ -167,7 +650,7 @@ pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if !read_globals(st, &gp.globs, &mut xs)? {
             return decline("a global not found");
         }
-        if !read_scope(&svals, &gp.scope, &mut xs) {
+        if !read_scope(&svals, &gp.scope, &mut xs)? {
             return decline("a formula-environment value not found");
         }
         let Some(more) = inputs(&xs)? else {
@@ -233,7 +716,7 @@ pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     }
     // FR15a: `nearest` with `cost =`: prepare pair-view column inputs before RNG
     let mut cost_prog: *const RxProgram = std::ptr::null();
-    let mut cost_cols: Vec<(i32, Option<Vals<'static>>)> = Vec::new();
+    let mut cost_cols: Vec<(i32, Option<Vals<'_>>)> = Vec::new();
     let mut cost_rest: Vec<Vals> = Vec::new();
     let mut cost_xy: Option<(Vec<f64>, Option<Vec<f64>>)> = None;
     if mt.pair == 6 && n > 0 {
@@ -281,7 +764,7 @@ pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if !read_globals(st, &gp2.globs, &mut xs)? {
             return decline("a cost global not found");
         }
-        if !read_scope(&svals, &gp2.scope, &mut xs) {
+        if !read_scope(&svals, &gp2.scope, &mut xs)? {
             return decline("a cost formula-environment value not found");
         }
         let Some(more) = inputs(&xs)? else {
@@ -289,18 +772,34 @@ pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         };
         cost_rest = more;
     }
-    let mut by_cols: Vec<Vals<'static>> = Vec::with_capacity(mt.by.len());
+    let mut by_cols: Vec<Vals<'_>> = Vec::with_capacity(mt.by.len());
     for &c in &mt.by {
-        let Some(v) = stacked_pad(groups, c, &sizes)? else {
-            return decline("a by column of another kind");
-        };
-        by_cols.push(v);
+        if let Some((_, v)) = cached_cols
+            .iter()
+            .find(|(cc, _)| *cc == c || bytes(*cc) == bytes(c))
+        {
+            by_cols.push(v.clone());
+        } else {
+            let Some(v) = stacked_pad(groups, c, &sizes)? else {
+                return decline("a by column of another kind");
+            };
+            by_cols.push(v);
+        }
     }
     let dot_by = match mt.dot_by {
-        Some(c) => match stacked_pad(groups, c, &sizes)? {
-            Some(v) => Some(v),
-            None => return decline("a .by column of another kind"),
-        },
+        Some(c) => {
+            if let Some((_, v)) = cached_cols
+                .iter()
+                .find(|(cc, _)| *cc == c || bytes(*cc) == bytes(c))
+            {
+                Some(v.clone())
+            } else {
+                match stacked_pad(groups, c, &sizes)? {
+                    Some(v) => Some(v),
+                    None => return decline("a .by column of another kind"),
+                }
+            }
+        }
         None => None,
     };
     // `pair = "one_of"` with `among = .R` / `.R_back`: per-chooser candidate rows
@@ -874,79 +1373,258 @@ pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         }
                     }
                     Some(key) => {
-                        // match_by_opposite(): partitions by a number key, in key order
-                        let keys: Vec<Option<f64>> = (0..n)
-                            .map(|i| match key {
-                                Vals::Int(x) => (x[i] != NA_INT).then_some(f64::from(x[i])),
-                                Vals::Dbl(x) => (!x[i].is_nan()).then_some(x[i]),
-                                _ => None,
-                            })
-                            .collect();
-                        if !matches!(key, Vals::Int(_) | Vals::Dbl(_)) {
-                            return Ok(None);
-                        }
-                        let mut rows: Vec<usize> = (0..n)
-                            .filter(|&i| elig[i] && keys[i].is_some() && side_at(side, i).is_some())
-                            .collect();
-                        // partitions in key order, each one's rows in their order (a
-                        // stable sort; 0 and -0 are one key, as R partitions them)
-                        let kv = |i: usize| keys[i].unwrap_or(0.0);
-                        rows.sort_by(|&a, &b| {
-                            kv(a)
-                                .partial_cmp(&kv(b))
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        });
-                        // first every partition's sides (more than two: decline before
-                        // any draw), then the draws, partition by partition
-                        let mut todo: Vec<(usize, usize, Side, Side)> = Vec::new();
-                        let mut vals: Vec<Side> = Vec::new();
-                        let mut a = 0;
-                        while a < rows.len() {
-                            let mut b = a + 1;
-                            while b < rows.len() && kv(rows[b]) == kv(rows[a]) {
-                                b += 1;
-                            }
-                            // one row has one side
-                            if b - a >= 2 {
-                                vals.clear();
-                                vals.extend(rows[a..b].iter().filter_map(|&i| side_at(side, i)));
-                                let Some(two) = two_sides(&vals) else {
-                                    return Ok(None);
+                        let mut used_int_fast = false;
+                        if let Vals::Int(kx) = key {
+                            let mut u: Vec<Side> = Vec::with_capacity(3);
+                            let mut min_k = i32::MAX;
+                            let mut max_k = i32::MIN;
+                            let mut m_elig = 0usize;
+                            let mut many_sides = false;
+                            for i in 0..n {
+                                if !elig[i] || kx[i] == NA_INT {
+                                    continue;
+                                }
+                                let Some(s) = side_at(side, i) else {
+                                    continue;
                                 };
-                                if let Some((v1, v2)) = two {
-                                    todo.push((a, b, v1, v2));
+                                m_elig += 1;
+                                if kx[i] < min_k {
+                                    min_k = kx[i];
+                                }
+                                if kx[i] > max_k {
+                                    max_k = kx[i];
+                                }
+                                if !u.iter().any(|a| match (a, s) {
+                                    (Side::D(p), Side::D(q)) => *p == q,
+                                    (p, q) => *p == q,
+                                }) {
+                                    u.push(s);
+                                    if u.len() > 2 {
+                                        many_sides = true;
+                                        break;
+                                    }
                                 }
                             }
-                            a = b;
+                            if !many_sides && (m_elig == 0 || u.len() < 2) {
+                                used_int_fast = true;
+                            } else if !many_sides
+                                && u.len() == 2
+                                && (i64::from(max_k) - i64::from(min_k)) <= 131_072
+                            {
+                                let Some(two) = two_sides(&u) else {
+                                    return Ok(None);
+                                };
+                                let Some((v1, _v2)) = two else {
+                                    return Ok(Some(()));
+                                };
+                                used_int_fast = true;
+                                let span = (i64::from(max_k) - i64::from(min_k) + 1) as usize;
+                                let mut c0 = vec![0u32; span];
+                                let mut c1 = vec![0u32; span];
+                                let mut first0 = vec![0i32; span];
+                                let mut first1 = vec![0i32; span];
+                                let mut both_buckets: Vec<usize> = Vec::new();
+                                for i in 0..n {
+                                    if !elig[i] || kx[i] == NA_INT {
+                                        continue;
+                                    }
+                                    let Some(s) = side_at(side, i) else {
+                                        continue;
+                                    };
+                                    let b = (i64::from(kx[i]) - i64::from(min_k)) as usize;
+                                    if same_side(s, v1) {
+                                        if c0[b] == 0 {
+                                            first0[b] = ids[i];
+                                            if c1[b] > 0 {
+                                                both_buckets.push(b);
+                                            }
+                                        }
+                                        c0[b] += 1;
+                                    } else {
+                                        if c1[b] == 0 {
+                                            first1[b] = ids[i];
+                                            if c0[b] > 0 {
+                                                both_buckets.push(b);
+                                            }
+                                        }
+                                        c1[b] += 1;
+                                    }
+                                }
+                                if !both_buckets.is_empty() {
+                                    if both_buckets.len() * 8 < span {
+                                        both_buckets.sort_unstable();
+                                    } else {
+                                        both_buckets.clear();
+                                        for b in 0..span {
+                                            if c0[b] > 0 && c1[b] > 0 {
+                                                both_buckets.push(b);
+                                            }
+                                        }
+                                    }
+                                    let any_multi =
+                                        both_buckets.iter().any(|&b| c0[b] > 1 || c1[b] > 1);
+                                    let mut multi_pos: Vec<u32> = Vec::new();
+                                    let mut start0: Vec<usize> = Vec::new();
+                                    let mut start1: Vec<usize> = Vec::new();
+                                    let mut csr0: Vec<i32> = Vec::new();
+                                    let mut csr1: Vec<i32> = Vec::new();
+                                    if any_multi {
+                                        multi_pos.resize(span, u32::MAX);
+                                        let mut tot0 = 0usize;
+                                        let mut tot1 = 0usize;
+                                        let mut nm = 0u32;
+                                        for &b in &both_buckets {
+                                            if c0[b] > 1 || c1[b] > 1 {
+                                                multi_pos[b] = nm;
+                                                nm += 1;
+                                                start0.push(tot0);
+                                                start1.push(tot1);
+                                                tot0 += c0[b] as usize;
+                                                tot1 += c1[b] as usize;
+                                            }
+                                        }
+                                        start0.push(tot0);
+                                        start1.push(tot1);
+                                        csr0.resize(tot0, 0);
+                                        csr1.resize(tot1, 0);
+                                        let mut cur0 = start0[..nm as usize].to_vec();
+                                        let mut cur1 = start1[..nm as usize].to_vec();
+                                        for i in 0..n {
+                                            if !elig[i] || kx[i] == NA_INT {
+                                                continue;
+                                            }
+                                            let Some(s) = side_at(side, i) else {
+                                                continue;
+                                            };
+                                            let b = (i64::from(kx[i]) - i64::from(min_k)) as usize;
+                                            let mp = multi_pos[b];
+                                            if mp == u32::MAX {
+                                                continue;
+                                            }
+                                            let m = mp as usize;
+                                            if same_side(s, v1) {
+                                                csr0[cur0[m]] = ids[i];
+                                                cur0[m] += 1;
+                                            } else {
+                                                csr1[cur1[m]] = ids[i];
+                                                cur1[m] += 1;
+                                            }
+                                        }
+                                    }
+                                    let mut off = 0i32;
+                                    let (mut g1, mut g2): (Vec<i32>, Vec<i32>) =
+                                        (Vec::new(), Vec::new());
+                                    for &b in &both_buckets {
+                                        if c0[b] == 1 && c1[b] == 1 {
+                                            out_id.push(first0[b]);
+                                            out_id.push(first1[b]);
+                                            out_partner.push(first1[b]);
+                                            out_partner.push(first0[b]);
+                                            off += 1;
+                                            out_gid.push(off);
+                                            out_gid.push(off);
+                                        } else {
+                                            let m = multi_pos[b] as usize;
+                                            g1.clear();
+                                            g1.extend_from_slice(&csr0[start0[m]..start0[m + 1]]);
+                                            g2.clear();
+                                            g2.extend_from_slice(&csr1[start1[m]..start1[m + 1]]);
+                                            shuffle(r, &mut g1)?;
+                                            shuffle(r, &mut g2)?;
+                                            let k = g1.len().min(g2.len());
+                                            pair2(
+                                                &g1[..k],
+                                                &g2[..k],
+                                                off,
+                                                &mut out_id,
+                                                &mut out_partner,
+                                                &mut out_gid,
+                                            );
+                                            off += k as i32;
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        let mut off = 0i32;
-                        let (mut g1, mut g2): (Vec<i32>, Vec<i32>) = (Vec::new(), Vec::new());
-                        for (a, b, v1, v2) in todo {
-                            let loc = &rows[a..b];
-                            let pick = |v: Side, g: &mut Vec<i32>| {
-                                g.clear();
-                                g.extend(
-                                    loc.iter()
-                                        .filter(|&&i| {
-                                            side_at(side, i).is_some_and(|s| same_side(s, v))
-                                        })
-                                        .map(|&i| ids[i]),
+                        if !used_int_fast {
+                            // match_by_opposite(): partitions by a number key, in key order
+                            let keys: Vec<Option<f64>> = (0..n)
+                                .map(|i| match key {
+                                    Vals::Int(x) => (x[i] != NA_INT).then_some(f64::from(x[i])),
+                                    Vals::Dbl(x) => (!x[i].is_nan()).then_some(x[i]),
+                                    _ => None,
+                                })
+                                .collect();
+                            if !matches!(key, Vals::Int(_) | Vals::Dbl(_)) {
+                                return Ok(None);
+                            }
+                            let mut rows: Vec<usize> = (0..n)
+                                .filter(|&i| {
+                                    elig[i] && keys[i].is_some() && side_at(side, i).is_some()
+                                })
+                                .collect();
+                            // partitions in key order, each one's rows in their order (a
+                            // stable sort; 0 and -0 are one key, as R partitions them)
+                            let kv = |i: usize| keys[i].unwrap_or(0.0);
+                            rows.sort_by(|&a, &b| {
+                                kv(a)
+                                    .partial_cmp(&kv(b))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            // first every partition's sides (more than two: decline before
+                            // any draw), then the draws, partition by partition
+                            let mut todo: Vec<(usize, usize, Side, Side)> = Vec::new();
+                            let mut vals: Vec<Side> = Vec::new();
+                            let mut a = 0;
+                            while a < rows.len() {
+                                let mut b = a + 1;
+                                while b < rows.len() && kv(rows[b]) == kv(rows[a]) {
+                                    b += 1;
+                                }
+                                // one row has one side
+                                if b - a >= 2 {
+                                    vals.clear();
+                                    vals.extend(
+                                        rows[a..b].iter().filter_map(|&i| side_at(side, i)),
+                                    );
+                                    let Some(two) = two_sides(&vals) else {
+                                        return Ok(None);
+                                    };
+                                    if let Some((v1, v2)) = two {
+                                        todo.push((a, b, v1, v2));
+                                    }
+                                }
+                                a = b;
+                            }
+                            let mut off = 0i32;
+                            let (mut g1, mut g2): (Vec<i32>, Vec<i32>) = (Vec::new(), Vec::new());
+                            for (a, b, v1, v2) in todo {
+                                let loc = &rows[a..b];
+                                let pick = |v: Side, g: &mut Vec<i32>| {
+                                    g.clear();
+                                    g.extend(
+                                        loc.iter()
+                                            .filter(|&&i| {
+                                                side_at(side, i).is_some_and(|s| same_side(s, v))
+                                            })
+                                            .map(|&i| ids[i]),
+                                    );
+                                };
+                                pick(v1, &mut g1);
+                                pick(v2, &mut g2);
+                                shuffle(r, &mut g1)?;
+                                shuffle(r, &mut g2)?;
+                                let k = g1.len().min(g2.len());
+                                pair2(
+                                    &g1[..k],
+                                    &g2[..k],
+                                    off,
+                                    &mut out_id,
+                                    &mut out_partner,
+                                    &mut out_gid,
                                 );
-                            };
-                            pick(v1, &mut g1);
-                            pick(v2, &mut g2);
-                            shuffle(r, &mut g1)?;
-                            shuffle(r, &mut g2)?;
-                            let k = g1.len().min(g2.len());
-                            pair2(
-                                &g1[..k],
-                                &g2[..k],
-                                off,
-                                &mut out_id,
-                                &mut out_partner,
-                                &mut out_gid,
-                            );
-                            off += k as i32;
+                                off += k as i32;
+                            }
                         }
                     }
                 }
@@ -957,38 +1635,38 @@ pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     if res?.is_none() {
         return decline("sides that are not two plain values");
     }
-    let tbl = match_table(
-        &out_id,
-        &out_partner,
-        &out_role,
-        &out_gid,
-        if mt.pair == 5 || mt.pair == 6 {
-            Some(&out_cost)
+    let index = IdIndex::new(&out_id);
+    let mut role_keep = Vec::new();
+    if !out_role.is_empty() {
+        for &r in &mt.roles {
+            role_keep.push(keep(r)?);
+        }
+    }
+    Ok(Some(NativeMatch {
+        id: out_id,
+        partner: out_partner,
+        role: out_role,
+        _role_keep: role_keep,
+        gid: out_gid,
+        cost: if mt.pair == 5 || mt.pair == 6 {
+            Some(out_cost)
         } else {
             None
         },
-    )?;
-    // list(match = <table>, size = <size>)
-    let tp = tbl.get();
-    let size = mt.size;
-    // SAFETY: main thread; `tp` is kept by `tbl`, `size` by the descriptor; the
-    // list and its names are protected while built, then kept.
-    let m = unsafe {
-        build(move || {
-            let l = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, 2));
-            rapi::SET_VECTOR_ELT(l, 0, tp);
-            rapi::SET_VECTOR_ELT(l, 1, size);
-            let nm = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 2));
-            rapi::SET_STRING_ELT(nm, 0, rapi::Rf_mkChar(c"match".as_ptr()));
-            rapi::SET_STRING_ELT(nm, 1, rapi::Rf_mkChar(c"size".as_ptr()));
-            rapi::Rf_setAttrib(l, rapi::R_NamesSymbol, nm);
-            rapi::Rf_unprotect(2);
-            l
-        })
-    }?;
-    // SAFETY: as above (the name's CHARSXP is kept while used).
-    let key = unsafe { build(|| rapi::Rf_mkChar(c"match".as_ptr())) }?;
-    Ok(Some(set_named(st, key.get(), m.get())?))
+        size: mt.size_n as i32,
+        index,
+        r_obj: None,
+    }))
+}
+
+/// Standalone `abm_match()` returning `state$match <- list(match = <table>, size = <size>)`.
+pub(super) fn exec_match(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
+    let Some(mut nm) = exec_match_native(plan, st)? else {
+        return Ok(None);
+    };
+    let m = nm.r_object()?;
+    let key = cached_char(|s| s.match_ch.get(), c"match")?;
+    Ok(Some(set_named(st, key.get(), m)?))
 }
 
 /// [assign_roles()] for pairs `(a[i], b[i])`: `a` takes the first role where

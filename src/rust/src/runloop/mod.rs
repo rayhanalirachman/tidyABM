@@ -197,6 +197,145 @@ fn same_bytes(c: SEXP, want: &[u8]) -> bool {
     }
 }
 
+use std::cell::Cell;
+
+thread_local! {
+    /// True during `RunLoop::run` while every vector in `state` (`groups`,
+    /// `globals`, `edges`, `space_edges`, `relations`) has been verified bare.
+    static KNOWN_BARE: Cell<bool> = const { Cell::new(false) };
+    /// Pointer to the active `RunLoop`'s pre-interned `CHARSXP`/`SYMSXP` table
+    /// during `RunLoop::run` (guarded by `SymGuard` for re-entrancy & unwind safety).
+    static ACTIVE_SYMS: Cell<*const PreInterned> = const { Cell::new(std::ptr::null()) };
+}
+
+struct PreInterned {
+    tick_ch: H,
+    match_ch: H,
+    x_ch: H,
+    y_ch: H,
+    id_ch: H,
+    partner_ch: H,
+    role_ch: H,
+    gid_ch: H,
+    cost_ch: H,
+    row_names_sym: H,
+    class_sym: H,
+    tbl_class: H,
+    seed_sym: H,
+    saved_sym: H,
+}
+
+impl PreInterned {
+    fn new() -> savvy::Result<Self> {
+        let mk_ch = |s: &std::ffi::CStr| -> savvy::Result<H> {
+            // SAFETY: main thread; `s` is NUL-terminated; kept immediately.
+            unsafe { build(move || rapi::Rf_mkChar(s.as_ptr())) }
+        };
+        let mk_sym = |s: &std::ffi::CStr| -> savvy::Result<H> {
+            // SAFETY: main thread; installing a symbol may allocate; kept immediately.
+            unsafe { build(move || rapi::Rf_install(s.as_ptr())) }
+        };
+        // SAFETY: main thread; `cl` protected while filled and kept immediately.
+        let tbl_class = unsafe {
+            build(|| {
+                let cl = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 3));
+                for (q, s) in [c"tbl_df", c"tbl", c"data.frame"].iter().enumerate() {
+                    rapi::SET_STRING_ELT(cl, q as isize, rapi::Rf_mkChar(s.as_ptr()));
+                }
+                rapi::Rf_unprotect(1);
+                cl
+            })
+        }?;
+        Ok(Self {
+            tick_ch: mk_ch(c"tick")?,
+            match_ch: mk_ch(c"match")?,
+            x_ch: mk_ch(c".x")?,
+            y_ch: mk_ch(c".y")?,
+            id_ch: mk_ch(c".id")?,
+            partner_ch: mk_ch(c".partner")?,
+            role_ch: mk_ch(c".role")?,
+            gid_ch: mk_ch(c".group_id")?,
+            cost_ch: mk_ch(c".cost")?,
+            row_names_sym: mk_sym(c"row.names")?,
+            class_sym: mk_sym(c"class")?,
+            tbl_class,
+            seed_sym: mk_sym(c".Random.seed")?,
+            saved_sym: mk_sym(c"saved")?,
+        })
+    }
+}
+
+struct BareGuard(bool);
+impl BareGuard {
+    fn enter() -> Self {
+        Self(KNOWN_BARE.replace(false))
+    }
+}
+impl Drop for BareGuard {
+    fn drop(&mut self) {
+        KNOWN_BARE.set(self.0);
+    }
+}
+
+struct SymGuard(*const PreInterned);
+impl SymGuard {
+    fn enter(syms: &PreInterned) -> Self {
+        Self(ACTIVE_SYMS.replace(syms as *const PreInterned))
+    }
+}
+impl Drop for SymGuard {
+    fn drop(&mut self) {
+        ACTIVE_SYMS.set(self.0);
+    }
+}
+
+enum Sexps {
+    Borrowed(SEXP),
+    Owned(H),
+}
+impl Sexps {
+    #[inline]
+    fn get(&self) -> SEXP {
+        match self {
+            Sexps::Borrowed(s) => *s,
+            Sexps::Owned(h) => h.get(),
+        }
+    }
+}
+
+#[inline]
+fn active_sym(f: impl FnOnce(&PreInterned) -> SEXP) -> Option<SEXP> {
+    ACTIVE_SYMS.with(|c| {
+        let p = c.get();
+        if p.is_null() {
+            None
+        } else {
+            // SAFETY: `p` is set by `SymGuard` for the lifetime of `RunLoop.syms` on the main thread.
+            Some(f(unsafe { &*p }))
+        }
+    })
+}
+
+fn cached_char(pick: fn(&PreInterned) -> SEXP, fallback: &std::ffi::CStr) -> savvy::Result<Sexps> {
+    if let Some(s) = active_sym(pick) {
+        return Ok(Sexps::Borrowed(s));
+    }
+    // SAFETY: main thread; `fallback` is NUL-terminated.
+    Ok(Sexps::Owned(unsafe {
+        build(move || rapi::Rf_mkChar(fallback.as_ptr()))
+    }?))
+}
+
+fn cached_sym(pick: fn(&PreInterned) -> SEXP, fallback: &std::ffi::CStr) -> savvy::Result<Sexps> {
+    if let Some(s) = active_sym(pick) {
+        return Ok(Sexps::Borrowed(s));
+    }
+    // SAFETY: main thread; `fallback` is NUL-terminated.
+    Ok(Sexps::Owned(unsafe {
+        build(move || rapi::Rf_install(fallback.as_ptr()))
+    }?))
+}
+
 /// Is every one of `xs` free of attributes? (`ATTRIB()` is not API: each one's
 /// attributes are copied onto a new empty vector, which is compared with a bare
 /// one; all in one protected call.)
@@ -226,6 +365,113 @@ pub(crate) fn all_bare(xs: &[SEXP]) -> savvy::Result<bool> {
         })
     }?;
     Ok(bare != 0)
+}
+
+/// [`all_bare`] for objects known to come from `state` (`groups`, `globals`,
+/// `edges`, `space_edges`, `relations`): skipped during `RunLoop::run` once
+/// [`state_is_all_bare`] has verified the whole state has no attributed vectors.
+#[inline]
+pub(crate) fn st_all_bare(xs: &[SEXP]) -> savvy::Result<bool> {
+    if KNOWN_BARE.get() {
+        return Ok(true);
+    }
+    all_bare(xs)
+}
+
+fn is_atomic_sexp(t: rapi::SexpType) -> bool {
+    matches!(t, rapi::LGLSXP | INTSXP | rapi::REALSXP | STRSXP)
+}
+
+/// Check that every vector in `st` (`groups` columns, atomic `globals`, `edges`,
+/// `space_edges`, and `relations` edge columns) is bare so native steps can skip
+/// repeated `all_bare()` checks until an R callback runs.
+fn state_is_all_bare(st: SEXP) -> savvy::Result<bool> {
+    // SAFETY: reading type tag of protected state.
+    if unsafe { rapi::TYPEOF(st) } != VECSXP {
+        return Ok(false);
+    }
+    let mut check: Vec<SEXP> = Vec::with_capacity(64);
+    if let Some(gi) = find_str(st, b"groups")? {
+        let gs = elt(st, gi);
+        if unsafe { rapi::TYPEOF(gs) } != VECSXP {
+            return Ok(false);
+        }
+        for k in 0..len(gs) {
+            let g = elt(gs, k);
+            if unsafe { rapi::TYPEOF(g) } != VECSXP {
+                return Ok(false);
+            }
+            for j in 0..len(g) {
+                let col = elt(g, j);
+                // SAFETY: reading type tag of protected group column.
+                if !is_atomic_sexp(unsafe { rapi::TYPEOF(col) }) {
+                    return Ok(false);
+                }
+                check.push(col);
+            }
+        }
+    }
+    if let Some(li) = find_str(st, b"globals")? {
+        let gl = elt(st, li);
+        if gl != rapi_nil() {
+            // SAFETY: reading type tag of protected globals list.
+            if unsafe { rapi::TYPEOF(gl) } != VECSXP {
+                return Ok(false);
+            }
+            for k in 0..len(gl) {
+                let v = elt(gl, k);
+                // SAFETY: reading type tag.
+                if is_atomic_sexp(unsafe { rapi::TYPEOF(v) }) {
+                    check.push(v);
+                }
+            }
+        }
+    }
+    for fname in [b"edges".as_slice(), b"space_edges".as_slice()] {
+        if let Some(ei) = find_str(st, fname)? {
+            let e = elt(st, ei);
+            if e != rapi_nil() {
+                // SAFETY: reading type tag.
+                if unsafe { rapi::TYPEOF(e) } != VECSXP {
+                    return Ok(false);
+                }
+                for j in 0..len(e) {
+                    let col = elt(e, j);
+                    // SAFETY: reading type tag.
+                    if is_atomic_sexp(unsafe { rapi::TYPEOF(col) }) {
+                        check.push(col);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ri) = find_str(st, b"relations")? {
+        let rels = elt(st, ri);
+        if rels != rapi_nil() {
+            // SAFETY: reading type tag.
+            if unsafe { rapi::TYPEOF(rels) } != VECSXP {
+                return Ok(false);
+            }
+            for k in 0..len(rels) {
+                let r = elt(rels, k);
+                if let Some(ei) = find_str(r, b"edges")? {
+                    let e = elt(r, ei);
+                    // SAFETY: reading type tag.
+                    if unsafe { rapi::TYPEOF(e) } != VECSXP {
+                        return Ok(false);
+                    }
+                    for j in 0..len(e) {
+                        let col = elt(e, j);
+                        // SAFETY: reading type tag.
+                        if is_atomic_sexp(unsafe { rapi::TYPEOF(col) }) {
+                            check.push(col);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    all_bare(&check)
 }
 
 /// A shallow copy of list `x` with element `i` set to `v`; `i == length(x)`
@@ -302,12 +548,28 @@ fn without(x: SEXP, name: &[u8]) -> savvy::Result<H> {
     }
 }
 
-/// `x$tick <- t` on a shallow copy.
-fn set_tick(x: SEXP, t: i32) -> savvy::Result<H> {
+/// `x$tick <- t` on a shallow copy (using `tick_idx` directly when known).
+fn set_tick(x: SEXP, tick_idx: Option<usize>, t: i32) -> savvy::Result<H> {
+    if let Some(ti) = tick_idx {
+        // SAFETY: main thread; `x` is protected by caller, `ti < len(x)`, new list
+        // `y` is protected while its scalar tick element is allocated and stored.
+        return unsafe {
+            build(move || {
+                let n = rapi::Rf_xlength(x) as usize;
+                let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, n as isize));
+                for k in 0..n {
+                    rapi::SET_VECTOR_ELT(y, k as isize, rapi::VECTOR_ELT(x, k as isize));
+                }
+                rapi::SET_VECTOR_ELT(y, ti as isize, rapi::Rf_ScalarInteger(t));
+                rapi::SHALLOW_DUPLICATE_ATTRIB(y, x);
+                rapi::Rf_unprotect(1);
+                y
+            })
+        };
+    }
     // SAFETY: main thread; the scalar is kept before anything else allocates.
     let v = unsafe { build(move || rapi::Rf_ScalarInteger(t)) }?;
-    // SAFETY: as above (installing/making the CHARSXP may allocate).
-    let nm = unsafe { build(move || rapi::Rf_mkChar(c"tick".as_ptr())) }?;
+    let nm = cached_char(|s| s.tick_ch.get(), c"tick")?;
     set_named(x, nm.get(), v.get())
 }
 
@@ -351,30 +613,175 @@ fn rows(g: SEXP) -> Option<usize> {
     Some(len(elt(g, 0)))
 }
 
-/// The schema key: `c(length(globals), lengths(groups))`, plus relation count
-/// and each relation's edge column count when `state$relations` is non-NULL.
-fn schema_key(st: SEXP) -> savvy::Result<Option<Vec<usize>>> {
+/// Fill `out` with the full structural schema key for `st`: globals (names +
+/// function pointers), groups (names, column names & types), lattice pointer,
+/// space value (`type`, `dims`, `torus`, `on`), edges/space_edges names +
+/// `stale_draws`, and relations (names + edge column names).
+fn fill_schema_key(st: SEXP, out: &mut Vec<usize>) -> savvy::Result<bool> {
+    out.clear();
     let (Some(gi), Some(li)) = (find_str(st, b"groups")?, find_str(st, b"globals")?) else {
-        return Ok(None);
+        return Ok(false);
     };
-    let groups = elt(st, gi);
-    let mut key = vec![len(elt(st, li))];
-    for k in 0..len(groups) {
-        key.push(len(elt(groups, k)));
+    let globals = elt(st, li);
+    let ng = len(globals);
+    out.push(ng);
+    let gnames = names_of(globals)?;
+    out.push(gnames.len());
+    for &c in gnames {
+        out.push(c as usize);
     }
+    for k in 0..ng {
+        let v = elt(globals, k);
+        // SAFETY: reading a type tag of a protected global element.
+        let t = unsafe { rapi::TYPEOF(v) };
+        if t == rapi::CLOSXP || t == rapi::BUILTINSXP || t == rapi::SPECIALSXP {
+            out.push(v as usize);
+        } else {
+            out.push(0);
+        }
+    }
+
+    let groups = elt(st, gi);
+    let ngrp = len(groups);
+    out.push(ngrp);
+    let grp_names = names_of(groups)?;
+    out.push(grp_names.len());
+    for &c in grp_names {
+        out.push(c as usize);
+    }
+    for k in 0..ngrp {
+        let g = elt(groups, k);
+        let nc = len(g);
+        out.push(nc);
+        let cnames = names_of(g)?;
+        out.push(cnames.len());
+        for &c in cnames {
+            out.push(c as usize);
+        }
+        for j in 0..nc {
+            let col = elt(g, j);
+            // SAFETY: reading a type tag of a protected column vector.
+            out.push(unsafe { rapi::TYPEOF(col) } as usize);
+        }
+    }
+
+    let lat = find_str(st, b"lattice")?.map_or_else(rapi_nil, |i| elt(st, i));
+    out.push(if lat == rapi_nil() { 0 } else { lat as usize });
+
+    let sp = find_str(st, b"space")?.map_or_else(rapi_nil, |i| elt(st, i));
+    if sp == rapi_nil() {
+        out.push(0);
+    } else {
+        out.push(1);
+        if let Some(ti) = find_str(sp, b"type")? {
+            let tv = elt(sp, ti);
+            // SAFETY: reading a type tag.
+            if unsafe { rapi::TYPEOF(tv) } == STRSXP && len(tv) == 1 {
+                out.push(store::chars_of(tv)?[0] as usize);
+            } else {
+                out.push(0);
+            }
+        } else {
+            out.push(0);
+        }
+        if let Some(di) = find_str(sp, b"dims")? {
+            let dv = elt(sp, di);
+            // SAFETY: reading a type tag.
+            let dt = unsafe { rapi::TYPEOF(dv) };
+            out.push(dt as usize);
+            if dt == rapi::REALSXP {
+                if let Some(sl) = store::numbers_of::<f64>(dv, rapi::REALSXP)? {
+                    out.push(sl.len());
+                    for &x in sl {
+                        out.push(x.to_bits() as usize);
+                    }
+                }
+            } else if dt == INTSXP {
+                if let Some(sl) = store::numbers_of::<i32>(dv, INTSXP)? {
+                    out.push(sl.len());
+                    for &x in sl {
+                        out.push(x as isize as usize);
+                    }
+                }
+            }
+        } else {
+            out.push(0);
+        }
+        if let Some(tri) = find_str(sp, b"torus")? {
+            let tv = elt(sp, tri);
+            // SAFETY: reading a type tag.
+            if unsafe { rapi::TYPEOF(tv) } == rapi::LGLSXP {
+                let n = len(tv);
+                out.push(n);
+                for j in 0..n {
+                    // SAFETY: protected LGLSXP of length `n`.
+                    out.push(unsafe { *rapi::LOGICAL_RO(tv).add(j) } as isize as usize);
+                }
+            } else {
+                out.push(0);
+            }
+        } else {
+            out.push(0);
+        }
+        if let Some(oi) = find_str(sp, b"on")? {
+            let ov = elt(sp, oi);
+            // SAFETY: reading a type tag.
+            if unsafe { rapi::TYPEOF(ov) } == STRSXP && len(ov) == 1 {
+                out.push(store::chars_of(ov)?[0] as usize);
+            } else {
+                out.push(0);
+            }
+        } else {
+            out.push(0);
+        }
+    }
+
+    for field_name in [b"edges".as_slice(), b"space_edges".as_slice()] {
+        let ev = find_str(st, field_name)?.map_or_else(rapi_nil, |i| elt(st, i));
+        if ev == rapi_nil() {
+            out.push(0);
+        } else {
+            out.push(1);
+            let enms = names_of(ev)?;
+            out.push(enms.len());
+            for &c in enms {
+                out.push(c as usize);
+            }
+        }
+    }
+    let stale = find_str(st, b"stale_draws")?.is_some_and(|i| elt(st, i) != rapi_nil());
+    out.push(usize::from(stale));
+
     if let Some(ri) = find_str(st, b"relations")? {
         let rels = elt(st, ri);
         if rels != rapi_nil() {
             let nr = len(rels);
-            key.push(nr);
+            out.push(nr);
+            let rnames = names_of(rels)?;
+            out.push(rnames.len());
+            for &c in rnames {
+                out.push(c as usize);
+            }
             for k in 0..nr {
                 let r = elt(rels, k);
-                let nc = find_str(r, b"edges")?.map_or(0, |ei| len(elt(r, ei)));
-                key.push(nc);
+                if let Some(ei) = find_str(r, b"edges")? {
+                    let e = elt(r, ei);
+                    let enms = names_of(e)?;
+                    out.push(enms.len());
+                    for &c in enms {
+                        out.push(c as usize);
+                    }
+                } else {
+                    out.push(0);
+                }
             }
+        } else {
+            out.push(0);
         }
+    } else {
+        out.push(0);
     }
-    Ok(Some(key))
+    Ok(true)
 }
 
 // ---- native steps ------------------------------------------------------------
@@ -519,11 +926,22 @@ struct NbwPlan {
 }
 
 /// An `abm_match()` step: 1 random, 2 one_of, 3 opposite_group; the step's
+struct TwoGroupSide {
+    group: SEXP,
+    /// 0 always-false, 1 always-true, 2 bare logical column, 3 per-group RxProgram
+    kind: u8,
+    col: Option<SEXP>,
+    pslot: usize,
+}
+
+struct TwoGroupMatch {
+    sides: [TwoGroupSide; 2],
+}
+
 /// `size` (as R holds it, for `state$match`), `by` and `.by` columns (names or
 /// none), and whether the program evaluates `eligible` and then `among`.
 struct MatchPlan {
     pair: i32,
-    size: SEXP,
     size_n: usize,
     by: Vec<SEXP>,
     dot_by: Option<SEXP>,
@@ -540,6 +958,10 @@ struct MatchPlan {
     /// spatial dims / torus (for `.dist` in `cost =` and torus `nearest`)
     dims: Vec<f64>,
     torus: Vec<bool>,
+    /// optional group subset from static `.group` filter in `eligible`/`among`
+    active_groups: Option<Vec<SEXP>>,
+    /// optional fast-path metadata for 2-group `opposite_group` by `.group` + integer `.by`
+    two_group: Option<TwoGroupMatch>,
 }
 
 /// An `abm_link()` / `abm_unlink()` step on the network or a relation (kind 18).
@@ -559,6 +981,12 @@ struct CrossPlan {
     narm: Vec<bool>,
     /// per rule: candidate-only aggregate (`n()`, or no `own_`/`.dist`/`n()`)
     cand_only: Vec<bool>,
+    /// whether any rule expression reads `.dist`
+    rules_need_dist: bool,
+    /// per rule: 0 `n()`, 1 single column, 2 `col == own_col`, 3 `col != own_col`, -1 other
+    fused_ops: Vec<i8>,
+    /// per rule: column name (`CHARSXP`) for `fused_ops` in `1..=3`
+    fused_cols: Vec<SEXP>,
     has_dist: bool,
     dims: Vec<f64>,
     torus: Vec<bool>,
@@ -579,6 +1007,7 @@ struct MovePlan {
     avoid: bool,
     lattice: SEXP,
     nb: SEXP,
+    nb_csr: Option<(Vec<u32>, Vec<i32>)>,
     x: SEXP,
     y: SEXP,
     ncell: i32,
@@ -1019,9 +1448,56 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
                 None => false,
             })
         };
+        let active_groups = if flag_opt(b"prune_groups")? {
+            Some(chars(field(x, b"active_groups")?)?)
+        } else {
+            None
+        };
+        let two_group = match find_str(x, b"two_group")? {
+            Some(tgi) if elt(x, tgi) != rapi_nil() => {
+                let tg = elt(x, tgi);
+                let gnames = chars(field(tg, b"gnames")?)?;
+                let kinds = store::numbers_of::<i32>(field(tg, b"kind")?, INTSXP)?;
+                let cols = chars(field(tg, b"col")?)?;
+                let pslots = store::numbers_of::<i32>(field(tg, b"pslot")?, INTSXP)?;
+                match (kinds, pslots) {
+                    (Some(ks), Some(ps))
+                        if gnames.len() == 2
+                            && ks.len() == 2
+                            && cols.len() == 2
+                            && ps.len() == 2
+                            && bytes(gnames[0]) != bytes(gnames[1])
+                            && gnames.iter().all(|&g| {
+                                let b = bytes(g);
+                                !b.is_empty() && b.iter().all(|c| c.is_ascii_lowercase())
+                            }) =>
+                    {
+                        let mk_side = |idx: usize| -> savvy::Result<TwoGroupSide> {
+                            let kind = u8::try_from(ks[idx]).map_err(|_| bad("two_group kind"))?;
+                            let col = (!bytes(cols[idx]).is_empty()).then_some(cols[idx]);
+                            let pslot = if kind == 3 {
+                                usize::try_from(ps[idx]).map_err(|_| bad("two_group pslot"))?
+                            } else {
+                                0
+                            };
+                            Ok(TwoGroupSide {
+                                group: gnames[idx],
+                                kind,
+                                col,
+                                pslot,
+                            })
+                        };
+                        Some(TwoGroupMatch {
+                            sides: [mk_side(0)?, mk_side(1)?],
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         Some(MatchPlan {
             pair: int1(b"pair")?,
-            size: field(x, b"size")?,
             size_n: usize::try_from(size_n).map_err(|_| bad("match size"))?,
             by: chars(field(x, b"by")?)?,
             dot_by: name(b"dot_by")?,
@@ -1033,6 +1509,8 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             use_torus: flag_opt(b"use_torus")?,
             dims,
             torus,
+            active_groups,
+            two_group,
         })
     } else {
         None
@@ -1110,12 +1588,48 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             }
             None => Vec::new(),
         };
+        let nb = field(x, b"nb")?;
+        // SAFETY: reading a type tag of a protected R object.
+        let nb_csr = if nb != rapi_nil() && unsafe { rapi::TYPEOF(nb) } == VECSXP {
+            let n_nb = len(nb);
+            let mut off = Vec::with_capacity(n_nb + 1);
+            off.push(0u32);
+            let mut idx = Vec::new();
+            let mut ok = true;
+            for q in 0..n_nb {
+                let v = elt(nb, q);
+                if v == rapi_nil() {
+                    off.push(idx.len() as u32);
+                    continue;
+                }
+                if let Some(s) = store::numbers_of::<i32>(v, INTSXP)? {
+                    if s.contains(&tidyabm_core::sample::NA_INT) {
+                        ok = false;
+                        break;
+                    }
+                    let next_len = idx.len() + s.len();
+                    if u32::try_from(next_len).is_err() {
+                        ok = false;
+                        break;
+                    }
+                    idx.extend_from_slice(s);
+                    off.push(next_len as u32);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            ok.then_some((off, idx))
+        } else {
+            None
+        };
         Some(MovePlan {
             mode,
             who: chars(field(x, b"who")?)?,
             avoid,
             lattice: field(x, b"lattice")?,
-            nb: field(x, b"nb")?,
+            nb,
+            nb_csr,
             x: field(x, b"x")?,
             y,
             ncell,
@@ -1279,10 +1793,24 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             }
             None => vec![false; fns.len()],
         };
+        let fused_ops = match find_str(x, b"fused_ops")? {
+            Some(i) => match store::numbers_of::<i32>(elt(x, i), INTSXP)? {
+                Some(v) if v.len() == fns.len() => v.iter().map(|&k| k as i8).collect(),
+                _ => vec![-1i8; fns.len()],
+            },
+            None => vec![-1i8; fns.len()],
+        };
+        let fused_cols = match find_str(x, b"fused_cols")? {
+            Some(i) => chars(elt(x, i))?.to_vec(),
+            None => Vec::new(),
+        };
         Some(CrossPlan {
             fns,
             narm,
             cand_only,
+            rules_need_dist: flag(b"rules_need_dist")?,
+            fused_ops,
+            fused_cols,
             has_dist: flag(b"has_dist")?,
             dims,
             torus,
@@ -1577,14 +2105,14 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
 }
 
 /// Why the step declined (kept for `rs_rx_reason()`).
-fn decline(why: &'static str) -> savvy::Result<Option<H>> {
+fn decline<T>(why: &'static str) -> savvy::Result<Option<T>> {
     expr::note_decline(&Decline(why));
     Ok(None)
 }
 
 /// Bare input vectors (checked together) as evaluator values, or `None`.
 fn inputs<'a>(xs: &[SEXP]) -> savvy::Result<Option<Vec<Vals<'a>>>> {
-    if !all_bare(xs)? {
+    if !st_all_bare(xs)? {
         return Ok(None);
     }
     let mut out = Vec::with_capacity(xs.len());
@@ -1660,20 +2188,25 @@ fn scope_values(plan: &Plan) -> savvy::Result<Option<Option<H>>> {
     Ok(Some(Some(v)))
 }
 
-/// Append the scope values `idx` of `vals` to `xs`; `false` when one is missing.
-fn read_scope(vals: &Option<H>, idx: &[usize], xs: &mut Vec<SEXP>) -> bool {
+/// Append the scope values `idx` of `vals` to `xs`; `false` when one is missing
+/// or has attributes.
+fn read_scope(vals: &Option<H>, idx: &[usize], xs: &mut Vec<SEXP>) -> savvy::Result<bool> {
     if idx.is_empty() {
-        return true;
+        return Ok(true);
     }
-    let Some(v) = vals else { return false };
+    let Some(v) = vals else { return Ok(false) };
     let v = v.get();
     for &k in idx {
         if k >= len(v) {
-            return false;
+            return Ok(false);
         }
-        xs.push(elt(v, k));
+        let s = elt(v, k);
+        if !all_bare(&[s])? {
+            return Ok(false);
+        }
+        xs.push(s);
     }
-    true
+    Ok(true)
 }
 
 /// R closure `f()` called for its effect.
@@ -1771,7 +2304,7 @@ fn cell_col_for_cells(
         return Ok(None);
     };
     let csexp = elt(wired, ci);
-    if !all_bare(&[csexp])? {
+    if !st_all_bare(&[csexp])? {
         return Ok(None);
     }
     let Some(wval) = expr::vals_of(csexp, false)? else {
@@ -1821,6 +2354,161 @@ fn cell_col_for_cells(
     }))
 }
 
+/// An in-memory standing match (`abm_match()`) kept on `RunLoop` so downstream
+/// steps avoid allocating/destroying an R `tbl_df` unless an R callback runs.
+pub(super) struct NativeMatch {
+    pub id: Vec<i32>,
+    pub partner: Vec<i32>,
+    pub role: Vec<SEXP>,
+    pub _role_keep: Vec<H>,
+    pub gid: Vec<i32>,
+    pub cost: Option<Vec<f64>>,
+    pub size: i32,
+    pub index: IdIndex,
+    pub r_obj: Option<H>,
+}
+
+impl NativeMatch {
+    fn r_object(&mut self) -> savvy::Result<SEXP> {
+        if let Some(ref h) = self.r_obj {
+            return Ok(h.get());
+        }
+        let tbl = match_step::match_table(
+            &self.id,
+            &self.partner,
+            &self.role,
+            &self.gid,
+            self.cost.as_deref(),
+        )?;
+        let tp = tbl.get();
+        let sz = self.size;
+        // SAFETY: main thread; `tp` is kept by `tbl`; the list, scalar, and
+        // names are protected while built, then kept.
+        let m = unsafe {
+            build(move || {
+                let l = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, 2));
+                let size_s = rapi::Rf_ScalarInteger(sz);
+                rapi::SET_VECTOR_ELT(l, 0, tp);
+                rapi::SET_VECTOR_ELT(l, 1, size_s);
+                let nm = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 2));
+                rapi::SET_STRING_ELT(nm, 0, rapi::Rf_mkChar(c"match".as_ptr()));
+                rapi::SET_STRING_ELT(nm, 1, rapi::Rf_mkChar(c"size".as_ptr()));
+                rapi::Rf_setAttrib(l, rapi::R_NamesSymbol, nm);
+                rapi::Rf_unprotect(2);
+                l
+            })
+        }?;
+        let ptr = m.get();
+        self.r_obj = Some(m);
+        Ok(ptr)
+    }
+}
+
+pub(super) enum MatchIndex<'a> {
+    Borrowed(&'a IdIndex),
+    Owned(IdIndex),
+}
+
+impl MatchIndex<'_> {
+    pub(super) fn get(&self, id: i32) -> Option<usize> {
+        match self {
+            MatchIndex::Borrowed(ix) => ix.get(id),
+            MatchIndex::Owned(ix) => ix.get(id),
+        }
+    }
+}
+
+/// Borrowed view over a standing match (`&NativeMatch` or R's `state$match`).
+pub(super) struct MatchView<'a> {
+    pub id: &'a [i32],
+    pub partner: &'a [i32],
+    pub role: &'a [SEXP],
+    pub gid: &'a [i32],
+    pub cost: Option<&'a [f64]>,
+    pub size: i32,
+    pub index: MatchIndex<'a>,
+}
+
+/// Read the standing match from `cur_match` if present, else from `st$match`.
+/// Returns `Ok(None)` when no standing match exists, `Ok(Some(None))` when
+/// malformed (decline to R), and `Ok(Some(Some(view)))` when valid.
+pub(super) fn read_match_view<'a>(
+    st: SEXP,
+    cur_match: Option<&'a NativeMatch>,
+) -> savvy::Result<Option<Option<MatchView<'a>>>> {
+    if let Some(nm) = cur_match {
+        return Ok(Some(Some(MatchView {
+            id: &nm.id,
+            partner: &nm.partner,
+            role: &nm.role,
+            gid: &nm.gid,
+            cost: nm.cost.as_deref(),
+            size: nm.size,
+            index: MatchIndex::Borrowed(&nm.index),
+        })));
+    }
+    let Some(mi) = find_str(st, b"match")? else {
+        return Ok(None);
+    };
+    let ms = elt(st, mi);
+    if ms == rapi_nil() {
+        return Ok(None);
+    }
+    let (Some(ti), Some(si)) = (find_str(ms, b"match")?, find_str(ms, b"size")?) else {
+        return Ok(Some(None));
+    };
+    let (m, size) = (elt(ms, ti), elt(ms, si));
+    let size = match store::numbers_of::<i32>(size, INTSXP)? {
+        Some(v) if v.len() == 1 => v[0],
+        _ => match store::numbers_of::<f64>(size, rapi::REALSXP)? {
+            Some(v) if v.len() == 1 => v[0] as i32,
+            _ => return Ok(Some(None)),
+        },
+    };
+    let col =
+        |nm: &[u8]| -> savvy::Result<Option<SEXP>> { Ok(find_str(m, nm)?.map(|j| elt(m, j))) };
+    let (Some(mid), Some(mpart), Some(mrole), Some(mgid)) = (
+        col(b".id")?,
+        col(b".partner")?,
+        col(b".role")?,
+        col(b".group_id")?,
+    ) else {
+        return Ok(Some(None));
+    };
+    let (Some(mid), Some(mpart), Some(mgid)) = (
+        store::numbers_of::<i32>(mid, INTSXP)?,
+        store::numbers_of::<i32>(mpart, INTSXP)?,
+        store::numbers_of::<i32>(mgid, INTSXP)?,
+    ) else {
+        return Ok(Some(None));
+    };
+    // SAFETY: reading a type tag.
+    if unsafe { rapi::TYPEOF(mrole) } != STRSXP {
+        return Ok(Some(None));
+    }
+    let mrole = store::chars_of(mrole)?;
+    let mcost: Option<&[f64]> = match col(b".cost")? {
+        Some(c) => store::numbers_of::<f64>(c, rapi::REALSXP)?,
+        None => None,
+    };
+    if mpart.len() != mid.len()
+        || mrole.len() != mid.len()
+        || mgid.len() != mid.len()
+        || mcost.is_some_and(|c| c.len() != mid.len())
+    {
+        return Ok(Some(None));
+    }
+    Ok(Some(Some(MatchView {
+        id: mid,
+        partner: mpart,
+        role: mrole,
+        gid: mgid,
+        cost: mcost,
+        size,
+        index: MatchIndex::Owned(IdIndex::new(mid)),
+    })))
+}
+
 /// The columns `augment_group()` / `attach_cell_columns()` add to group `g`, in
 /// the order of `names` (`.partner`, `.role`, `.group_id`, `.cost`,
 /// `partner_<col>`, `cell_<col>`).
@@ -1829,10 +2517,12 @@ fn match_inputs(
     groups: SEXP,
     g: SEXP,
     names: &[&[u8]],
+    mv: Option<&MatchView<'_>>,
 ) -> savvy::Result<Option<Vec<Vals<'static>>>> {
-    match_inputs_rel(st, groups, g, names, &[], None)
+    match_inputs_rel(st, groups, g, names, &[], None, mv, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn match_inputs_rel(
     st: SEXP,
     groups: SEXP,
@@ -1840,6 +2530,8 @@ fn match_inputs_rel(
     names: &[&[u8]],
     rels: &[SeqRel],
     rels_ov: Option<SEXP>,
+    mv: Option<&MatchView<'_>>,
+    match_rows: Option<&[Option<usize>]>,
 ) -> savvy::Result<Option<Vec<Vals<'static>>>> {
     let Some(gi) = find_str(g, b".id")? else {
         return Ok(None);
@@ -1858,7 +2550,9 @@ fn match_inputs_rel(
     } else {
         None
     };
-    match_inputs_with_cells(st, groups, gids, cells, names, rels, rels_ov)
+    match_inputs_with_cells(
+        st, groups, gids, cells, names, rels, rels_ov, mv, match_rows,
+    )
 }
 
 /// [`match_inputs`] for the stacked population with ids `gids`.
@@ -1867,8 +2561,9 @@ fn match_inputs_ids(
     groups: SEXP,
     gids: &[i32],
     names: &[&[u8]],
+    mv: Option<&MatchView<'_>>,
 ) -> savvy::Result<Option<Vec<Vals<'static>>>> {
-    match_inputs_ids_rel(st, groups, gids, names, &[], None)
+    match_inputs_ids_rel(st, groups, gids, names, &[], None, mv)
 }
 
 fn match_inputs_ids_rel(
@@ -1878,6 +2573,7 @@ fn match_inputs_ids_rel(
     names: &[&[u8]],
     rels: &[SeqRel],
     rels_ov: Option<SEXP>,
+    mv: Option<&MatchView<'_>>,
 ) -> savvy::Result<Option<Vec<Vals<'static>>>> {
     let owned_cells: Option<Vec<i32>> = if names.iter().any(|b| b.starts_with(b"cell_")) {
         let sizes: Vec<usize> = (0..len(groups))
@@ -1898,25 +2594,20 @@ fn match_inputs_ids_rel(
         names,
         rels,
         rels_ov,
+        mv,
+        None,
     )
 }
 
-fn stacked_pad_named(
+fn stacked_pad_named<'a>(
     groups: SEXP,
     name: &[u8],
     sizes: &[usize],
-) -> savvy::Result<Option<Vals<'static>>> {
-    // SAFETY: main thread; mkChar may allocate, keep handle alive.
-    let cname = unsafe {
-        let mut buf = Vec::with_capacity(name.len() + 1);
-        buf.extend_from_slice(name);
-        buf.push(0);
-        let ptr = buf.as_ptr() as *const std::ffi::c_char;
-        build(move || rapi::Rf_mkChar(ptr))
-    }?;
-    stacked_pad(groups, cname.get(), sizes)
+) -> savvy::Result<Option<Vals<'a>>> {
+    stacked_col_named(groups, name, sizes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn match_inputs_with_cells(
     st: SEXP,
     groups: SEXP,
@@ -1925,61 +2616,47 @@ fn match_inputs_with_cells(
     names: &[&[u8]],
     rels: &[SeqRel],
     rels_ov: Option<SEXP>,
+    mv_arg: Option<&MatchView<'_>>,
+    match_rows: Option<&[Option<usize>]>,
 ) -> savvy::Result<Option<Vec<Vals<'static>>>> {
     use std::borrow::Cow;
     use tidyabm_core::sample::NA_INT;
     let needs_match = names.iter().any(|b| !b.starts_with(b"cell_"));
     // SAFETY: reading statics of R's.
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-    let match_data = if needs_match {
-        let Some(mi) = find_str(st, b"match")? else {
-            return Ok(None);
-        };
-        let ms = elt(st, mi);
-        if ms == rapi_nil() {
-            return Ok(None);
+    let owned_mv: Option<MatchView<'_>> = if needs_match && mv_arg.is_none() {
+        match read_match_view(st, None)? {
+            Some(Some(v)) => Some(v),
+            _ => return Ok(None),
         }
-        let (Some(ti), Some(si)) = (find_str(ms, b"match")?, find_str(ms, b"size")?) else {
-            return Ok(None);
+    } else {
+        None
+    };
+    let mv = if needs_match {
+        mv_arg.or(owned_mv.as_ref())
+    } else {
+        None
+    };
+    let match_data = if let Some(mv) = mv {
+        let idx: Cow<'_, [Option<usize>]> = match match_rows {
+            Some(mr) => Cow::Borrowed(mr),
+            None => Cow::Owned(gids.iter().map(|&id| mv.index.get(id)).collect()),
         };
-        let (m, size) = (elt(ms, ti), elt(ms, si));
-        let size = match store::numbers_of::<i32>(size, INTSXP)? {
-            Some(v) if v.len() == 1 => v[0],
-            _ => match store::numbers_of::<f64>(size, rapi::REALSXP)? {
-                Some(v) if v.len() == 1 => v[0] as i32,
-                _ => return Ok(None),
-            },
+        let needs_partner = names.iter().any(|&b| {
+            b == b".partner"
+                || b.starts_with(b"partner_")
+                || rels.iter().any(|r| bytes(r.name) == b)
+        });
+        let partner: Option<Vec<i32>> = if needs_partner {
+            Some(
+                idx.iter()
+                    .map(|r| r.map_or(NA_INT, |r| mv.partner[r]))
+                    .collect(),
+            )
+        } else {
+            None
         };
-        let col =
-            |nm: &[u8]| -> savvy::Result<Option<SEXP>> { Ok(find_str(m, nm)?.map(|j| elt(m, j))) };
-        let (Some(mid), Some(mpart), Some(mrole), Some(mgid)) = (
-            col(b".id")?,
-            col(b".partner")?,
-            col(b".role")?,
-            col(b".group_id")?,
-        ) else {
-            return Ok(None);
-        };
-        let (Some(mid), Some(mpart), Some(mgid)) = (
-            store::numbers_of::<i32>(mid, INTSXP)?,
-            store::numbers_of::<i32>(mpart, INTSXP)?,
-            store::numbers_of::<i32>(mgid, INTSXP)?,
-        ) else {
-            return Ok(None);
-        };
-        // SAFETY: reading a type tag.
-        if unsafe { rapi::TYPEOF(mrole) } != STRSXP {
-            return Ok(None);
-        }
-        let mrole = store::chars_of(mrole)?;
-        let mcost: Option<&[f64]> = match col(b".cost")? {
-            Some(c) => store::numbers_of::<f64>(c, rapi::REALSXP)?,
-            None => None,
-        };
-        let first = IdIndex::new(mid);
-        let idx: Vec<Option<usize>> = gids.iter().map(|&id| first.get(id)).collect();
-        let partner: Vec<i32> = idx.iter().map(|r| r.map_or(NA_INT, |r| mpart[r])).collect();
-        Some((size, mgid, mrole, mcost, idx, partner))
+        Some((mv, idx, partner))
     } else {
         None
     };
@@ -1997,12 +2674,13 @@ fn match_inputs_with_cells(
             out.push(v);
             continue;
         }
-        let (size, mgid, mrole, mcost, ref idx, ref partner) =
+        let (mv, ref idx, ref partner_opt) =
             *match_data.as_ref().ok_or_else(|| bad("match data"))?;
         if let Some(sr) = rels.iter().find(|r| bytes(r.name) == b) {
-            if size != 2 {
+            if mv.size != 2 {
                 return Ok(None);
             }
+            let partner = partner_opt.as_ref().ok_or_else(|| bad("partner"))?;
             let rels_s = match rels_ov {
                 Some(rs) => rs,
                 None => match find_str(st, b"relations")? {
@@ -2057,7 +2735,7 @@ fn match_inputs_with_cells(
                     return Ok(None);
                 };
                 let csexp = elt(edges, ci);
-                if !all_bare(&[csexp])? {
+                if !st_all_bare(&[csexp])? {
                     return Ok(None);
                 }
                 let Some(ev) = expr::vals_of(csexp, false)? else {
@@ -2081,18 +2759,24 @@ fn match_inputs_with_cells(
             continue;
         }
         out.push(match b {
-            b".partner" => Vals::Int(Cow::Owned(partner.clone())),
-            b".group_id" => Vals::Int(Cow::Owned(
-                idx.iter().map(|r| r.map_or(NA_INT, |r| mgid[r])).collect(),
+            b".partner" => Vals::Int(Cow::Owned(
+                partner_opt.as_ref().ok_or_else(|| bad("partner"))?.clone(),
             )),
-            b".role" => Vals::Str(Cow::Owned(
+            b".group_id" => Vals::Int(Cow::Owned(
                 idx.iter()
-                    .map(|r| r.map_or(na_str, |r| mrole[r] as usize))
+                    .map(|r| r.map_or(NA_INT, |r| mv.gid[r]))
                     .collect(),
             )),
+            b".role" => Vals::Str(Cow::Owned(if mv.role.is_empty() {
+                vec![na_str; gids.len()]
+            } else {
+                idx.iter()
+                    .map(|r| r.map_or(na_str, |r| mv.role[r] as usize))
+                    .collect()
+            })),
             b".cost" => Vals::Dbl(Cow::Owned(
                 idx.iter()
-                    .map(|r| match (r, mcost) {
+                    .map(|r| match (r, mv.cost) {
                         (Some(r), Some(mc)) => mc[*r],
                         _ => na_real,
                     })
@@ -2102,9 +2786,10 @@ fn match_inputs_with_cells(
                 let Some(c) = b.strip_prefix(b"partner_") else {
                     return Ok(None);
                 };
-                if size != 2 {
+                if mv.size != 2 {
                     return Ok(None);
                 }
+                let partner = partner_opt.as_ref().ok_or_else(|| bad("partner"))?;
                 if stack.is_none() {
                     let sizes: Vec<usize> = (0..len(groups))
                         .map(|k| rows(elt(groups, k)).unwrap_or(0))
@@ -2155,7 +2840,7 @@ fn stacked_col<'a>(groups: SEXP, name: SEXP) -> savvy::Result<Option<Vals<'a>>> 
         };
         parts.push(elt(g, j));
     }
-    if !all_bare(&parts)? {
+    if !st_all_bare(&parts)? {
         return Ok(None);
     }
     if ng == 1 {
@@ -2171,16 +2856,27 @@ fn stacked_col<'a>(groups: SEXP, name: SEXP) -> savvy::Result<Option<Vals<'a>>> 
 /// Column `name` of every group stacked as `vctrs::vec_rbind()` stacks it: `NA`
 /// for a group that lacks it. `None` (decline) when no group has it, the groups
 /// hold it in different types, or a column has attributes.
-fn stacked_pad(groups: SEXP, name: SEXP, sizes: &[usize]) -> savvy::Result<Option<Vals<'static>>> {
+fn stacked_pad<'a>(groups: SEXP, name: SEXP, sizes: &[usize]) -> savvy::Result<Option<Vals<'a>>> {
     use std::borrow::Cow;
     let ng = len(groups);
+    if ng == 1 {
+        let g = elt(groups, 0);
+        let Some(j) = find(names_of(g)?, name) else {
+            return Ok(None);
+        };
+        let col = elt(g, j);
+        if !st_all_bare(&[col])? {
+            return Ok(None);
+        }
+        return expr::vals_of(col, false);
+    }
     let mut parts: Vec<Option<SEXP>> = Vec::with_capacity(ng);
     for k in 0..ng {
         let g = elt(groups, k);
         parts.push(find(names_of(g)?, name).map(|j| elt(g, j)));
     }
     let present: Vec<SEXP> = parts.iter().flatten().copied().collect();
-    if present.is_empty() || !all_bare(&present)? {
+    if present.is_empty() || !st_all_bare(&present)? {
         return Ok(None);
     }
     // SAFETY: reading type tags.
@@ -2191,9 +2887,9 @@ fn stacked_pad(groups: SEXP, name: SEXP, sizes: &[usize]) -> savvy::Result<Optio
     }
     // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-    let mut out: Option<Vals<'static>> = None;
+    let mut out: Option<Vals<'a>> = None;
     for (k, p) in parts.iter().enumerate() {
-        let v: Vals<'static> = match p {
+        let v: Vals<'a> = match p {
             Some(x) => match expr::vals_of(*x, false)? {
                 Some(v) => expr::owned(v),
                 None => return Ok(None),
@@ -2232,11 +2928,11 @@ fn stacked_pad(groups: SEXP, name: SEXP, sizes: &[usize]) -> savvy::Result<Optio
 
 /// [`stacked_pad`] of the column named `name` (ASCII); `None` when no group
 /// has it (or as `stacked_pad` declines).
-fn stacked_col_named(
+fn stacked_col_named<'a>(
     groups: SEXP,
     name: &[u8],
     sizes: &[usize],
-) -> savvy::Result<Option<Vals<'static>>> {
+) -> savvy::Result<Option<Vals<'a>>> {
     for k in 0..len(groups) {
         let g = elt(groups, k);
         if let Some(c) = names_of(g)?.iter().copied().find(|&c| bytes(c) == name) {
@@ -2335,6 +3031,20 @@ fn entry_inputs<'a>(
     svals: &Option<H>,
     rows: Option<&[usize]>,
 ) -> savvy::Result<Option<Vec<Vals<'a>>>> {
+    entry_inputs_mv(st, groups, g, gp, svals, rows, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn entry_inputs_mv<'a>(
+    st: SEXP,
+    groups: SEXP,
+    g: SEXP,
+    gp: &GroupPlan,
+    svals: &Option<H>,
+    rows: Option<&[usize]>,
+    mv: Option<&MatchView<'_>>,
+    match_rows: Option<&[Option<usize>]>,
+) -> savvy::Result<Option<Vec<Vals<'a>>>> {
     let cn = names_of(g)?;
     let mut xs = Vec::with_capacity(gp.cols.len() + gp.globs.len());
     for &c in &gp.cols {
@@ -2344,7 +3054,7 @@ fn entry_inputs<'a>(
         xs.push(elt(g, j));
     }
     let nc = xs.len();
-    if !read_globals(st, &gp.globs, &mut xs)? || !read_scope(svals, &gp.scope, &mut xs) {
+    if !read_globals(st, &gp.globs, &mut xs)? || !read_scope(svals, &gp.scope, &mut xs)? {
         return Ok(None);
     }
     let Some(mut ins) = inputs(&xs)? else {
@@ -2352,7 +3062,7 @@ fn entry_inputs<'a>(
     };
     if !gp.mcols.is_empty() {
         let mnames: Vec<&[u8]> = gp.mcols.iter().map(|&c| bytes(c)).collect();
-        match match_inputs(st, groups, g, &mnames)? {
+        match match_inputs_rel(st, groups, g, &mnames, &[], None, mv, match_rows)? {
             Some(v) => ins.extend(v),
             None => return Ok(None),
         }
@@ -2393,39 +3103,106 @@ fn rank(v: &Vals) -> u8 {
     }
 }
 
-/// The first position of each id (`match(id, ids)`): a direct table when the
-/// ids are small positive numbers (agent ids are), else a hash map.
-enum IdIndex {
-    Dense(Vec<u32>),
-    Map(std::collections::HashMap<i32, usize>),
+/// The first position of each id (`match(id, ids)`): a shifted dense table when
+/// the span is bounded (`<= 4 * len + 256`), else a power-of-2 open-addressed table.
+pub(super) enum IdIndex {
+    Dense {
+        min: i32,
+        table: Vec<u32>,
+    },
+    Open {
+        mask: usize,
+        keys: Vec<i32>,
+        rows: Vec<u32>,
+    },
 }
 
 impl IdIndex {
-    fn new(ids: &[i32]) -> IdIndex {
-        let max = ids.iter().copied().max().unwrap_or(0);
-        let min = ids.iter().copied().min().unwrap_or(1);
-        if min >= 1 && (max as usize) <= 4 * ids.len() + 1024 {
-            let mut t = vec![u32::MAX; max as usize + 1];
-            for (i, &id) in ids.iter().enumerate().rev() {
-                t[id as usize] = i as u32;
+    pub(super) fn new(ids: &[i32]) -> IdIndex {
+        use tidyabm_core::sample::NA_INT;
+        let mut min = i32::MAX;
+        let mut max = i32::MIN;
+        for &id in ids {
+            if id != NA_INT {
+                if id < min {
+                    min = id;
+                }
+                if id > max {
+                    max = id;
+                }
             }
-            IdIndex::Dense(t)
+        }
+        if min > max {
+            return IdIndex::Dense {
+                min: 0,
+                table: Vec::new(),
+            };
+        }
+        let span = (i64::from(max) - i64::from(min) + 1) as usize;
+        if span <= 4 * ids.len() + 256 {
+            let mut table = vec![u32::MAX; span];
+            for (i, &id) in ids.iter().enumerate().rev() {
+                if id != NA_INT {
+                    table[(i64::from(id) - i64::from(min)) as usize] = i as u32;
+                }
+            }
+            IdIndex::Dense { min, table }
         } else {
-            let mut m = std::collections::HashMap::with_capacity(ids.len());
-            for (i, &id) in ids.iter().enumerate().rev() {
-                m.insert(id, i);
+            let cap = (ids.len().saturating_mul(2)).next_power_of_two().max(16);
+            let mask = cap - 1;
+            let mut keys = vec![NA_INT; cap];
+            let mut rows = vec![0u32; cap];
+            for (i, &id) in ids.iter().enumerate() {
+                if id == NA_INT {
+                    continue;
+                }
+                let mut slot = ((id as u32).wrapping_mul(0x9E37_79B9) as usize) & mask;
+                loop {
+                    let cur = keys[slot];
+                    if cur == NA_INT {
+                        keys[slot] = id;
+                        rows[slot] = i as u32;
+                        break;
+                    }
+                    if cur == id {
+                        break;
+                    }
+                    slot = (slot + 1) & mask;
+                }
             }
-            IdIndex::Map(m)
+            IdIndex::Open { mask, keys, rows }
         }
     }
-    fn get(&self, id: i32) -> Option<usize> {
+    pub(super) fn get(&self, id: i32) -> Option<usize> {
+        use tidyabm_core::sample::NA_INT;
+        if id == NA_INT {
+            return None;
+        }
         match self {
-            IdIndex::Dense(t) => usize::try_from(id)
-                .ok()
-                .and_then(|k| t.get(k))
-                .filter(|&&v| v != u32::MAX)
-                .map(|&v| v as usize),
-            IdIndex::Map(m) => m.get(&id).copied(),
+            IdIndex::Dense { min, table } => {
+                if id < *min {
+                    return None;
+                }
+                let k = (i64::from(id) - i64::from(*min)) as usize;
+                table
+                    .get(k)
+                    .copied()
+                    .filter(|&v| v != u32::MAX)
+                    .map(|v| v as usize)
+            }
+            IdIndex::Open { mask, keys, rows } => {
+                let mut slot = ((id as u32).wrapping_mul(0x9E37_79B9) as usize) & mask;
+                loop {
+                    let cur = keys[slot];
+                    if cur == id {
+                        return Some(rows[slot] as usize);
+                    }
+                    if cur == NA_INT {
+                        return None;
+                    }
+                    slot = (slot + 1) & mask;
+                }
+            }
         }
     }
 }
@@ -2477,7 +3254,7 @@ fn slice_tibble(x: SEXP, keep: &[bool]) -> savvy::Result<Option<H>> {
     }
     let ncol = len(x);
     let cols: Vec<SEXP> = (0..ncol).map(|j| elt(x, j)).collect();
-    if !all_bare(&cols)? {
+    if !st_all_bare(&cols)? {
         return Ok(None);
     }
     let rows: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
@@ -2521,10 +3298,28 @@ fn tbl_frame(o: SEXP, cn: &[SEXP], all_n: usize) -> savvy::Result<H> {
     use tidyabm_core::sample::NA_INT;
     let cnp = cn.as_ptr();
     let ncol = cn.len();
+    let rn_sym = cached_sym(|s| s.row_names_sym.get(), c"row.names")?;
+    let cl_sym = cached_sym(|s| s.class_sym.get(), c"class")?;
+    let cl_vec = if let Some(c) = active_sym(|s| s.tbl_class.get()) {
+        Sexps::Borrowed(c)
+    } else {
+        // SAFETY: main thread; `cl` protected while filled and kept immediately.
+        Sexps::Owned(unsafe {
+            build(|| {
+                let cl = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 3));
+                for (q, s) in [c"tbl_df", c"tbl", c"data.frame"].iter().enumerate() {
+                    rapi::SET_STRING_ELT(cl, q as isize, rapi::Rf_mkChar(s.as_ptr()));
+                }
+                rapi::Rf_unprotect(1);
+                cl
+            })
+        }?)
+    };
+    let (rns, cls, clv) = (rn_sym.get(), cl_sym.get(), cl_vec.get());
     // SAFETY: main thread; `o` is protected by the caller, `cnp` points at the
-    // group's names (CHARSXPs kept by the group); the frame, its names, row
-    // names and class are protected while built; the frame is kept before
-    // anything else allocates.
+    // group's names (CHARSXPs kept by the group), `rns`/`cls`/`clv` are kept;
+    // the frame, its names and row names are protected while built; the frame
+    // is kept before anything else allocates.
     unsafe {
         build(move || {
             let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, ncol as isize));
@@ -2540,13 +3335,9 @@ fn tbl_frame(o: SEXP, cn: &[SEXP], all_n: usize) -> savvy::Result<H> {
             let rp = rapi::DATAPTR_OR_NULL(rn) as *mut i32;
             *rp = NA_INT;
             *rp.add(1) = -(all_n as i32);
-            rapi::Rf_setAttrib(y, rapi::Rf_install(c"row.names".as_ptr()), rn);
-            let cl = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 3));
-            for (q, s) in [c"tbl_df", c"tbl", c"data.frame"].iter().enumerate() {
-                rapi::SET_STRING_ELT(cl, q as isize, rapi::Rf_mkChar(s.as_ptr()));
-            }
-            rapi::Rf_setAttrib(y, rapi::Rf_install(c"class".as_ptr()), cl);
-            rapi::Rf_unprotect(4);
+            rapi::Rf_setAttrib(y, rns, rn);
+            rapi::Rf_setAttrib(y, cls, clv);
+            rapi::Rf_unprotect(3);
             y
         })
     }
@@ -2606,14 +3397,14 @@ fn ids_are_rows<'a>(groups: SEXP) -> savvy::Result<RowIds<'a>> {
     Ok(Some((n, out)))
 }
 
-fn exec(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
+fn exec(plan: &Plan, st: SEXP, cur_match: Option<&NativeMatch>) -> savvy::Result<Option<H>> {
     if let Some(nb) = &plan.nb {
         return exec_nb(plan, nb, st);
     }
     if plan.pairs.is_some() {
         exec_pairs(plan, st)
     } else if plan.link.is_some() {
-        exec_link(plan, st)
+        exec_link(plan, st, cur_match)
     } else if plan.nbv.is_some() {
         exec_nb_view(plan, st)
     } else if plan.draw.is_some() {
@@ -2623,15 +3414,15 @@ fn exec(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     } else if plan.gby.is_some() {
         exec_global_by(plan, st)
     } else if plan.seq.is_some() {
-        exec_seq(plan, st)
+        exec_seq(plan, st, cur_match)
     } else if plan.tell.is_some() {
-        exec_tell(plan, st)
+        exec_tell(plan, st, cur_match)
     } else if plan.mv.is_some() {
         exec_move(plan, st)
     } else if plan.birth.is_some() {
-        exec_birth(plan, st)
+        exec_birth(plan, st, cur_match)
     } else if plan.death.is_some() {
-        exec_death(plan, st)
+        exec_death(plan, st, cur_match)
     } else if plan.mt.is_some() {
         exec_match(plan, st)
     } else if plan.nbw.is_some() {
@@ -2643,7 +3434,7 @@ fn exec(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     } else if plan.global {
         exec_global(plan, st, false)
     } else {
-        exec_rules(plan, st)
+        exec_rules(plan, st, cur_match)
     }
 }
 
@@ -2683,7 +3474,7 @@ fn stack_ticks(pieces: SEXP, ticks: &[i32]) -> savvy::Result<Option<H>> {
             let Some(r) = rows(g) else { return Ok(None) };
             total += r;
             let cols: Vec<SEXP> = (0..len(g)).map(|j| elt(g, j)).collect();
-            if !all_bare(&cols)? {
+            if !st_all_bare(&cols)? {
                 return Ok(None);
             }
             for (j, &nm) in names_of(g)?.iter().enumerate() {
@@ -2830,7 +3621,7 @@ fn stack_ticks(pieces: SEXP, ticks: &[i32]) -> savvy::Result<Option<H>> {
 fn rs_native_exec(desc: Sexp, state: Sexp) -> savvy::Result<Sexp> {
     run(|| {
         let plan = parse_plan(keep(desc.0)?)?;
-        match exec(&plan, state.0)? {
+        match exec(&plan, state.0, None)? {
             Some(h) => Ok(Sexp(h.get())),
             None => Ok(NullSexp.into()),
         }
@@ -2865,7 +3656,7 @@ enum Slot {
 #[savvy]
 pub struct RunLoop {
     kinds: Vec<i32>,
-    slots: Vec<Slot>,
+    slots: Vec<[Slot; 2]>,
     prep: H,
     seg: H,
     tick: H,
@@ -2895,6 +3686,17 @@ pub struct RunLoop {
     begin_of: Vec<usize>,
     passes: Vec<i64>,
     stash: Vec<Option<H>>,
+    stash_match: Vec<Option<NativeMatch>>,
+    cur_match: Option<NativeMatch>,
+    key_buf: Vec<usize>,
+    base_key_len: usize,
+    syms: PreInterned,
+}
+
+enum StepOutcome {
+    Decline,
+    SameState,
+    NewState(H),
 }
 
 impl RunLoop {
@@ -2907,24 +3709,41 @@ impl RunLoop {
         unsafe { rapi::protect(move || rapi::Rf_defineVar(sym, x, env)) }
     }
 
+    /// Materialize `self.cur_match` into `st$match` before an R callback runs.
+    fn materialize_match(&mut self, st: SEXP, clear_cur: bool) -> savvy::Result<Option<H>> {
+        let m_sexp = if clear_cur {
+            let Some(mut nm) = self.cur_match.take() else {
+                return Ok(None);
+            };
+            nm.r_object()?
+        } else {
+            let Some(ref mut nm) = self.cur_match else {
+                return Ok(None);
+            };
+            nm.r_object()?
+        };
+        let key = cached_char(|s| s.match_ch.get(), c"match")?;
+        Ok(Some(set_named(st, key.get(), m_sexp)?))
+    }
+
     /// Bind the current `.Random.seed` (`NULL` when there is none) as `saved` in the
     /// context environment, where `seg()` restores it from after a decline. The
     /// object itself, not a copy: R's generator writes a new one when it draws.
     fn save_seed(&self) -> savvy::Result<()> {
         let env = self.ctx.get();
-        // SAFETY: main thread; `env` kept; install and defineVar may allocate,
-        // hence `protect`; the seed is reachable from the global environment.
+        let (seed_sym, saved_sym) = (self.syms.seed_sym.get(), self.syms.saved_sym.get());
+        // SAFETY: main thread; `env`, `seed_sym`, `saved_sym` kept; eval/defineVar
+        // may allocate, hence `protect`; the seed is reachable from R_GlobalEnv.
         unsafe {
             rapi::protect(move || {
-                let sym = rapi::Rf_install(c".Random.seed".as_ptr());
                 let g = rapi::R_GlobalEnv;
                 // (evaluating the symbol: `Rf_findVarInFrame()` is not API)
-                let v = if rapi::R_existsVarInFrame(g, sym) != 0 {
-                    rapi::Rf_eval(sym, g)
+                let v = if rapi::R_existsVarInFrame(g, seed_sym) != 0 {
+                    rapi::Rf_eval(seed_sym, g)
                 } else {
                     rapi::R_NilValue
                 };
-                rapi::Rf_defineVar(rapi::Rf_install(c"saved".as_ptr()), v, env);
+                rapi::Rf_defineVar(saved_sym, v, env);
             })
         }
     }
@@ -2936,81 +3755,168 @@ impl RunLoop {
         unsafe { eval_r(f, ints) }
     }
 
-    fn try_native(&mut self, i: usize, st: SEXP) -> savvy::Result<Option<H>> {
+    fn try_native(
+        &mut self,
+        i: usize,
+        st: SEXP,
+        ctx_st: &mut SEXP,
+        schema_dirty: &mut bool,
+    ) -> savvy::Result<StepOutcome> {
         self.saved = false;
-        let Some(base_key) = schema_key(st)? else {
-            return Ok(None);
-        };
-        let mut key = base_key.clone();
-        let nb_by_edge =
-            self.kinds[i] == 3 && !matches!(&self.slots[i], Slot::Ready(_, p) if p.nbv.is_some());
+        if *schema_dirty {
+            if !fill_schema_key(st, &mut self.key_buf)? {
+                return Ok(StepOutcome::Decline);
+            }
+            self.base_key_len = self.key_buf.len();
+            *schema_dirty = false;
+        } else {
+            self.key_buf.truncate(self.base_key_len);
+        }
+        let base_len = self.base_key_len;
+        let has_nbv = self.kinds[i] == 3
+            && self.slots[i].iter().any(|s| {
+                matches!(s, Slot::Ready(k, p) if p.nbv.is_some() && k.as_slice() == &self.key_buf[..base_len])
+            });
+        let nb_by_edge = self.kinds[i] == 3 && !has_nbv;
         if nb_by_edge {
             // a neighbour index is built for these edges and this many agents
             let s = st;
             let edges = find_str(s, b"edges")?.map_or(0, |e| elt(s, e) as usize);
             let sp_edges = find_str(s, b"space_edges")?.map_or(0, |e| elt(s, e) as usize);
-            let gs = find_str(s, b"groups")?.map_or(rapi_nil(), |g| elt(s, g));
+            let gs = find_str(s, b"groups")?.map_or_else(rapi_nil, |g| elt(s, g));
             let n: usize = (0..len(gs)).map(|k| rows(elt(gs, k)).unwrap_or(0)).sum();
-            key.extend([edges, sp_edges, n]);
+            self.key_buf.extend([edges, sp_edges, n]);
         }
-        let stale = match &self.slots[i] {
-            Slot::Never => return Ok(None),
-            Slot::Fresh => true,
-            Slot::Skip(k) | Slot::Ready(k, _) => *k != key,
+        let slot_hit = |s: &Slot, key: &[usize]| -> bool {
+            matches!(s, Slot::Skip(k) | Slot::Ready(k, _) if k.as_slice() == key)
+        };
+        if matches!(self.slots[i][0], Slot::Never) {
+            return Ok(StepOutcome::Decline);
+        }
+        let stale = if slot_hit(&self.slots[i][0], &self.key_buf) {
+            false
+        } else if slot_hit(&self.slots[i][1], &self.key_buf) {
+            self.slots[i].swap(0, 1);
+            false
+        } else {
+            true
         };
         if stale {
+            let full_key = self.key_buf.clone();
+            let base_key = self.key_buf[..base_len].to_vec();
             self.stats[2] += 1;
+            if *ctx_st != st {
+                self.put(st)?;
+                *ctx_st = st;
+            }
             let d = call_r(&self.prep, &[i as i32 + 1])?;
             let x = d.get();
             // SAFETY: reading a type tag.
             let t = unsafe { rapi::TYPEOF(x) };
-            self.slots[i] = if t == rapi::LGLSXP {
-                Slot::Never
-            } else if t == VECSXP {
-                let p = parse_plan(d)?;
-                let store_key = if p.nbv.is_some() { base_key } else { key };
-                Slot::Ready(store_key, Box::new(p))
+            if t == rapi::LGLSXP {
+                self.slots[i][0] = Slot::Never;
             } else {
-                Slot::Skip(key)
-            };
+                let new_slot = if t == VECSXP {
+                    let p = parse_plan(d)?;
+                    let store_key = if p.nbv.is_some() { base_key } else { full_key };
+                    Slot::Ready(store_key, Box::new(p))
+                } else {
+                    Slot::Skip(full_key)
+                };
+                let old0 = std::mem::replace(&mut self.slots[i][0], new_slot);
+                if !matches!(old0, Slot::Fresh | Slot::Never) {
+                    self.slots[i][1] = old0;
+                }
+            }
         }
-        let Slot::Ready(_, plan) = &self.slots[i] else {
-            return Ok(None);
+        let Slot::Ready(_, plan) = &self.slots[i][0] else {
+            return Ok(StepOutcome::Decline);
         };
         if plan.draws {
             self.save_seed()?;
             self.saved = true;
         }
-        let out = exec(plan, st)?;
-        self.stats[if out.is_some() { 0 } else { 1 }] += 1;
-        if out.is_some() {
-            self.declines[i] = 0;
-        } else {
-            // a step that keeps declining for this schema is left to R until the
-            // schema changes: each attempt costs its inputs' checks for nothing
-            self.declines[i] += 1;
-            if self.declines[i] >= DECLINES_BEFORE_SKIP {
-                self.declines[i] = 0;
-                if let Slot::Ready(k, _) = &self.slots[i] {
-                    self.slots[i] = Slot::Skip(k.clone());
+        if plan.mt.is_some() {
+            return match match_step::exec_match_native(plan, st)? {
+                Some(nm) => {
+                    self.stats[0] += 1;
+                    self.declines[i] = 0;
+                    self.cur_match = Some(nm);
+                    let had_r_match =
+                        find_str(st, b"match")?.is_some_and(|mi| elt(st, mi) != rapi_nil());
+                    if had_r_match {
+                        Ok(StepOutcome::NewState(without(st, b"match")?))
+                    } else {
+                        Ok(StepOutcome::SameState)
+                    }
                 }
+                None => {
+                    self.stats[1] += 1;
+                    self.declines[i] += 1;
+                    if self.declines[i] >= DECLINES_BEFORE_SKIP {
+                        self.declines[i] = 0;
+                        if let Slot::Ready(k, _) = &self.slots[i][0] {
+                            self.slots[i][0] = Slot::Skip(k.clone());
+                        }
+                    }
+                    Ok(StepOutcome::Decline)
+                }
+            };
+        }
+        let out = exec(plan, st, self.cur_match.as_ref())?;
+        self.stats[if out.is_some() { 0 } else { 1 }] += 1;
+        match out {
+            Some(h) => {
+                self.declines[i] = 0;
+                if !matches!(self.kinds[i], 7 | 8 | 10) {
+                    *schema_dirty = true;
+                }
+                Ok(StepOutcome::NewState(h))
+            }
+            None => {
+                // a step that keeps declining for this schema is left to R until the
+                // schema changes: each attempt costs its inputs' checks for nothing
+                self.declines[i] += 1;
+                if self.declines[i] >= DECLINES_BEFORE_SKIP {
+                    self.declines[i] = 0;
+                    if let Slot::Ready(k, _) = &self.slots[i][0] {
+                        self.slots[i][0] = Slot::Skip(k.clone());
+                    }
+                }
+                Ok(StepOutcome::Decline)
             }
         }
-        Ok(out)
     }
 
     /// The measures (`k = 0`) or checks (`k = 1`) of the state natively: a list
     /// of their values, or `None` (not native for this schema, or declined).
-    fn try_tick(&mut self, k: usize, st: SEXP) -> savvy::Result<Option<H>> {
-        let Some(key) = schema_key(st)? else {
-            return Ok(None);
-        };
+    fn try_tick(
+        &mut self,
+        k: usize,
+        st: SEXP,
+        ctx_st: &mut SEXP,
+        schema_dirty: &mut bool,
+    ) -> savvy::Result<Option<H>> {
+        if *schema_dirty {
+            if !fill_schema_key(st, &mut self.key_buf)? {
+                return Ok(None);
+            }
+            self.base_key_len = self.key_buf.len();
+            *schema_dirty = false;
+        } else {
+            self.key_buf.truncate(self.base_key_len);
+        }
         let stale = match &self.mslots[k] {
             Slot::Never => return Ok(None),
             Slot::Fresh => true,
-            Slot::Skip(kk) | Slot::Ready(kk, _) => *kk != key,
+            Slot::Skip(kk) | Slot::Ready(kk, _) => kk.as_slice() != self.key_buf.as_slice(),
         };
         if stale {
+            let key = self.key_buf.clone();
+            if *ctx_st != st {
+                self.put(st)?;
+                *ctx_st = st;
+            }
             let d = call_r(&self.mprep, &[k as i32 + 1])?;
             // SAFETY: reading a type tag.
             let t = unsafe { rapi::TYPEOF(d.get()) };
@@ -3047,31 +3953,65 @@ impl RunLoop {
     /// Block end `i`'s `until` on `st`: natively (a value-only program
     /// compiled per schema in `slots[i]`) when it gives one logical, else from
     /// the R callback ([repeat_until()], which raises R's errors).
-    fn until_met(&mut self, i: usize, st: SEXP) -> savvy::Result<bool> {
+    fn until_met(
+        &mut self,
+        i: usize,
+        cur_st: &mut H,
+        ctx_st: &mut SEXP,
+        schema_dirty: &mut bool,
+    ) -> savvy::Result<bool> {
+        let st = cur_st.get();
         let one_true = |x: SEXP| -> Option<bool> {
             // SAFETY: reading a type tag, then a logical of length 1.
             (unsafe { rapi::TYPEOF(x) } == rapi::LGLSXP && len(x) == 1)
                 .then(|| unsafe { *rapi::LOGICAL_RO(x) } == 1)
         };
-        if let Some(key) = schema_key(st)? {
-            let stale = match &self.slots[i] {
-                Slot::Never => false,
-                Slot::Fresh => true,
-                Slot::Skip(k) | Slot::Ready(k, _) => *k != key,
+        if *schema_dirty {
+            if fill_schema_key(st, &mut self.key_buf)? {
+                self.base_key_len = self.key_buf.len();
+                *schema_dirty = false;
+            }
+        } else {
+            self.key_buf.truncate(self.base_key_len);
+        }
+        if !*schema_dirty {
+            let slot_hit = |s: &Slot, key: &[usize]| -> bool {
+                matches!(s, Slot::Skip(k) | Slot::Ready(k, _) if k.as_slice() == key)
+            };
+            let stale = if matches!(self.slots[i][0], Slot::Never)
+                || slot_hit(&self.slots[i][0], &self.key_buf)
+            {
+                false
+            } else if slot_hit(&self.slots[i][1], &self.key_buf) {
+                self.slots[i].swap(0, 1);
+                false
+            } else {
+                true
             };
             if stale {
+                let key = self.key_buf.clone();
+                if *ctx_st != st {
+                    self.put(st)?;
+                    *ctx_st = st;
+                }
                 let d = call_r(&self.prep, &[i as i32 + 1])?;
                 // SAFETY: reading a type tag.
                 let t = unsafe { rapi::TYPEOF(d.get()) };
-                self.slots[i] = if t == rapi::LGLSXP {
-                    Slot::Never
-                } else if t == VECSXP {
-                    Slot::Ready(key, Box::new(parse_plan(d)?))
+                if t == rapi::LGLSXP {
+                    self.slots[i][0] = Slot::Never;
                 } else {
-                    Slot::Skip(key)
-                };
+                    let new_slot = if t == VECSXP {
+                        Slot::Ready(key, Box::new(parse_plan(d)?))
+                    } else {
+                        Slot::Skip(key)
+                    };
+                    let old0 = std::mem::replace(&mut self.slots[i][0], new_slot);
+                    if !matches!(old0, Slot::Fresh | Slot::Never) {
+                        self.slots[i][1] = old0;
+                    }
+                }
             }
-            if let Slot::Ready(_, plan) = &self.slots[i] {
+            if let Slot::Ready(_, plan) = &self.slots[i][0] {
                 if let Some(v) = exec_global(plan, st, true)? {
                     if len(v.get()) == 1 {
                         // (`NA` is not met: `isTRUE()`)
@@ -3082,12 +4022,19 @@ impl RunLoop {
                 }
             }
         }
+        if let Some(h) = self.materialize_match(st, false)? {
+            *cur_st = h;
+        }
+        if *ctx_st != cur_st.get() {
+            self.put(cur_st.get())?;
+            *ctx_st = cur_st.get();
+        }
         let r = call_r(&self.until, &[i as i32 + 1])?;
         Ok(one_true(r.get()) == Some(true))
     }
 
     fn native_now(&self, i: usize) -> bool {
-        self.kinds[i] != 0 && !matches!(self.slots[i], Slot::Never)
+        self.kinds[i] != 0 && !matches!(self.slots[i][0], Slot::Never)
     }
 }
 
@@ -3112,6 +4059,7 @@ impl RunLoop {
             let st_sym = unsafe {
                 rapi::protect_value(rapi::R_NilValue, || rapi::Rf_install(c"st".as_ptr()))
             }?;
+            let syms = PreInterned::new()?;
             let kinds = kinds.as_slice().to_vec();
             let n_steps = kinds.len();
             // each block end's begin (blocks nest)
@@ -3134,7 +4082,9 @@ impl RunLoop {
                 begin_of,
                 passes: vec![0; n_steps],
                 stash: (0..n_steps).map(|_| None).collect(),
-                slots: kinds.iter().map(|_| Slot::Fresh).collect(),
+                stash_match: (0..n_steps).map(|_| None).collect(),
+                cur_match: None,
+                slots: kinds.iter().map(|_| [Slot::Fresh, Slot::Fresh]).collect(),
                 kinds,
                 prep: keep(prep.0)?,
                 seg: keep(seg.0)?,
@@ -3148,7 +4098,47 @@ impl RunLoop {
                 mslots: vec![Slot::Fresh, Slot::Fresh, Slot::Fresh],
                 times: vec![0.0; n_steps],
                 timing: std::env::var_os("TIDYABM_RUST_TIMING").is_some(),
+                key_buf: Vec::with_capacity(64),
+                base_key_len: 0,
+                syms,
             })
+        })
+    }
+
+    /// Rebind per-run R callbacks and reset per-run counters, keeping compiled `slots`.
+    fn rebind(
+        &mut self,
+        prep: Sexp,
+        seg: Sexp,
+        tick: Sexp,
+        ctx: Sexp,
+        mprep: Sexp,
+        until: Sexp,
+    ) -> savvy::Result<()> {
+        run(|| {
+            self.prep = keep(prep.0)?;
+            self.seg = keep(seg.0)?;
+            self.tick = keep(tick.0)?;
+            self.ctx = keep(ctx.0)?;
+            self.mprep = keep(mprep.0)?;
+            self.until = keep(until.0)?;
+            self.stats = [0; 4];
+            self.saved = false;
+            self.declines.fill(0);
+            self.passes.fill(0);
+            for s in &mut self.stash {
+                *s = None;
+            }
+            for s in &mut self.stash_match {
+                *s = None;
+            }
+            self.cur_match = None;
+            for s in &mut self.mslots {
+                *s = Slot::Fresh;
+            }
+            self.times.fill(0.0);
+            self.timing = std::env::var_os("TIDYABM_RUST_TIMING").is_some();
+            Ok(())
         })
     }
 
@@ -3163,6 +4153,8 @@ impl RunLoop {
         logs: Sexp,
     ) -> savvy::Result<Sexp> {
         run(|| {
+            let _bare_guard = BareGuard::enter();
+            let _sym_guard = SymGuard::enter(&self.syms);
             // `logs`: the run's globals, measures and recorded-groups lists
             let lg = |k: usize| -> SEXP {
                 // SAFETY: reading a type tag; `logs` is protected by savvy.
@@ -3197,9 +4189,17 @@ impl RunLoop {
             let has_u = has.get(2) == Some(&true);
             let record_globals = has.get(3) == Some(&true);
             let r_close = has.get(4) == Some(&true);
+            self.cur_match = None;
+            for s in &mut self.stash_match {
+                *s = None;
+            }
             self.put(state.0)?;
             let (seg, tick) = (self.seg.get(), self.tick.get());
-            let mut st = self.call_state(tick, &[0, i32::from(ticks > 0)])?;
+            let mut cur_st = keep(self.call_state(tick, &[0, i32::from(ticks > 0)])?)?;
+            let mut ctx_st = cur_st.get();
+            KNOWN_BARE.set(state_is_all_bare(cur_st.get())?);
+            let mut schema_dirty = true;
+            let tick_ch = self.syms.tick_ch.get();
             for t in 1..=ticks {
                 // SAFETY: main thread; `R_CheckUserInterrupt` longjmps on Ctrl-C,
                 // caught by `protect` so Rust frames drop cleanly.
@@ -3209,9 +4209,15 @@ impl RunLoop {
                     let k = self.kinds[i];
                     if k == -1 {
                         // [run_repeat()]: the match standing when the block begins
-                        self.stash[i] = match find_str(st, b"match")? {
-                            Some(mi) if elt(st, mi) != rapi_nil() => Some(keep(elt(st, mi))?),
-                            _ => None,
+                        let st = cur_st.get();
+                        self.stash_match[i] = self.cur_match.take();
+                        self.stash[i] = if self.stash_match[i].is_some() {
+                            None
+                        } else {
+                            match find_str(st, b"match")? {
+                                Some(mi) if elt(st, mi) != rapi_nil() => Some(keep(elt(st, mi))?),
+                                _ => None,
+                            }
                         };
                         self.passes[i] = 0;
                         i += 1;
@@ -3227,7 +4233,9 @@ impl RunLoop {
                         }
                         // `until` is asked after every pass, the last one too
                         let mut stop = self.passes[b] >= v / 2;
-                        if v % 2 == 1 && self.until_met(i, st)? {
+                        if v % 2 == 1
+                            && self.until_met(i, &mut cur_st, &mut ctx_st, &mut schema_dirty)?
+                        {
                             stop = true;
                         }
                         if !stop {
@@ -3235,37 +4243,71 @@ impl RunLoop {
                             continue;
                         }
                         // `state$match <- outer_match`
-                        let s2 = match self.stash[b].take() {
-                            None => without(st, b"match")?,
-                            Some(m) => {
-                                // SAFETY: making the CHARSXP may allocate; kept at once.
-                                let nm =
-                                    unsafe { build(move || rapi::Rf_mkChar(c"match".as_ptr())) }?;
-                                set_named(st, nm.get(), m.get())?
+                        if let Some(nm) = self.stash_match[b].take() {
+                            self.cur_match = Some(nm);
+                            self.stash[b] = None;
+                            if find_str(cur_st.get(), b"match")?
+                                .is_some_and(|mi| elt(cur_st.get(), mi) != rapi_nil())
+                            {
+                                cur_st = without(cur_st.get(), b"match")?;
                             }
-                        };
-                        self.put(s2.get())?;
-                        st = s2.get();
+                        } else {
+                            self.cur_match = None;
+                            match self.stash[b].take() {
+                                Some(m) => {
+                                    cur_st =
+                                        set_named(cur_st.get(), self.syms.match_ch.get(), m.get())?;
+                                }
+                                None => {
+                                    if find_str(cur_st.get(), b"match")?
+                                        .is_some_and(|mi| elt(cur_st.get(), mi) != rapi_nil())
+                                    {
+                                        cur_st = without(cur_st.get(), b"match")?;
+                                    }
+                                }
+                            }
+                        }
                         i += 1;
                         continue;
                     }
                     let t0 = self.timing.then(std::time::Instant::now);
                     if self.native_now(i) {
-                        if let Some(next) = self.try_native(i, st)? {
-                            self.put(next.get())?;
-                            st = next.get();
-                            if let Some(t0) = t0 {
-                                self.times[i] += t0.elapsed().as_secs_f64() * 1e6;
+                        match self.try_native(i, cur_st.get(), &mut ctx_st, &mut schema_dirty)? {
+                            StepOutcome::SameState => {
+                                if let Some(t0) = t0 {
+                                    self.times[i] += t0.elapsed().as_secs_f64() * 1e6;
+                                }
+                                i += 1;
+                                continue;
                             }
-                            i += 1;
-                            continue;
+                            StepOutcome::NewState(next) => {
+                                cur_st = next;
+                                if let Some(t0) = t0 {
+                                    self.times[i] += t0.elapsed().as_secs_f64() * 1e6;
+                                }
+                                i += 1;
+                                continue;
+                            }
+                            StepOutcome::Decline => {}
                         }
                         // declined (or R for this schema): the R path, from the
                         // saved `.Random.seed` if the native attempt could draw
+                        if let Some(h) = self.materialize_match(cur_st.get(), true)? {
+                            cur_st = h;
+                        }
+                        if ctx_st != cur_st.get() {
+                            self.put(cur_st.get())?;
+                        }
                         let restore = self.saved;
                         self.stats[3] += 1;
-                        st = self
-                            .call_state(seg, &[i as i32 + 1, i as i32 + 1, i32::from(restore)])?;
+                        cur_st =
+                            keep(self.call_state(
+                                seg,
+                                &[i as i32 + 1, i as i32 + 1, i32::from(restore)],
+                            )?)?;
+                        ctx_st = cur_st.get();
+                        KNOWN_BARE.set(state_is_all_bare(cur_st.get())?);
+                        schema_dirty = true;
                         if let Some(t0) = t0 {
                             self.times[i] += t0.elapsed().as_secs_f64() * 1e6;
                         }
@@ -3276,8 +4318,17 @@ impl RunLoop {
                     while j + 1 < n && self.kinds[j + 1] >= 0 && !self.native_now(j + 1) {
                         j += 1;
                     }
+                    if let Some(h) = self.materialize_match(cur_st.get(), true)? {
+                        cur_st = h;
+                    }
+                    if ctx_st != cur_st.get() {
+                        self.put(cur_st.get())?;
+                    }
                     self.stats[3] += 1;
-                    st = self.call_state(seg, &[i as i32 + 1, j as i32 + 1, 0])?;
+                    cur_st = keep(self.call_state(seg, &[i as i32 + 1, j as i32 + 1, 0])?)?;
+                    ctx_st = cur_st.get();
+                    KNOWN_BARE.set(state_is_all_bare(cur_st.get())?);
+                    schema_dirty = true;
                     // a run of R steps is booked on its first step
                     if let Some(t0) = t0 {
                         self.times[i] += t0.elapsed().as_secs_f64() * 1e6;
@@ -3285,22 +4336,30 @@ impl RunLoop {
                     i = j + 1;
                 }
                 let stop_now = if has_u {
-                    let nat = match self.try_tick(2, st)? {
-                        Some(v) if len(v.get()) == 1 => {
-                            let x = elt(v.get(), 0);
-                            // SAFETY: reading a type tag, then a logical of length 1.
-                            if unsafe { rapi::TYPEOF(x) } == rapi::LGLSXP && len(x) == 1 {
-                                // SAFETY: as above.
-                                Some(unsafe { *rapi::LOGICAL_RO(x) } == 1)
-                            } else {
-                                None
+                    let nat =
+                        match self.try_tick(2, cur_st.get(), &mut ctx_st, &mut schema_dirty)? {
+                            Some(v) if len(v.get()) == 1 => {
+                                let x = elt(v.get(), 0);
+                                // SAFETY: reading a type tag, then a logical of length 1.
+                                if unsafe { rapi::TYPEOF(x) } == rapi::LGLSXP && len(x) == 1 {
+                                    // SAFETY: as above.
+                                    Some(unsafe { *rapi::LOGICAL_RO(x) } == 1)
+                                } else {
+                                    None
+                                }
                             }
-                        }
-                        _ => None,
-                    };
+                            _ => None,
+                        };
                     match nat {
                         Some(b) => b,
                         None => {
+                            if let Some(h) = self.materialize_match(cur_st.get(), false)? {
+                                cur_st = h;
+                            }
+                            if ctx_st != cur_st.get() {
+                                self.put(cur_st.get())?;
+                                ctx_st = cur_st.get();
+                            }
                             let r = call_r(&self.until, &[0])?;
                             let rv = r.get();
                             // SAFETY: reading a type tag, then a logical of length 1.
@@ -3316,8 +4375,17 @@ impl RunLoop {
                 let keep_now =
                     keep_t.get(t as usize) == Some(&true) || (stop_now && !record_globals);
                 if !glog_ok || need[t as usize] {
-                    st = self.call_state(tick, &[t, next])?;
-                    self.log_groups(keep_now, &slog, t, st)?;
+                    if let Some(h) = self.materialize_match(cur_st.get(), true)? {
+                        cur_st = h;
+                    }
+                    if ctx_st != cur_st.get() {
+                        self.put(cur_st.get())?;
+                    }
+                    cur_st = keep(self.call_state(tick, &[t, next])?)?;
+                    ctx_st = cur_st.get();
+                    KNOWN_BARE.set(state_is_all_bare(cur_st.get())?);
+                    schema_dirty = true;
+                    self.log_groups(keep_now, &slog, t, cur_st.get())?;
                     if stop_now {
                         break;
                     }
@@ -3326,10 +4394,14 @@ impl RunLoop {
                 // FR9b: measures and checks natively; anything else (a decline,
                 // a check that is not TRUE) closes the tick through R, which
                 // computes them itself and raises what it raises
-                let mvals = if has_m { self.try_tick(0, st)? } else { None };
+                let mvals = if has_m {
+                    self.try_tick(0, cur_st.get(), &mut ctx_st, &mut schema_dirty)?
+                } else {
+                    None
+                };
                 let mut native = !has_m || mvals.is_some();
                 if native && has_c {
-                    native = match self.try_tick(1, st)? {
+                    native = match self.try_tick(1, cur_st.get(), &mut ctx_st, &mut schema_dirty)? {
                         Some(c) => (0..len(c.get())).all(|i| {
                             let v = elt(c.get(), i);
                             // SAFETY: reading a type tag, then a logical of length 1.
@@ -3341,16 +4413,33 @@ impl RunLoop {
                     };
                 }
                 if !native {
-                    st = self.call_state(tick, &[t, next])?;
-                    self.log_groups(keep_now, &slog, t, st)?;
+                    if let Some(h) = self.materialize_match(cur_st.get(), true)? {
+                        cur_st = h;
+                    }
+                    if ctx_st != cur_st.get() {
+                        self.put(cur_st.get())?;
+                    }
+                    cur_st = keep(self.call_state(tick, &[t, next])?)?;
+                    ctx_st = cur_st.get();
+                    KNOWN_BARE.set(state_is_all_bare(cur_st.get())?);
+                    schema_dirty = true;
+                    self.log_groups(keep_now, &slog, t, cur_st.get())?;
                     if stop_now {
                         break;
                     }
                     continue;
                 }
                 if r_close {
+                    if let Some(h) = self.materialize_match(cur_st.get(), false)? {
+                        cur_st = h;
+                    }
+                    if ctx_st != cur_st.get() {
+                        self.put(cur_st.get())?;
+                        ctx_st = cur_st.get();
+                    }
                     call_r(&self.tick, &[-t, 0])?;
                 }
+                let st = cur_st.get();
                 self.log_groups(keep_now, &slog, t, st)?;
                 if let Some(m) = &mvals {
                     // SAFETY: main thread; `mlog` is the run's own log list (no
@@ -3365,17 +4454,27 @@ impl RunLoop {
                 // value aliases it), `t <= ticks` is in range, `gl` is protected
                 // by the state.
                 unsafe { rapi::SET_VECTOR_ELT(glog.0, t as isize, gl) };
+                self.cur_match = None;
                 if stop_now {
                     break;
                 }
                 if next > 0 {
-                    let s1 = without(st, b"match")?;
-                    let s2 = set_tick(s1.get(), next)?;
-                    self.put(s2.get())?;
-                    st = s2.get();
+                    let has_r_match =
+                        find_str(st, b"match")?.is_some_and(|mi| elt(st, mi) != rapi_nil());
+                    let s1 = if has_r_match {
+                        Some(without(st, b"match")?)
+                    } else {
+                        None
+                    };
+                    let base = s1.as_ref().map_or(st, |h| h.get());
+                    let tick_idx = find(names_of(base)?, tick_ch);
+                    cur_st = set_tick(base, tick_idx, next)?;
                 }
             }
-            Ok(Sexp(st))
+            if ctx_st != cur_st.get() {
+                self.put(cur_st.get())?;
+            }
+            Ok(Sexp(cur_st.get()))
         })
     }
 

@@ -4,56 +4,32 @@ use super::*;
 /// `write_relation_rule()` + `write_relation()`. Returns `Ok(None)` to decline.
 #[allow(clippy::too_many_arguments)]
 fn write_rel_rule_col(
-    st: SEXP,
     rels_s: SEXP,
     g: SEXP,
     sr: &SeqRel,
     val: &Vals,
     mask: Option<&[bool]>,
     spread_rows: Option<&[usize]>,
+    mv: Option<&MatchView<'_>>,
+    match_rows: Option<&[Option<usize>]>,
 ) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
     use tidyabm_core::sample::NA_INT;
     if bytes(sr.col).is_empty() || rels_s == rapi_nil() {
         return Ok(None);
     }
-    let Some(mi) = find_str(st, b"match")? else {
+    let Some(mv) = mv else {
         return Ok(None);
     };
-    let ms = elt(st, mi);
-    if ms == rapi_nil() {
+    if mv.size != 2 {
         return Ok(None);
     }
-    let (Some(mti), Some(msi)) = (find_str(ms, b"match")?, find_str(ms, b"size")?) else {
-        return Ok(None);
-    };
-    let size = match store::numbers_of::<i32>(elt(ms, msi), INTSXP)? {
-        Some(v) if v.len() == 1 => v[0],
-        _ => match store::numbers_of::<f64>(elt(ms, msi), rapi::REALSXP)? {
-            Some(v) if v.len() == 1 => v[0] as i32,
-            _ => return Ok(None),
-        },
-    };
-    if size != 2 {
-        return Ok(None);
-    }
-    let m = elt(ms, mti);
-    let (Some(midi), Some(mpi)) = (find_str(m, b".id")?, find_str(m, b".partner")?) else {
-        return Ok(None);
-    };
-    let (Some(mid), Some(mpart)) = (
-        store::numbers_of::<i32>(elt(m, midi), INTSXP)?,
-        store::numbers_of::<i32>(elt(m, mpi), INTSXP)?,
-    ) else {
-        return Ok(None);
-    };
     let Some(gidi) = find_str(g, b".id")? else {
         return Ok(None);
     };
     let Some(gids) = store::numbers_of::<i32>(elt(g, gidi), INTSXP)? else {
         return Ok(None);
     };
-    let first = IdIndex::new(mid);
     let mut writes: Vec<(i32, i32, usize)> = Vec::new();
     for (i, &id) in gids.iter().enumerate() {
         if let Some(mk) = mask {
@@ -61,7 +37,11 @@ fn write_rel_rule_col(
                 continue;
             }
         }
-        let pt = first.get(id).map_or(NA_INT, |r| mpart[r]);
+        let mr = match match_rows {
+            Some(mr) => mr[i],
+            None => mv.index.get(id),
+        };
+        let pt = mr.map_or(NA_INT, |r| mv.partner[r]);
         if pt == NA_INT {
             continue;
         }
@@ -112,7 +92,7 @@ fn write_rel_rule_col(
         erows.push(er);
     }
     let csexp = elt(edges, ci);
-    if !all_bare(&[csexp])? {
+    if !st_all_bare(&[csexp])? {
         return Ok(None);
     }
     let Some(old) = expr::vals_of(csexp, false)? else {
@@ -181,56 +161,54 @@ fn write_rel_rule_col(
 
 /// `abm_rules()` natively (the shapes of slice 1's `rk_rules()`): every group's
 /// rules from the start-of-step columns, then the writes. `None` = declined.
-pub(super) fn exec_rules(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
+pub(super) fn exec_rules(
+    plan: &Plan,
+    st: SEXP,
+    cur_match: Option<&NativeMatch>,
+) -> savvy::Result<Option<H>> {
     // a standing match with pairs narrows a match-scope step to the agents it
     // placed (`run_rules()`: rows `!is.na(.group_id)`); elementwise rules give
     // the same values over the whole group, others go to R
-    let mut placed: Option<(IdIndex, Vec<bool>)> = None;
-    if plan.scope_match {
-        if let Some(mi) = find_str(st, b"match")? {
-            let m = elt(st, mi);
-            if m != rapi_nil() {
-                let Some(mm) = find_str(m, b"match")?.map(|i| elt(m, i)) else {
-                    return decline("a match without its table");
-                };
-                if rows(mm).unwrap_or(0) == 0 {
+    let mv_opt: Option<MatchView<'_>> = if plan.scope_match {
+        match read_match_view(st, cur_match)? {
+            None => None,
+            Some(None) => return decline("a match table of another shape"),
+            Some(Some(mv)) => {
+                if mv.id.is_empty() {
                     // Empty standing match with match scope writes nobody.
                     return Ok(Some(keep(st)?));
                 }
-                if rows(mm).unwrap_or(0) > 0 {
-                    // a rule that is not elementwise runs once per pair or group
-                    // (below); one R evaluates would need R's grouping: declined
-                    let r_grouped = plan
+                // a rule that is not elementwise runs once per pair or group
+                // (below); one R evaluates would need R's grouping: declined
+                let r_grouped = plan
+                    .groups
+                    .iter()
+                    .any(|g| g.order.iter().zip(&g.rew).any(|(&o, &e)| o < 0 && !e));
+                if r_grouped
+                    || plan
                         .groups
                         .iter()
-                        .any(|g| g.order.iter().zip(&g.rew).any(|(&o, &e)| o < 0 && !e));
-                    if r_grouped
-                        || plan
-                            .groups
-                            .iter()
-                            .any(|g| !g.ew && g.rew.len() != g.order.len())
-                    {
-                        return decline("a rule that is not elementwise under a standing match");
-                    }
-                    let col = |nm: &[u8]| -> savvy::Result<Option<&[i32]>> {
-                        match find_str(mm, nm)? {
-                            Some(j) => store::numbers_of::<i32>(elt(mm, j), INTSXP),
-                            None => Ok(None),
-                        }
-                    };
-                    let (Some(ids), Some(gid)) = (col(b".id")?, col(b".group_id")?) else {
-                        return decline("a match table of another shape");
-                    };
-                    // match() takes the first row of an id
-                    let placed_ok: Vec<bool> = gid
-                        .iter()
-                        .map(|&g| g != tidyabm_core::sample::NA_INT)
-                        .collect();
-                    placed = Some((IdIndex::new(ids), placed_ok));
+                        .any(|g| !g.ew && g.rew.len() != g.order.len())
+                {
+                    return decline("a rule that is not elementwise under a standing match");
                 }
+                Some(mv)
             }
         }
-    }
+    } else if !plan.rules_rels.is_empty()
+        || plan
+            .groups
+            .iter()
+            .any(|g| g.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_")))
+    {
+        match read_match_view(st, cur_match)? {
+            Some(Some(mv)) => Some(mv),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let placed_active = plan.scope_match && mv_opt.is_some();
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
@@ -257,33 +235,46 @@ pub(super) fn exec_rules(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             continue;
         }
         applied = true;
-        // the rows placed by a standing match (if any)
-        let placed_mask: Option<Vec<bool>> = match &placed {
-            None => None,
-            Some((map, ok)) => {
-                let Some(j) = find_str(g, b".id")? else {
-                    return decline("a group without ids");
-                };
-                let Some(ids) = store::numbers_of::<i32>(elt(g, j), INTSXP)? else {
-                    return decline("ids that are not integers");
-                };
-                let m: Vec<bool> = ids
-                    .iter()
-                    .map(|&id| map.get(id).is_some_and(|r| ok[r]))
-                    .collect();
-                if m.iter().all(|&b| b) {
-                    None
-                } else {
-                    Some(m)
-                }
-            }
-        };
-        // optional row-level `when =`: evaluate over the full group, intersect
-        // with `placed_mask`, skip if empty, narrow inputs when partial
         let when_gp = plan
             .groups
             .iter()
             .find(|w| w.part == 5 && w.name == gp.name);
+        let need_match_rows = mv_opt.is_some()
+            && (placed_active
+                || !plan.rules_rels.is_empty()
+                || gp.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_"))
+                || when_gp
+                    .is_some_and(|w| w.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_"))));
+        let match_rows: Option<Vec<Option<usize>>> = if need_match_rows {
+            let mv = mv_opt.as_ref().expect("mv_opt");
+            let Some(j) = find_str(g, b".id")? else {
+                return decline("a group without ids");
+            };
+            let Some(ids) = store::numbers_of::<i32>(elt(g, j), INTSXP)? else {
+                return decline("ids that are not integers");
+            };
+            Some(ids.iter().map(|&id| mv.index.get(id)).collect())
+        } else {
+            None
+        };
+        // the rows placed by a standing match (if any)
+        let placed_mask: Option<Vec<bool>> = if placed_active {
+            let mv = mv_opt.as_ref().expect("mv_opt");
+            let mr = match_rows.as_ref().expect("match_rows");
+            let m: Vec<bool> = mr
+                .iter()
+                .map(|r| r.is_some_and(|r| mv.gid[r] != tidyabm_core::sample::NA_INT))
+                .collect();
+            if m.iter().all(|&b| b) {
+                None
+            } else {
+                Some(m)
+            }
+        } else {
+            None
+        };
+        // optional row-level `when =`: evaluate over the full group, intersect
+        // with `placed_mask`, skip if empty, narrow inputs when partial
         let narrowed: Option<(Vec<bool>, Vec<usize>)> = if let Some(wgp) = when_gp {
             let wins = if !plan.rules_rels.is_empty() && !wgp.mcols.is_empty() {
                 let cn_w = names_of(g)?;
@@ -297,7 +288,7 @@ pub(super) fn exec_rules(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 if !read_globals(st, &wgp.globs, &mut wxs)? {
                     return decline("a when global not found");
                 }
-                if !read_scope(&svals, &wgp.scope, &mut wxs) {
+                if !read_scope(&svals, &wgp.scope, &mut wxs)? {
                     return decline("a when scope value not found");
                 }
                 let Some(mut ins_w) = inputs(&wxs)? else {
@@ -311,13 +302,25 @@ pub(super) fn exec_rules(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     &mnames,
                     &plan.rules_rels,
                     cur_rels.as_ref().map(|h| h.get()),
+                    mv_opt.as_ref(),
+                    match_rows.as_deref(),
                 )? {
                     Some(v) => ins_w.extend(v),
                     None => return decline("when relation inputs that cannot be built natively"),
                 }
                 ins_w
             } else {
-                let Some(wins) = entry_inputs(st, groups, g, wgp, &svals, None)? else {
+                let Some(wins) = entry_inputs_mv(
+                    st,
+                    groups,
+                    g,
+                    wgp,
+                    &svals,
+                    None,
+                    mv_opt.as_ref(),
+                    match_rows.as_deref(),
+                )?
+                else {
                     return decline("when inputs that cannot be built natively");
                 };
                 wins
@@ -361,7 +364,7 @@ pub(super) fn exec_rules(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if !read_globals(st, &gp.globs, &mut xs)? {
             return decline("a global not found");
         }
-        if !read_scope(&svals, &gp.scope, &mut xs) {
+        if !read_scope(&svals, &gp.scope, &mut xs)? {
             return decline("a formula-environment value not found");
         }
         let Some(mut ins) = inputs(&xs)? else {
@@ -376,6 +379,8 @@ pub(super) fn exec_rules(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 &mnames,
                 &plan.rules_rels,
                 cur_rels.as_ref().map(|h| h.get()),
+                mv_opt.as_ref(),
+                match_rows.as_deref(),
             )? {
                 Some(v) => ins.extend(v),
                 None => return decline("match columns that cannot be built natively"),
@@ -407,14 +412,22 @@ pub(super) fn exec_rules(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         let mut held: Vec<H> = Vec::new();
         // under a standing match, a rule that is not elementwise runs once per
         // `.group_id` (`run_rules()`'s grouped evaluation, as `eval_by_key()`)
-        let pairs_mode = placed.is_some() && gp.rew.iter().any(|&e| !e);
+        let pairs_mode = placed_active && gp.rew.iter().any(|&e| !e);
         if pairs_mode && plan.mixed.is_some() {
             return decline("a mixed step under a standing match");
         }
         let (res, targets): (Vec<Vals>, &[SEXP]) = if pairs_mode {
-            let Some(mut gid) =
-                match_inputs(st, groups, g, &[b".group_id"])?.and_then(|mut v| v.pop())
-            else {
+            let Some(mut gid) = match_inputs_rel(
+                st,
+                groups,
+                g,
+                &[b".group_id"],
+                &[],
+                None,
+                mv_opt.as_ref(),
+                match_rows.as_deref(),
+            )?
+            .and_then(|mut v| v.pop()) else {
                 return decline("no .group_id for a grouped rule");
             };
             if let Some((_, ref active)) = narrowed {
@@ -544,7 +557,16 @@ pub(super) fn exec_rules(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         None => return decline("no relations"),
                     },
                 };
-                match write_rel_rule_col(st, rels_s, g, sr, &v, mask, spread_rows.as_deref())? {
+                match write_rel_rule_col(
+                    rels_s,
+                    g,
+                    sr,
+                    &v,
+                    mask,
+                    spread_rows.as_deref(),
+                    mv_opt.as_ref(),
+                    match_rows.as_deref(),
+                )? {
                     Some(h) => cur_rels = Some(h),
                     None => return decline("relation rule write declined"),
                 }
@@ -561,7 +583,7 @@ pub(super) fn exec_rules(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     let old = match find(cn, group_targets[i]) {
                         Some(j) => {
                             let c = elt(g, j);
-                            if !all_bare(&[c])? {
+                            if !st_all_bare(&[c])? {
                                 return decline("a target column with attributes");
                             }
                             match expr::vals_of(c, false)? {
@@ -679,10 +701,10 @@ pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Re
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
-    if !all_bare(&xs)? {
+    if !st_all_bare(&xs)? {
         return decline("an input that is not a bare vector");
     }
     for &x in &xs[..n_cols] {
@@ -773,12 +795,12 @@ pub(super) fn exec_global_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> 
             .find(|g| g.part == 4)
             .ok_or_else(|| bad("gby scope"))?;
         let mut xs = Vec::new();
-        if !read_scope(&svals, &holder.scope, &mut xs) || xs.len() != 1 {
+        if !read_scope(&svals, &holder.scope, &mut xs)? || xs.len() != 1 {
             return decline("the keys' value not found");
         }
         xs[0]
     };
-    if !all_bare(&[keys_sexp])? {
+    if !st_all_bare(&[keys_sexp])? {
         return decline("keys with attributes");
     }
     let keys = match expr::vals_of(keys_sexp, false)? {
@@ -878,7 +900,7 @@ pub(super) fn exec_global_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> 
         if !read_globals_in(glv, &gp.globs, &mut xs)? {
             return decline("a global not found");
         }
-        if !read_scope(&svals, &gp.scope, &mut xs) {
+        if !read_scope(&svals, &gp.scope, &mut xs)? {
             return decline("a formula-environment value not found");
         }
         let Some(more) = inputs(&xs)? else {
@@ -1074,7 +1096,7 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
     let Some(more) = inputs(&xs)? else {
@@ -1199,7 +1221,7 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 let old = match find(names_of(base)?, t) {
                     Some(j) => {
                         let c = elt(base, j);
-                        if !all_bare(&[c])? {
+                        if !st_all_bare(&[c])? {
                             return decline("a target column with attributes");
                         }
                         match expr::vals_of(c, false)? {

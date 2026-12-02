@@ -79,6 +79,9 @@ lattice_network_spec <- function(type, dims, diagonals, torus, on,
   )
 }
 
+.lattice_cache <- new.env(parent = emptyenv())
+.lattice_edges_cache <- new.env(parent = emptyenv())
+
 #' Turn a lattice spec into its coordinate/neighbour metadata
 #'
 #' Convention: 1-based, row-major, `.id = .x + (.y - 1) * w`, `.y` increases
@@ -91,6 +94,12 @@ build_lattice <- function(spec, group_name) {
   is_1d <- type == "line" || length(dims) == 1L
   torus <- rep_len(if (is.null(spec$torus)) TRUE else as.logical(spec$torus), length(dims))
   diagonals <- if (!is_1d) spec$diagonals %||% TRUE else FALSE
+  key_type <- if (is_1d) "line" else "grid"
+  lkey <- paste(key_type, typeof(dims), paste(dims, collapse = "x"),
+                paste(torus, collapse = ","), diagonals,
+                group_name %||% "", sep = "|")
+  hit <- .lattice_cache[[lkey]]
+  if (!is.null(hit)) return(hit)
 
   if (is_1d) {
     w <- dims[[1]]
@@ -123,14 +132,17 @@ build_lattice <- function(spec, group_name) {
     nb <- lapply(seq_len(ncell), function(i) setdiff(unique(nb[[i]]), i))
   }
 
-  list(
-    type = if (is_1d) "line" else "grid",
+  out <- list(
+    type = key_type,
     dims = dims, torus = if (length(unique(torus)) == 1L) torus[[1]] else torus,
     diagonals = diagonals,
     on = group_name, ncell = ncell,
     x = as.integer(x), y = if (is.null(y)) NULL else as.integer(y),
     nb = nb, dir_nb = dir_nb
   )
+  if (length(.lattice_cache) >= 64L) rm(list = ls(.lattice_cache), envir = .lattice_cache)
+  assign(lkey, out, envir = .lattice_cache)
+  out
 }
 
 #' Each cell's neighbours, in the order of `cols` (one neighbour id per cell
@@ -167,12 +179,26 @@ grid_shift <- function(x, y, dx, dy, w, h, torus_x, torus_y = torus_x) {
 #' The lattice as a from/to edge tibble (undirected, each edge once)
 #' @noRd
 lattice_edges <- function(lat) {
+  ekey <- paste(lat$type, paste(lat$dims, collapse = "x"),
+                paste(rep_len(lat$torus, length(lat$dims)), collapse = ","),
+                isTRUE(lat$diagonals), sep = "|")
+  hit <- .lattice_edges_cache[[ekey]]
+  if (!is.null(hit)) return(hit)
+
   from <- rep(seq_len(lat$ncell), lengths(lat$nb))
   to <- unlist(lat$nb, use.names = FALSE)
-  if (!length(to)) return(tibble::new_tibble(list(from = integer(), to = integer()), nrow = 0L))
-  keep <- from < to
-  tibble::new_tibble(list(from = as.integer(from[keep]), to = as.integer(to[keep])),
-                     nrow = sum(keep))
+  out <- if (!length(to)) {
+    tibble::new_tibble(list(from = integer(), to = integer()), nrow = 0L)
+  } else {
+    keep <- from < to
+    tibble::new_tibble(list(from = as.integer(from[keep]), to = as.integer(to[keep])),
+                       nrow = sum(keep))
+  }
+  if (length(.lattice_edges_cache) >= 64L) {
+    rm(list = ls(.lattice_edges_cache), envir = .lattice_edges_cache)
+  }
+  assign(ekey, out, envir = .lattice_edges_cache)
+  out
 }
 
 # --- setup: build the lattice before the agent columns --------------------
@@ -325,6 +351,7 @@ materialise_lattice_group <- function(spec, group_name, lat, globals) {
 place_on_lattice <- function(g, spec, group_name, lat, wired, globals,
                              call = rlang::caller_env()) {
   n <- nrow(g)
+  trusted_int <- FALSE
   if (!is.null(spec$at)) {
     at_expr <- rlang::quo_get_expr(spec$at)
     if (identical(at_expr, "unique")) {
@@ -336,6 +363,7 @@ place_on_lattice <- function(g, spec, group_name, lat, wired, globals,
         )
       }
       cell <- sample.int(lat$ncell, n, replace = FALSE)
+      trusted_int <- TRUE
     } else {
       # evaluated once, like a column formula: sees the group's own columns, `n`,
       # `dims`, and the wired group's columns (when present).
@@ -356,23 +384,32 @@ place_on_lattice <- function(g, spec, group_name, lat, wired, globals,
     }
   } else {
     cell <- sample.int(lat$ncell, n, replace = TRUE)
+    trusted_int <- TRUE
   }
-  # a cell id is a whole number; `TRUE` or `2.5` is a formula that meant
-  # something else (`which(nest)` rather than `nest`), not a cell
-  if (!is.numeric(cell) || anyNA(cell) || any(cell != round(cell)) ||
-      any(cell < 1L | cell > lat$ncell)) {
-    abm_abort(
-      c("{.arg at} for group {.field {group_name}} must land on a cell.",
-        "x" = "Every value must be a whole number in {.code 1:{lat$ncell}}, with no {.val NA}.",
-        "i" = if (is.logical(cell)) "A logical mask is not a cell id: try {.code which(...)}."),
-      class = "tidyABM_bad_arg", call = call
-    )
+  if (!trusted_int) {
+    # a cell id is a whole number; `TRUE` or `2.5` is a formula that meant
+    # something else (`which(nest)` rather than `nest`), not a cell
+    bad_cell <- if (is.integer(cell)) {
+      anyNA(cell) || any(cell < 1L | cell > lat$ncell)
+    } else {
+      !is.numeric(cell) || anyNA(cell) || any(cell != round(cell)) ||
+        any(cell < 1L | cell > lat$ncell)
+    }
+    if (bad_cell) {
+      abm_abort(
+        c("{.arg at} for group {.field {group_name}} must land on a cell.",
+          "x" = "Every value must be a whole number in {.code 1:{lat$ncell}}, with no {.val NA}.",
+          "i" = if (is.logical(cell)) "A logical mask is not a cell id: try {.code which(...)}."),
+        class = "tidyABM_bad_arg", call = call
+      )
+    }
+    cell <- as.integer(cell)
   }
-  cell <- as.integer(cell)
-  g$.cell <- cell
-  g$.x <- lat$x[cell]
-  if (!is.null(lat$y)) g$.y <- lat$y[cell]
-  g
+  cols <- unclass(g)
+  cols$.cell <- cell
+  cols$.x <- lat$x[cell]
+  if (!is.null(lat$y)) cols$.y <- lat$y[cell]
+  tibble::new_tibble(cols, nrow = n)
 }
 
 #' Re-derive `.x` / `.y` from `.cell` for every group that has one

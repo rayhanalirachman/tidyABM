@@ -433,7 +433,7 @@ pub(super) fn exec_nbw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
     let Some(more) = inputs(&xs)? else {
@@ -567,8 +567,9 @@ pub(super) fn exec_nbw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
 
 /// The cross-product `within` natively ([attribute_view()] then
 /// [neighbour_aggregate()] or `summarise()`): for each focal agent, `within`
-/// over every candidate (or torus-aware spatial cell buckets when `.dist <= r` /
-/// `.dist < r`), then each rule over the candidates kept.
+/// over every candidate (or exact integer grid CSR / torus-aware spatial cell
+/// buckets when `.dist <= r` / `.dist < r`), then each rule over the candidates
+/// kept.
 pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
     use tidyabm_core::sample::NA_INT;
@@ -617,27 +618,27 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             own.push(None);
         }
     }
-    let coord_xy: Option<(Vec<f64>, Option<Vec<f64>>)> = if cp.has_dist {
+    let raw_xy: Option<(Vals<'_>, Option<Vals<'_>>)> = if cp.has_dist {
         let Some(vx) = stacked_col_named(groups, b".x", &sizes)? else {
             return decline("no .x for .dist");
         };
-        let Some(cx) = vals_as_f64(&vx, na_real) else {
+        if matches!(vx, Vals::Str(_)) {
             return decline(".x not numeric for .dist");
-        };
-        let cy = if cp.dims.len() >= 2 {
+        }
+        let vy = if cp.dims.len() >= 2 {
             match stacked_col_named(groups, b".y", &sizes)? {
                 Some(vy) => {
-                    let Some(y) = vals_as_f64(&vy, na_real) else {
+                    if matches!(vy, Vals::Str(_)) {
                         return decline(".y not numeric for .dist");
-                    };
-                    Some(y)
+                    }
+                    Some(vy)
                 }
                 None => None,
             }
         } else {
             None
         };
-        Some((cx, cy))
+        Some((vx, vy))
     } else {
         None
     };
@@ -648,7 +649,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
     let Some(rest) = inputs(&xs)? else {
@@ -656,7 +657,19 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     };
     // SAFETY: the program is kept alive by the plan's descriptor.
     let prog = unsafe { &*gp.prog };
-    // Optional O(N*k) spatial cell bucketing for `.dist <= r` / `.dist < r`
+
+    struct GridCsr {
+        w: usize,
+        h: usize,
+        is_2d: bool,
+        gx: Vec<u32>,
+        gy: Vec<u32>,
+        cell_start: Vec<u32>,
+        cell_items: Vec<u32>,
+        offsets: Vec<(isize, isize, f64)>,
+        /// Per-`dy` contiguous `dx` half-width `(dy, dx_max)` for fast distance-free scanning.
+        row_spans: Vec<(isize, isize)>,
+    }
     struct Buckets {
         r: f64,
         nx_b: usize,
@@ -669,14 +682,51 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         items: Vec<usize>,
     }
     impl Buckets {
+        #[inline(always)]
         fn cell(&self, k: usize) -> &[usize] {
             &self.items[self.start[k]..self.start[k + 1]]
         }
     }
-    let mut buckets: Option<Buckets> = None;
+    enum SpatialIndex {
+        None,
+        Grid(GridCsr),
+        Buckets(Buckets),
+    }
+
+    fn extract_grid_coords(v: &Vals, max_dim: usize) -> Option<Vec<u32>> {
+        let max_i = i32::try_from(max_dim).ok()?;
+        match v {
+            Vals::Int(xs) => {
+                let mut out = Vec::with_capacity(xs.len());
+                for &x in xs.iter() {
+                    if x == NA_INT || x < 1 || x > max_i {
+                        return None;
+                    }
+                    out.push((x - 1) as u32);
+                }
+                Some(out)
+            }
+            Vals::Dbl(xs) => {
+                let max_f = max_dim as f64;
+                let mut out = Vec::with_capacity(xs.len());
+                for &x in xs.iter() {
+                    if !x.is_finite() || x < 1.0 || x > max_f || x.fract() != 0.0 {
+                        return None;
+                    }
+                    out.push((x as usize - 1) as u32);
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
+    let mut spatial = SpatialIndex::None;
+    let mut has_cand_mask = false;
+    let mut coord_xy: Option<(Vec<f64>, Option<Vec<f64>>)> = None;
     let mut neg_radius = false;
     if cp.dist_bucket && n > 64 && (!cp.dist_cand_rest || rest.iter().all(|v| v.len() == 1)) {
-        if let Some((ref cx, ref cy)) = coord_xy {
+        if let Some((ref vx, ref vy)) = raw_xy {
             let rad_idx = 1 + fns.iter().filter(|&&f| f != 0).count();
             let mut rins: Vec<Vals> = Vec::with_capacity(cand.len() + rest.len());
             for _ in 0..cand.len() {
@@ -693,110 +743,259 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     if r < 0.0 {
                         neg_radius = true;
                     } else if !cp.dims.is_empty() {
-                        let is_2d = cp.dims.len() >= 2 && cy.is_some();
-                        let cell_w = r.max(1e-9);
-                        let nx_f = (cp.dims[0] / cell_w).floor();
-                        let ny_f = if is_2d {
-                            (cp.dims[1] / cell_w).floor()
-                        } else {
-                            1.0
-                        };
-                        if nx_f >= 3.0 && (!is_2d || ny_f >= 3.0) {
-                            let cand_mask: Option<Vec<bool>> = if cp.dist_cand_rest {
-                                let mut cins: Vec<Vals> =
-                                    Vec::with_capacity(cand.len() + rest.len());
-                                for c in &cand {
-                                    cins.push(match c {
-                                        Some(v) => match v {
-                                            Vals::Lgl(x) => Vals::Lgl(Cow::Borrowed(&x[..])),
-                                            Vals::Int(x) => Vals::Int(Cow::Borrowed(&x[..])),
-                                            Vals::Dbl(x) => Vals::Dbl(Cow::Borrowed(&x[..])),
-                                            Vals::Str(x) => Vals::Str(Cow::Borrowed(&x[..])),
-                                        },
-                                        None => Vals::Dbl(Cow::Borrowed(&[0.0])),
-                                    });
+                        let is_2d = cp.dims.len() >= 2 && vy.is_some();
+                        let cand_mask: Option<Vec<bool>> = if cp.dist_cand_rest {
+                            let mut cins: Vec<Vals> = Vec::with_capacity(cand.len() + rest.len());
+                            for c in &cand {
+                                cins.push(match c {
+                                    Some(v) => match v {
+                                        Vals::Lgl(x) => Vals::Lgl(Cow::Borrowed(&x[..])),
+                                        Vals::Int(x) => Vals::Int(Cow::Borrowed(&x[..])),
+                                        Vals::Dbl(x) => Vals::Dbl(Cow::Borrowed(&x[..])),
+                                        Vals::Str(x) => Vals::Str(Cow::Borrowed(&x[..])),
+                                    },
+                                    None => Vals::Dbl(Cow::Borrowed(&[0.0])),
+                                });
+                            }
+                            cins.extend(rest.iter().cloned());
+                            let cr = match prog.compute_one(rad_idx + 1, &cins, n)? {
+                                Ok(v) => v,
+                                Err(d) => {
+                                    expr::note_decline(&d);
+                                    return Ok(None);
                                 }
-                                cins.extend(rest.iter().cloned());
-                                let cr = match prog.compute_one(rad_idx + 1, &cins, n)? {
-                                    Ok(v) => v,
-                                    Err(d) => {
-                                        expr::note_decline(&d);
-                                        return Ok(None);
+                            };
+                            match &cr {
+                                Vals::Lgl(x) if x.len() == n => {
+                                    Some(x.iter().map(|&v| v == 1).collect())
+                                }
+                                Vals::Lgl(x) if x.len() == 1 => Some(vec![x[0] == 1; n]),
+                                _ => {
+                                    return decline("a within that is not a condition (R's error)");
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        has_cand_mask = cand_mask.is_some();
+
+                        // 1. Exact integer grid CSR indexing (shift == 1.0 discrete grids/lines)
+                        let mut grid_done = false;
+                        if cp.shift == 1.0
+                            && cp.dims[0] >= 1.0
+                            && cp.dims[0].fract() == 0.0
+                            && cp.dims[0] <= 2_000_000.0
+                            && (!is_2d
+                                || (cp.dims[1] >= 1.0
+                                    && cp.dims[1].fract() == 0.0
+                                    && cp.dims[1] <= 2_000_000.0))
+                        {
+                            let w = cp.dims[0] as usize;
+                            let h = if is_2d { cp.dims[1] as usize } else { 1 };
+                            if let Some(ncell) = w.checked_mul(h) {
+                                let ri_f = r.floor();
+                                let tx = cp.torus.first().copied().unwrap_or(false);
+                                let ty = cp.torus.get(1).copied().unwrap_or(false);
+                                let span_f = 2.0 * ri_f + 1.0;
+                                let stencil_ok = ncell <= 2_000_000
+                                    && (if tx {
+                                        span_f < w as f64
+                                    } else {
+                                        ri_f <= w as f64
+                                    })
+                                    && (!is_2d
+                                        || if ty {
+                                            span_f < h as f64
+                                        } else {
+                                            ri_f <= h as f64
+                                        })
+                                    && (span_f * if is_2d { span_f } else { 1.0 })
+                                        <= (4 * n).max(256) as f64;
+                                if stencil_ok {
+                                    if let Some(gx) = extract_grid_coords(vx, w) {
+                                        let gy_opt = if is_2d {
+                                            vy.as_ref().and_then(|y| extract_grid_coords(y, h))
+                                        } else {
+                                            Some(Vec::new())
+                                        };
+                                        if let Some(gy) = gy_opt {
+                                            let ri = ri_f as isize;
+                                            let mut offsets = if is_2d {
+                                                Vec::with_capacity(
+                                                    ((2 * ri + 1) * (2 * ri + 1)) as usize,
+                                                )
+                                            } else {
+                                                Vec::with_capacity((2 * ri + 1) as usize)
+                                            };
+                                            let mut row_spans = Vec::with_capacity(if is_2d {
+                                                (2 * ri + 1) as usize
+                                            } else {
+                                                1
+                                            });
+                                            if is_2d {
+                                                for dy in -ri..=ri {
+                                                    let dyf = dy.abs() as f64;
+                                                    let dy2 = dyf * dyf;
+                                                    let mut dx_max = -1isize;
+                                                    for dx in -ri..=ri {
+                                                        let dxf = dx.abs() as f64;
+                                                        let d = (dxf * dxf + dy2).sqrt();
+                                                        let hit = if cp.dist_strict {
+                                                            d < r
+                                                        } else {
+                                                            d <= r
+                                                        };
+                                                        if hit {
+                                                            offsets.push((dx, dy, d));
+                                                            if dx > dx_max {
+                                                                dx_max = dx;
+                                                            }
+                                                        }
+                                                    }
+                                                    if dx_max >= 0 {
+                                                        row_spans.push((dy, dx_max));
+                                                    }
+                                                }
+                                            } else {
+                                                let mut dx_max = -1isize;
+                                                for dx in -ri..=ri {
+                                                    let d = dx.abs() as f64;
+                                                    let hit =
+                                                        if cp.dist_strict { d < r } else { d <= r };
+                                                    if hit {
+                                                        offsets.push((dx, 0, d));
+                                                        if dx > dx_max {
+                                                            dx_max = dx;
+                                                        }
+                                                    }
+                                                }
+                                                if dx_max >= 0 {
+                                                    row_spans.push((0, dx_max));
+                                                }
+                                            }
+                                            if offsets.is_empty() {
+                                                return decline("nobody has a neighbour");
+                                            }
+                                            let mut cell_start = vec![0u32; ncell + 1];
+                                            for j in 0..n {
+                                                if cand_mask.as_ref().is_some_and(|m| !m[j]) {
+                                                    continue;
+                                                }
+                                                let c = gx[j] as usize
+                                                    + if is_2d { gy[j] as usize * w } else { 0 };
+                                                cell_start[c + 1] += 1;
+                                            }
+                                            for c in 0..ncell {
+                                                cell_start[c + 1] += cell_start[c];
+                                            }
+                                            let mut fill = cell_start.clone();
+                                            let mut cell_items =
+                                                vec![0u32; cell_start[ncell] as usize];
+                                            for j in 0..n {
+                                                if cand_mask.as_ref().is_some_and(|m| !m[j]) {
+                                                    continue;
+                                                }
+                                                let c = gx[j] as usize
+                                                    + if is_2d { gy[j] as usize * w } else { 0 };
+                                                let pos = fill[c] as usize;
+                                                cell_items[pos] = j as u32;
+                                                fill[c] = (pos + 1) as u32;
+                                            }
+                                            spatial = SpatialIndex::Grid(GridCsr {
+                                                w,
+                                                h,
+                                                is_2d,
+                                                gx,
+                                                gy,
+                                                cell_start,
+                                                cell_items,
+                                                offsets,
+                                                row_spans,
+                                            });
+                                            grid_done = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. General spatial cell buckets
+                        if !grid_done {
+                            let cell_w = r.max(1e-9);
+                            let nx_f = (cp.dims[0] / cell_w).floor();
+                            let ny_f = if is_2d {
+                                (cp.dims[1] / cell_w).floor()
+                            } else {
+                                1.0
+                            };
+                            if nx_f >= 3.0 && (!is_2d || ny_f >= 3.0) {
+                                let cx = vals_as_f64(vx, na_real).ok_or_else(|| bad("bucket x"))?;
+                                let cy = match vy {
+                                    Some(y) => Some(
+                                        vals_as_f64(y, na_real).ok_or_else(|| bad("bucket y"))?,
+                                    ),
+                                    None => None,
+                                };
+                                let nx_b = nx_f.min(256.0) as usize;
+                                let ny_b = if is_2d { ny_f.min(256.0) as usize } else { 1 };
+                                let bx_w = cp.dims[0] / nx_b as f64;
+                                let by_w = if is_2d { cp.dims[1] / ny_b as f64 } else { 1.0 };
+                                let b1d = |v: f64, w: f64, nb: usize| -> Option<usize> {
+                                    if v.is_nan() {
+                                        None
+                                    } else {
+                                        let b = ((v - cp.shift) / w).floor();
+                                        Some((b.clamp(0.0, (nb - 1) as f64)) as usize)
                                     }
                                 };
-                                match &cr {
-                                    Vals::Lgl(x) if x.len() == n => {
-                                        Some(x.iter().map(|&v| v == 1).collect())
-                                    }
-                                    Vals::Lgl(x) if x.len() == 1 => Some(vec![x[0] == 1; n]),
-                                    _ => {
-                                        return decline(
-                                            "a within that is not a condition (R's error)",
-                                        );
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            let nx_b = nx_f.min(256.0) as usize;
-                            let ny_b = if is_2d { ny_f.min(256.0) as usize } else { 1 };
-                            let bx_w = cp.dims[0] / nx_b as f64;
-                            let by_w = if is_2d { cp.dims[1] / ny_b as f64 } else { 1.0 };
-                            let b1d = |v: f64, w: f64, nb: usize| -> Option<usize> {
-                                if v.is_nan() {
-                                    None
+                                let fbx: Vec<Option<usize>> =
+                                    cx.iter().map(|&v| b1d(v, bx_w, nx_b)).collect();
+                                let fby: Vec<Option<usize>> = if is_2d {
+                                    let cy_v = cy.as_ref().ok_or_else(|| bad("bucket y"))?;
+                                    cy_v.iter().map(|&v| b1d(v, by_w, ny_b)).collect()
                                 } else {
-                                    let b = ((v - cp.shift) / w).floor();
-                                    Some((b.clamp(0.0, (nb - 1) as f64)) as usize)
+                                    Vec::new()
+                                };
+                                let bucket_of: Vec<Option<usize>> = (0..n)
+                                    .map(|j| {
+                                        if cand_mask.as_ref().is_some_and(|m| !m[j]) {
+                                            return None;
+                                        }
+                                        let bx = fbx[j]?;
+                                        if is_2d {
+                                            fby[j].map(|by| bx + by * nx_b)
+                                        } else {
+                                            Some(bx)
+                                        }
+                                    })
+                                    .collect();
+                                let mut start = vec![0usize; nx_b * ny_b + 1];
+                                for k in bucket_of.iter().flatten() {
+                                    start[k + 1] += 1;
                                 }
-                            };
-                            let fbx: Vec<Option<usize>> =
-                                cx.iter().map(|&v| b1d(v, bx_w, nx_b)).collect();
-                            let fby: Vec<Option<usize>> = if is_2d {
-                                let cy_v = cy.as_ref().ok_or_else(|| bad("bucket y"))?;
-                                cy_v.iter().map(|&v| b1d(v, by_w, ny_b)).collect()
-                            } else {
-                                Vec::new()
-                            };
-                            // each candidate's bucket, then a counting sort (stable: j ascending)
-                            let bucket_of: Vec<Option<usize>> = (0..n)
-                                .map(|j| {
-                                    if cand_mask.as_ref().is_some_and(|m| !m[j]) {
-                                        return None;
-                                    }
-                                    let bx = fbx[j]?;
-                                    if is_2d {
-                                        fby[j].map(|by| bx + by * nx_b)
-                                    } else {
-                                        Some(bx)
-                                    }
-                                })
-                                .collect();
-                            let mut start = vec![0usize; nx_b * ny_b + 1];
-                            for k in bucket_of.iter().flatten() {
-                                start[k + 1] += 1;
-                            }
-                            for k in 0..nx_b * ny_b {
-                                start[k + 1] += start[k];
-                            }
-                            let mut fill = start.clone();
-                            let mut items = vec![0usize; start[nx_b * ny_b]];
-                            for (j, k) in bucket_of.iter().enumerate() {
-                                if let Some(k) = *k {
-                                    items[fill[k]] = j;
-                                    fill[k] += 1;
+                                for k in 0..nx_b * ny_b {
+                                    start[k + 1] += start[k];
                                 }
+                                let mut fill = start.clone();
+                                let mut items = vec![0usize; start[nx_b * ny_b]];
+                                for (j, k) in bucket_of.iter().enumerate() {
+                                    if let Some(k) = *k {
+                                        items[fill[k]] = j;
+                                        fill[k] += 1;
+                                    }
+                                }
+                                coord_xy = Some((cx, cy));
+                                spatial = SpatialIndex::Buckets(Buckets {
+                                    r,
+                                    nx_b,
+                                    ny_b,
+                                    is_2d,
+                                    fbx,
+                                    fby,
+                                    start,
+                                    items,
+                                });
                             }
-                            buckets = Some(Buckets {
-                                r,
-                                nx_b,
-                                ny_b,
-                                is_2d,
-                                fbx,
-                                fby,
-                                start,
-                                items,
-                            });
                         }
                     }
                 }
@@ -806,6 +1005,19 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     if neg_radius {
         return decline("nobody has a neighbour");
     }
+    let ensure_coord_xy = |cxy: &mut Option<(Vec<f64>, Option<Vec<f64>>)>| -> savvy::Result<()> {
+        if cxy.is_none() {
+            if let Some((ref vx, ref vy)) = raw_xy {
+                let cx = vals_as_f64(vx, na_real).ok_or_else(|| bad("coord x"))?;
+                let cy = match vy {
+                    Some(y) => Some(vals_as_f64(y, na_real).ok_or_else(|| bad("coord y"))?),
+                    None => None,
+                };
+                *cxy = Some((cx, cy));
+            }
+        }
+        Ok(())
+    };
     let excl_ids: Option<Vec<i32>> = if cp.dist_excl_self {
         if ids_are_rows(groups)?.is_some() {
             None
@@ -826,14 +1038,253 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             Some(ids) => ids[j] == NA_INT || ids[i] == NA_INT || ids[j] == ids[i],
         }
     }
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn visit_spatial_i<F: FnMut(usize, f64)>(
+        spatial: &SpatialIndex,
+        coord_xy: Option<&(Vec<f64>, Option<Vec<f64>>)>,
+        cp: &CrossPlan,
+        need_d: bool,
+        i: usize,
+        excl_on: bool,
+        excl_ref: Option<&[i32]>,
+        mut on_hit: F,
+    ) {
+        match spatial {
+            SpatialIndex::None => {}
+            SpatialIndex::Grid(g) => {
+                let tx = cp.torus.first().copied().unwrap_or(false);
+                let ty = cp.torus.get(1).copied().unwrap_or(false);
+                let fx = g.gx[i] as isize;
+                let fy = if g.is_2d { g.gy[i] as isize } else { 0 };
+                let w_i = g.w as isize;
+                let h_i = g.h as isize;
+                if !need_d {
+                    for &(dy, dx_max) in &g.row_spans {
+                        let uy = if g.is_2d {
+                            let vy = fy + dy;
+                            if ty {
+                                vy.rem_euclid(h_i) as usize
+                            } else if vy >= 0 && vy < h_i {
+                                vy as usize
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            0
+                        };
+                        let base = uy * g.w;
+                        let x_lo = fx - dx_max;
+                        let x_hi = fx + dx_max;
+                        if !tx || (x_lo >= 0 && x_hi < w_i) {
+                            let ux_lo = x_lo.max(0) as usize;
+                            let ux_hi = x_hi.min(w_i - 1) as usize;
+                            if ux_lo <= ux_hi {
+                                let s = g.cell_start[base + ux_lo] as usize;
+                                let e = g.cell_start[base + ux_hi + 1] as usize;
+                                for &ju in &g.cell_items[s..e] {
+                                    let j = ju as usize;
+                                    if !self_excl(excl_on, excl_ref, i, j) {
+                                        on_hit(j, 0.0);
+                                    }
+                                }
+                            }
+                        } else if x_lo < 0 {
+                            let s1 = g.cell_start[base] as usize;
+                            let e1 = g.cell_start[base + x_hi as usize + 1] as usize;
+                            for &ju in &g.cell_items[s1..e1] {
+                                let j = ju as usize;
+                                if !self_excl(excl_on, excl_ref, i, j) {
+                                    on_hit(j, 0.0);
+                                }
+                            }
+                            let s2 = g.cell_start[base + (x_lo + w_i) as usize] as usize;
+                            let e2 = g.cell_start[base + g.w] as usize;
+                            for &ju in &g.cell_items[s2..e2] {
+                                let j = ju as usize;
+                                if !self_excl(excl_on, excl_ref, i, j) {
+                                    on_hit(j, 0.0);
+                                }
+                            }
+                        } else {
+                            let s1 = g.cell_start[base + x_lo as usize] as usize;
+                            let e1 = g.cell_start[base + g.w] as usize;
+                            for &ju in &g.cell_items[s1..e1] {
+                                let j = ju as usize;
+                                if !self_excl(excl_on, excl_ref, i, j) {
+                                    on_hit(j, 0.0);
+                                }
+                            }
+                            let s2 = g.cell_start[base] as usize;
+                            let e2 = g.cell_start[base + (x_hi - w_i) as usize + 1] as usize;
+                            for &ju in &g.cell_items[s2..e2] {
+                                let j = ju as usize;
+                                if !self_excl(excl_on, excl_ref, i, j) {
+                                    on_hit(j, 0.0);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for &(dx, dy, d) in &g.offsets {
+                        let vx = fx + dx;
+                        let ux = if tx {
+                            vx.rem_euclid(w_i) as usize
+                        } else if vx >= 0 && vx < w_i {
+                            vx as usize
+                        } else {
+                            continue;
+                        };
+                        let uy = if g.is_2d {
+                            let vy = fy + dy;
+                            if ty {
+                                vy.rem_euclid(h_i) as usize
+                            } else if vy >= 0 && vy < h_i {
+                                vy as usize
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            0
+                        };
+                        let c = ux + uy * g.w;
+                        let s = g.cell_start[c] as usize;
+                        let e = g.cell_start[c + 1] as usize;
+                        for &ju in &g.cell_items[s..e] {
+                            let j = ju as usize;
+                            if self_excl(excl_on, excl_ref, i, j) {
+                                continue;
+                            }
+                            on_hit(j, d);
+                        }
+                    }
+                }
+            }
+            SpatialIndex::Buckets(b) => {
+                let Some((cx, cy)) = coord_xy else { return };
+                let valid = b.fbx[i].is_some() && (!b.is_2d || b.fby[i].is_some());
+                if !valid {
+                    return;
+                }
+                let bx0 = b.fbx[i].unwrap_or(0) as isize;
+                let nx_b = b.nx_b as isize;
+                let tx = cp.torus.first().copied().unwrap_or(false);
+                let mut bxs = [0usize; 3];
+                let mut nbx = 0;
+                for d in -1..=1 {
+                    let v = bx0 + d;
+                    let u = if tx {
+                        Some(v.rem_euclid(nx_b) as usize)
+                    } else if v >= 0 && v < nx_b {
+                        Some(v as usize)
+                    } else {
+                        None
+                    };
+                    if let Some(u) = u {
+                        bxs[nbx] = u;
+                        nbx += 1;
+                    }
+                }
+                let fx = cx[i];
+                let r = b.r;
+                let r2 = r * r;
+                let r2_hi = r2 * (1.0 + 1e-13);
+                let r2_lo = r2 * (1.0 - 1e-13);
+                if b.is_2d {
+                    let cy = cy.as_deref().expect("2d bucket y");
+                    let fy = cy[i];
+                    let by0 = b.fby[i].unwrap_or(0) as isize;
+                    let ny_b = b.ny_b as isize;
+                    let ty = cp.torus.get(1).copied().unwrap_or(false);
+                    let w_dim = cp.dims[0];
+                    let h_dim = cp.dims[1];
+                    for dy in -1..=1 {
+                        let vy = by0 + dy;
+                        let uy = if ty {
+                            Some(vy.rem_euclid(ny_b) as usize)
+                        } else if vy >= 0 && vy < ny_b {
+                            Some(vy as usize)
+                        } else {
+                            None
+                        };
+                        let Some(uy) = uy else { continue };
+                        for &ux in &bxs[..nbx] {
+                            for &j in b.cell(ux + uy * b.nx_b) {
+                                if self_excl(excl_on, excl_ref, i, j) {
+                                    continue;
+                                }
+                                let mut dx = (cx[j] - fx).abs();
+                                if tx && !dx.is_nan() {
+                                    dx = dx.min(w_dim - dx);
+                                }
+                                let mut dyv = (cy[j] - fy).abs();
+                                if ty && !dyv.is_nan() {
+                                    dyv = dyv.min(h_dim - dyv);
+                                }
+                                let d2 = dx * dx + dyv * dyv;
+                                if d2 > r2_hi {
+                                    continue;
+                                }
+                                if d2 < r2_lo && !need_d {
+                                    on_hit(j, 0.0);
+                                } else {
+                                    let d = (dx * dx + dyv * dyv).sqrt();
+                                    let hit =
+                                        !d.is_nan() && if cp.dist_strict { d < r } else { d <= r };
+                                    if hit {
+                                        on_hit(j, d);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let w_dim = cp.dims[0];
+                    for &ux in &bxs[..nbx] {
+                        for &j in b.cell(ux) {
+                            if self_excl(excl_on, excl_ref, i, j) {
+                                continue;
+                            }
+                            let mut dx = (cx[j] - fx).abs();
+                            if tx && !dx.is_nan() {
+                                dx = dx.min(w_dim - dx);
+                            }
+                            let hit = !dx.is_nan() && if cp.dist_strict { dx < r } else { dx <= r };
+                            if hit {
+                                on_hit(j, dx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let excl_on = cp.dist_excl_self;
     let excl_ref = excl_ids.as_deref();
-    let is_self_excl = |i: usize, j: usize| self_excl(excl_on, excl_ref, i, j);
     let nr = fns.len();
     let empty_nan_dbl = crate::reduce::mean(&[]);
     let empty_nan_int = crate::reduce::mean_int(&[]);
-    let mut cands_buf: Vec<usize> = Vec::new();
-    let build_at = |i: usize, rows: Option<&[usize]>, dists: Option<&[f64]>| -> Vec<Vals> {
+    enum OutCol {
+        Int(Vec<i32>),
+        Lgl(Vec<i32>),
+        Dbl(Vec<f64>),
+    }
+    impl OutCol {
+        fn into_vals(self) -> Vals<'static> {
+            match self {
+                OutCol::Int(v) => Vals::Int(Cow::Owned(v)),
+                OutCol::Lgl(v) => Vals::Lgl(Cow::Owned(v)),
+                OutCol::Dbl(v) => Vals::Dbl(Cow::Owned(v)),
+            }
+        }
+    }
+
+    let build_at = |i: usize,
+                    rows: Option<&[usize]>,
+                    dists: Option<&[f64]>,
+                    cxy: &Option<(Vec<f64>, Option<Vec<f64>>)>|
+     -> Vec<Vals> {
         let mut ins = Vec::with_capacity(cand.len() + rest.len());
         for (c, o) in cand.iter().zip(&own) {
             ins.push(match (c, o) {
@@ -851,7 +1302,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     if let Some(d) = dists {
                         Vals::Dbl(Cow::Owned(d.to_vec()))
                     } else {
-                        let (cx, cy) = coord_xy.as_ref().expect("has_dist");
+                        let (cx, cy) = cxy.as_ref().expect("has_dist");
                         let fy = cy.as_ref().map(|y| y[i]);
                         let dv: Vec<f64> = match rows {
                             None => (0..n)
@@ -888,8 +1339,470 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         ins.extend(rest.iter().cloned());
         ins
     };
-    let fast_cand = cp.cand_only.iter().all(|&b| b) && rest.iter().all(|v| v.len() == 1);
-    let (cols_out, seen_all): (Vec<Vals<'static>>, Vec<bool>) = if fast_cand {
+
+    // Check if every rule can run via direct fused pair reductions (zero pj/pfocal/pd,
+    // zero sort_unstable, zero RxProgram calls) inside the spatial loop.
+    enum FusedCol<'a> {
+        Int(&'a [i32]),
+        Dbl(&'a [f64]),
+        Str(&'a [usize]),
+    }
+    enum FusedOp<'a> {
+        Count,
+        ColInt {
+            fn_code: u8,
+            narm: bool,
+            col: &'a [i32],
+        },
+        EqOwn {
+            fn_code: u8,
+            narm: bool,
+            eq: bool,
+            col: FusedCol<'a>,
+        },
+    }
+    fn all_ascii_strs(xs: &[usize], na_str: usize) -> bool {
+        let mut seen: Vec<usize> = Vec::new();
+        for &p in xs {
+            if p == na_str || seen.contains(&p) {
+                continue;
+            }
+            // SAFETY: `p` is the address of a live CHARSXP from the input column;
+            // `R_CHAR` returns its NUL-terminated bytes without allocating.
+            let ascii = unsafe { std::ffi::CStr::from_ptr(rapi::R_CHAR(p as SEXP)) }
+                .to_bytes()
+                .is_ascii();
+            if !ascii {
+                return false;
+            }
+            if seen.len() < 32 {
+                seen.push(p);
+            }
+        }
+        true
+    }
+    let mut fused_rules: Option<Vec<FusedOp>> = if !matches!(spatial, SpatialIndex::None)
+        && !cp.dist_has_rest
+        && cp.fused_ops.len() == nr
+        && cp.fused_ops.iter().all(|&op| op >= 0)
+    {
+        let mut ops = Vec::with_capacity(nr);
+        let mut ok = true;
+        for (r, &op) in cp.fused_ops.iter().enumerate() {
+            let fn_code = fns[r];
+            if op == 0 {
+                ops.push(FusedOp::Count);
+                continue;
+            }
+            let Some(&col_sexp) = cp.fused_cols.get(r) else {
+                ok = false;
+                break;
+            };
+            let cname = bytes(col_sexp);
+            let Some(v) = gp
+                .cols
+                .iter()
+                .zip(&cand)
+                .find_map(|(&c, cv)| (bytes(c) == cname).then_some(cv.as_ref()))
+                .flatten()
+            else {
+                ok = false;
+                break;
+            };
+            if op == 1 {
+                match (fn_code, v) {
+                    (1 | 2, Vals::Int(x) | Vals::Lgl(x)) => ops.push(FusedOp::ColInt {
+                        fn_code,
+                        narm: narm[r],
+                        col: &x[..],
+                    }),
+                    (3 | 4, Vals::Lgl(x)) => ops.push(FusedOp::ColInt {
+                        fn_code,
+                        narm: narm[r],
+                        col: &x[..],
+                    }),
+                    (1 | 2, Vals::Str(_)) => return decline("a summary of strings"),
+                    (3 | 4, _) => return decline("any()/all() of other than logicals"),
+                    // f64 sum/mean depends on ascending candidate order -> use fast_cand
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            } else {
+                let eq = op == 2;
+                let fc = match v {
+                    Vals::Int(x) | Vals::Lgl(x) => FusedCol::Int(&x[..]),
+                    Vals::Dbl(x) => FusedCol::Dbl(&x[..]),
+                    Vals::Str(x) => {
+                        if !all_ascii_strs(&x[..], na_str) {
+                            ok = false;
+                            break;
+                        }
+                        FusedCol::Str(&x[..])
+                    }
+                };
+                ops.push(FusedOp::EqOwn {
+                    fn_code,
+                    narm: narm[r],
+                    eq,
+                    col: fc,
+                });
+            }
+        }
+        if ok {
+            Some(ops)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let fast_cand = fused_rules.is_none()
+        && cp.cand_only.iter().all(|&b| b)
+        && rest.iter().all(|v| v.len() == 1);
+
+    let (cols_out, seen_all): (Vec<Vals<'static>>, Vec<bool>) = if let Some(ref ops) =
+        fused_rules.take()
+    {
+        #[derive(Clone, Copy, Default)]
+        struct Acc {
+            s: i64,
+            cnt: i64,
+            has_na: bool,
+            hit: bool,
+        }
+        let mut outs: Vec<OutCol> = Vec::with_capacity(nr);
+        for &f in fns.iter() {
+            outs.push(match f {
+                0 | 1 => OutCol::Int(vec![if f == 0 { 0 } else { NA_INT }; n]),
+                2 => OutCol::Dbl(vec![na_real; n]),
+                3 | 4 => OutCol::Lgl(vec![NA_INT; n]),
+                _ => return Err(bad("fused cross fn")),
+            });
+        }
+        let mut seen = vec![false; n];
+        let mut any_rows = false;
+        if ops.len() == 1
+            && matches!(
+                ops[0],
+                FusedOp::EqOwn {
+                    fn_code: 1 | 2,
+                    col: FusedCol::Int(_),
+                    ..
+                }
+            )
+        {
+            let FusedOp::EqOwn {
+                fn_code,
+                narm,
+                eq,
+                col: FusedCol::Int(col),
+            } = ops[0]
+            else {
+                unreachable!();
+            };
+            if let (SpatialIndex::Grid(ref g), true) = (
+                &spatial,
+                !has_cand_mask && excl_ref.is_none() && !col.contains(&NA_INT),
+            ) {
+                let cell_vals: Vec<i32> = g.cell_items.iter().map(|&j| col[j as usize]).collect();
+                let tx = cp.torus.first().copied().unwrap_or(false);
+                let ty = cp.torus.get(1).copied().unwrap_or(false);
+                let w_i = g.w as isize;
+                let h_i = g.h as isize;
+                let self_in_stencil = g.row_spans.iter().any(|&(dy, _)| dy == 0);
+                #[inline(always)]
+                fn scan_slice(sl: &[i32], q: i32, eq: bool, cnt: &mut u32, hit: &mut u32) {
+                    *cnt += sl.len() as u32;
+                    let mut m: u32 = 0;
+                    for &p in sl {
+                        m += u32::from((p == q) == eq);
+                    }
+                    *hit += m;
+                }
+                for i in 0..n {
+                    let q = col[i];
+                    let fx = g.gx[i] as isize;
+                    let fy = if g.is_2d { g.gy[i] as isize } else { 0 };
+                    let mut s_cnt: u32 = 0;
+                    let mut match_cnt: u32 = 0;
+                    for &(dy, dx_max) in &g.row_spans {
+                        let uy = if g.is_2d {
+                            let vy = fy + dy;
+                            if ty {
+                                vy.rem_euclid(h_i) as usize
+                            } else if vy >= 0 && vy < h_i {
+                                vy as usize
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            0
+                        };
+                        let base = uy * g.w;
+                        let x_lo = fx - dx_max;
+                        let x_hi = fx + dx_max;
+                        if !tx || (x_lo >= 0 && x_hi < w_i) {
+                            let ux_lo = x_lo.max(0) as usize;
+                            let ux_hi = x_hi.min(w_i - 1) as usize;
+                            if ux_lo <= ux_hi {
+                                let s = g.cell_start[base + ux_lo] as usize;
+                                let e = g.cell_start[base + ux_hi + 1] as usize;
+                                scan_slice(&cell_vals[s..e], q, eq, &mut s_cnt, &mut match_cnt);
+                            }
+                        } else if x_lo < 0 {
+                            let s1 = g.cell_start[base] as usize;
+                            let e1 = g.cell_start[base + x_hi as usize + 1] as usize;
+                            scan_slice(&cell_vals[s1..e1], q, eq, &mut s_cnt, &mut match_cnt);
+                            let s2 = g.cell_start[base + (x_lo + w_i) as usize] as usize;
+                            let e2 = g.cell_start[base + g.w] as usize;
+                            scan_slice(&cell_vals[s2..e2], q, eq, &mut s_cnt, &mut match_cnt);
+                        } else {
+                            let s1 = g.cell_start[base + x_lo as usize] as usize;
+                            let e1 = g.cell_start[base + g.w] as usize;
+                            scan_slice(&cell_vals[s1..e1], q, eq, &mut s_cnt, &mut match_cnt);
+                            let s2 = g.cell_start[base] as usize;
+                            let e2 = g.cell_start[base + (x_hi - w_i) as usize + 1] as usize;
+                            scan_slice(&cell_vals[s2..e2], q, eq, &mut s_cnt, &mut match_cnt);
+                        }
+                    }
+                    if excl_on && self_in_stencil {
+                        s_cnt -= 1;
+                        if eq {
+                            match_cnt -= 1;
+                        }
+                    }
+                    if s_cnt == 0 {
+                        continue;
+                    }
+                    seen[i] = true;
+                    any_rows = true;
+                    if fn_code == 1 {
+                        if let OutCol::Int(ref mut v) = outs[0] {
+                            v[i] = match_cnt as i32;
+                        }
+                    } else if let OutCol::Dbl(ref mut v) = outs[0] {
+                        v[i] = f64::from(match_cnt) / f64::from(s_cnt);
+                    }
+                }
+            } else {
+                for i in 0..n {
+                    let q = col[i];
+                    let mut n_hits = 0usize;
+                    let mut s: i64 = 0;
+                    let mut cnt: i64 = 0;
+                    let mut has_na = false;
+                    visit_spatial_i(
+                        &spatial,
+                        coord_xy.as_ref(),
+                        cp,
+                        false,
+                        i,
+                        excl_on,
+                        excl_ref,
+                        |j, _| {
+                            n_hits += 1;
+                            let p = col[j];
+                            if q == NA_INT || p == NA_INT {
+                                if !narm {
+                                    has_na = true;
+                                }
+                            } else {
+                                s += i64::from((p == q) == eq);
+                                cnt += 1;
+                            }
+                        },
+                    );
+                    if n_hits == 0 {
+                        continue;
+                    }
+                    seen[i] = true;
+                    any_rows = true;
+                    if fn_code == 1 {
+                        let val = if has_na {
+                            NA_INT
+                        } else {
+                            if s.abs() > i64::from(i32::MAX) {
+                                return decline("an integer sum outside the range");
+                            }
+                            s as i32
+                        };
+                        if let OutCol::Int(ref mut v) = outs[0] {
+                            v[i] = val;
+                        }
+                    } else {
+                        let val = if has_na {
+                            na_real
+                        } else if cnt == 0 {
+                            empty_nan_int
+                        } else {
+                            s as f64 / cnt as f64
+                        };
+                        if let OutCol::Dbl(ref mut v) = outs[0] {
+                            v[i] = val;
+                        }
+                    }
+                }
+            }
+        } else {
+            let mut accs = vec![Acc::default(); nr];
+            for i in 0..n {
+                for a in &mut accs {
+                    *a = Acc::default();
+                }
+                let mut n_hits = 0usize;
+                visit_spatial_i(
+                    &spatial,
+                    coord_xy.as_ref(),
+                    cp,
+                    false,
+                    i,
+                    excl_on,
+                    excl_ref,
+                    |j, _| {
+                        n_hits += 1;
+                        for (r, op) in ops.iter().enumerate() {
+                            let a = &mut accs[r];
+                            match op {
+                                FusedOp::Count => {}
+                                FusedOp::ColInt { fn_code, narm, col } => {
+                                    let e = col[j];
+                                    if *fn_code <= 2 {
+                                        if e == NA_INT {
+                                            if !*narm {
+                                                a.has_na = true;
+                                            }
+                                        } else {
+                                            a.s += i64::from(e);
+                                            a.cnt += 1;
+                                        }
+                                    } else if !a.hit {
+                                        let want = if *fn_code == 3 { 1 } else { 0 };
+                                        if e == want {
+                                            a.hit = true;
+                                        } else if e == NA_INT {
+                                            a.has_na = true;
+                                        }
+                                    }
+                                }
+                                FusedOp::EqOwn {
+                                    fn_code,
+                                    narm,
+                                    eq,
+                                    col,
+                                } => {
+                                    let cmp = match col {
+                                        FusedCol::Int(x) => {
+                                            let p = x[j];
+                                            let q = x[i];
+                                            if p == NA_INT || q == NA_INT {
+                                                NA_INT
+                                            } else {
+                                                i32::from((p == q) == *eq)
+                                            }
+                                        }
+                                        FusedCol::Dbl(x) => {
+                                            let p = x[j];
+                                            let q = x[i];
+                                            if p.is_nan() || q.is_nan() {
+                                                NA_INT
+                                            } else {
+                                                i32::from((p == q) == *eq)
+                                            }
+                                        }
+                                        FusedCol::Str(x) => {
+                                            let p = x[j];
+                                            let q = x[i];
+                                            if p == na_str || q == na_str {
+                                                NA_INT
+                                            } else {
+                                                i32::from((p == q) == *eq)
+                                            }
+                                        }
+                                    };
+                                    if *fn_code <= 2 {
+                                        if cmp == NA_INT {
+                                            if !*narm {
+                                                a.has_na = true;
+                                            }
+                                        } else {
+                                            a.s += i64::from(cmp);
+                                            a.cnt += 1;
+                                        }
+                                    } else if !a.hit {
+                                        let want = if *fn_code == 3 { 1 } else { 0 };
+                                        if cmp == want {
+                                            a.hit = true;
+                                        } else if cmp == NA_INT {
+                                            a.has_na = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                );
+                if n_hits == 0 {
+                    continue;
+                }
+                seen[i] = true;
+                any_rows = true;
+                for (r, &f) in fns.iter().enumerate() {
+                    let a = accs[r];
+                    match f {
+                        0 => {
+                            if let OutCol::Int(ref mut v) = outs[r] {
+                                v[i] = n_hits as i32;
+                            }
+                        }
+                        1 => {
+                            let val = if a.has_na {
+                                NA_INT
+                            } else {
+                                if a.s.abs() > i64::from(i32::MAX) {
+                                    return decline("an integer sum outside the range");
+                                }
+                                a.s as i32
+                            };
+                            if let OutCol::Int(ref mut v) = outs[r] {
+                                v[i] = val;
+                            }
+                        }
+                        2 => {
+                            let val = if a.has_na {
+                                na_real
+                            } else if a.cnt == 0 {
+                                empty_nan_int
+                            } else {
+                                a.s as f64 / a.cnt as f64
+                            };
+                            if let OutCol::Dbl(ref mut v) = outs[r] {
+                                v[i] = val;
+                            }
+                        }
+                        3 | 4 => {
+                            let o = if f == 3 { a.hit } else { !a.hit };
+                            let val = if !narm[r] && !a.hit && a.has_na {
+                                NA_INT
+                            } else {
+                                i32::from(o)
+                            };
+                            if let OutCol::Lgl(ref mut v) = outs[r] {
+                                v[i] = val;
+                            }
+                        }
+                        _ => return Err(bad("fused cross fn")),
+                    }
+                }
+            }
+        }
+        if !any_rows {
+            return decline("nobody has a neighbour");
+        }
+        (outs.into_iter().map(OutCol::into_vals).collect(), seen)
+    } else if fast_cand {
         // Pre-evaluate every candidate-only rule ONCE over 0..n, then reduce directly
         // into flat per-agent buffers without per-agent gather/compute/allocations.
         let mut cand_ins: Vec<Vals> = Vec::with_capacity(cand.len() + rest.len());
@@ -929,11 +1842,6 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
             cand_vals.push(Some(v));
         }
-        enum OutCol {
-            Int(Vec<i32>),
-            Lgl(Vec<i32>),
-            Dbl(Vec<f64>),
-        }
         let mut outs: Vec<OutCol> = Vec::with_capacity(nr);
         for (r, &f) in fns.iter().enumerate() {
             let col = match f {
@@ -950,172 +1858,100 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         }
         // Only floating-point reductions depend on ascending candidate order.
         let need_sort = cand_vals.iter().any(|v| matches!(v, Some(Vals::Dbl(_))));
+        if matches!(spatial, SpatialIndex::None) && cp.has_dist {
+            ensure_coord_xy(&mut coord_xy)?;
+        }
         let mut seen = vec![false; n];
         let mut any_rows = false;
         let mut kept: Vec<usize> = Vec::new();
         let mut kd: Vec<f64> = Vec::new();
+        let mut kept_kd: Vec<(usize, f64)> = Vec::new();
         for i in 0..n {
             kept.clear();
-            if let Some(ref b) = buckets {
-                let (cx, cy) = coord_xy.as_ref().ok_or_else(|| bad("bucket xy"))?;
-                let cy_slice = cy.as_deref();
-                let valid = b.fbx[i].is_some() && (!b.is_2d || b.fby[i].is_some());
-                if valid {
-                    let bx0 = b.fbx[i].unwrap_or(0) as isize;
-                    let nx_b = b.nx_b as isize;
-                    let tx = cp.torus.first().copied().unwrap_or(false);
-                    let mut bxs = [0usize; 3];
-                    let mut nbx = 0;
-                    for d in -1..=1 {
-                        let v = bx0 + d;
-                        let u = if tx {
-                            Some(v.rem_euclid(nx_b) as usize)
-                        } else if v >= 0 && v < nx_b {
-                            Some(v as usize)
-                        } else {
-                            None
-                        };
-                        if let Some(u) = u {
-                            bxs[nbx] = u;
-                            nbx += 1;
-                        }
+            kd.clear();
+            kept_kd.clear();
+            if !matches!(spatial, SpatialIndex::None) {
+                if need_sort && cp.dist_has_rest {
+                    visit_spatial_i(
+                        &spatial,
+                        coord_xy.as_ref(),
+                        cp,
+                        true,
+                        i,
+                        excl_on,
+                        excl_ref,
+                        |j, d| kept_kd.push((j, d)),
+                    );
+                    kept_kd.sort_unstable_by_key(|&(j, _)| j);
+                    for &(j, d) in &kept_kd {
+                        kept.push(j);
+                        kd.push(d);
                     }
-                    let fy = cy_slice.map(|y| y[i]);
-                    let fx = cx[i];
-                    if !need_sort && !cp.dist_has_rest {
-                        let check_cell = |cell: &[usize], kept: &mut Vec<usize>| {
-                            for &j in cell {
-                                if is_self_excl(i, j) {
-                                    continue;
-                                }
-                                let d = space_dist_pair(
-                                    cx[j],
-                                    cy_slice.map(|y| y[j]),
-                                    fx,
-                                    fy,
-                                    &cp.dims,
-                                    &cp.torus,
-                                );
-                                let hit =
-                                    !d.is_nan() && if cp.dist_strict { d < b.r } else { d <= b.r };
-                                if hit {
-                                    kept.push(j);
+                } else if need_sort {
+                    visit_spatial_i(
+                        &spatial,
+                        coord_xy.as_ref(),
+                        cp,
+                        false,
+                        i,
+                        excl_on,
+                        excl_ref,
+                        |j, _| kept.push(j),
+                    );
+                    kept.sort_unstable();
+                } else {
+                    visit_spatial_i(
+                        &spatial,
+                        coord_xy.as_ref(),
+                        cp,
+                        cp.dist_has_rest,
+                        i,
+                        excl_on,
+                        excl_ref,
+                        |j, d| {
+                            kept.push(j);
+                            if cp.dist_has_rest {
+                                kd.push(d);
+                            }
+                        },
+                    );
+                }
+                if !kept.is_empty() && cp.dist_has_rest {
+                    let kn = kept.len();
+                    let keep = match prog.compute_one(
+                        0,
+                        &build_at(i, Some(&kept), Some(&kd), &coord_xy),
+                        kn,
+                    )? {
+                        Ok(v) => v,
+                        Err(d) => {
+                            expr::note_decline(&d);
+                            return Ok(None);
+                        }
+                    };
+                    match &keep {
+                        Vals::Lgl(x) if x.len() == kn => {
+                            let mut w = 0;
+                            for idx in 0..kn {
+                                if x[idx] == 1 {
+                                    kept[w] = kept[idx];
+                                    w += 1;
                                 }
                             }
-                        };
-                        if b.is_2d {
-                            let by0 = b.fby[i].unwrap_or(0) as isize;
-                            let ny_b = b.ny_b as isize;
-                            let ty = cp.torus.get(1).copied().unwrap_or(false);
-                            for dy in -1..=1 {
-                                let vy = by0 + dy;
-                                let uy = if ty {
-                                    Some(vy.rem_euclid(ny_b) as usize)
-                                } else if vy >= 0 && vy < ny_b {
-                                    Some(vy as usize)
-                                } else {
-                                    None
-                                };
-                                if let Some(uy) = uy {
-                                    for &ux in &bxs[..nbx] {
-                                        check_cell(b.cell(ux + uy * b.nx_b), &mut kept);
-                                    }
-                                }
-                            }
-                        } else {
-                            for &ux in &bxs[..nbx] {
-                                check_cell(b.cell(ux), &mut kept);
+                            kept.truncate(w);
+                        }
+                        Vals::Lgl(x) if x.len() == 1 => {
+                            if x[0] != 1 {
+                                kept.clear();
                             }
                         }
-                    } else {
-                        cands_buf.clear();
-                        if b.is_2d {
-                            let by0 = b.fby[i].unwrap_or(0) as isize;
-                            let ny_b = b.ny_b as isize;
-                            let ty = cp.torus.get(1).copied().unwrap_or(false);
-                            for dy in -1..=1 {
-                                let vy = by0 + dy;
-                                let uy = if ty {
-                                    Some(vy.rem_euclid(ny_b) as usize)
-                                } else if vy >= 0 && vy < ny_b {
-                                    Some(vy as usize)
-                                } else {
-                                    None
-                                };
-                                if let Some(uy) = uy {
-                                    for &ux in &bxs[..nbx] {
-                                        cands_buf.extend_from_slice(b.cell(ux + uy * b.nx_b));
-                                    }
-                                }
-                            }
-                        } else {
-                            for &ux in &bxs[..nbx] {
-                                cands_buf.extend_from_slice(b.cell(ux));
-                            }
-                        }
-                        if need_sort {
-                            cands_buf.sort_unstable();
-                        }
-                        kd.clear();
-                        for &j in &cands_buf {
-                            if is_self_excl(i, j) {
-                                continue;
-                            }
-                            let d = space_dist_pair(
-                                cx[j],
-                                cy_slice.map(|y| y[j]),
-                                fx,
-                                fy,
-                                &cp.dims,
-                                &cp.torus,
-                            );
-                            let hit =
-                                !d.is_nan() && if cp.dist_strict { d < b.r } else { d <= b.r };
-                            if hit {
-                                kept.push(j);
-                                if cp.dist_has_rest {
-                                    kd.push(d);
-                                }
-                            }
-                        }
-                        if !kept.is_empty() && cp.dist_has_rest {
-                            let kn = kept.len();
-                            let keep = match prog.compute_one(
-                                0,
-                                &build_at(i, Some(&kept), Some(&kd)),
-                                kn,
-                            )? {
-                                Ok(v) => v,
-                                Err(d) => {
-                                    expr::note_decline(&d);
-                                    return Ok(None);
-                                }
-                            };
-                            match &keep {
-                                Vals::Lgl(x) if x.len() == kn => {
-                                    let mut w = 0;
-                                    for idx in 0..kn {
-                                        if x[idx] == 1 {
-                                            kept[w] = kept[idx];
-                                            w += 1;
-                                        }
-                                    }
-                                    kept.truncate(w);
-                                }
-                                Vals::Lgl(x) if x.len() == 1 => {
-                                    if x[0] != 1 {
-                                        kept.clear();
-                                    }
-                                }
-                                _ => {
-                                    return decline("a within that is not a condition (R's error)");
-                                }
-                            }
+                        _ => {
+                            return decline("a within that is not a condition (R's error)");
                         }
                     }
                 }
             } else {
-                let keep = match prog.compute_one(0, &build_at(i, None, None), n)? {
+                let keep = match prog.compute_one(0, &build_at(i, None, None, &coord_xy), n)? {
                     Ok(v) => v,
                     Err(d) => {
                         expr::note_decline(&d);
@@ -1267,133 +2103,225 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if !any_rows {
             return decline("nobody has a neighbour");
         }
-        let cols_out = outs
-            .into_iter()
-            .map(|o| match o {
-                OutCol::Int(v) => Vals::Int(Cow::Owned(v)),
-                OutCol::Lgl(v) => Vals::Lgl(Cow::Owned(v)),
-                OutCol::Dbl(v) => Vals::Dbl(Cow::Owned(v)),
-            })
-            .collect();
-        (cols_out, seen)
+        (outs.into_iter().map(OutCol::into_vals).collect(), seen)
     } else {
-        let mut vals: Vec<Vec<Option<Vals<'static>>>> = vec![Vec::with_capacity(n); nr];
-        let mut any_rows = false;
+        if matches!(spatial, SpatialIndex::None) && cp.has_dist {
+            ensure_coord_xy(&mut coord_xy)?;
+        }
         // Pair mode: every rule an aggregate of an elementwise argument (or `n()`)
         // and every other input one value, so the arguments can be evaluated over
-        // all (focal, candidate) pairs in one call instead of one call per agent
+        // L1-sized chunks of (focal, candidate) pairs in one multi-rule call.
         let pair_mode = fns.iter().all(|&f| f < 5) && rest.iter().all(|v| v.len() == 1);
+        let need_d = cp.rules_need_dist || cp.dist_has_rest;
+        let need_sort = cp.dist_has_rest
+            || fns.iter().enumerate().any(|(r, &f)| {
+                f == 5
+                    || ((f == 1 || f == 2) && !matches!(cp.fused_ops.get(r).copied(), Some(2 | 3)))
+            });
+        let has_spatial = !matches!(spatial, SpatialIndex::None);
+        let n_expr_rules = fns.iter().filter(|&&f| f != 0).count();
+        let mut out_cols: Vec<Option<OutCol>> = if pair_mode {
+            (0..nr)
+                .map(|r| (fns[r] == 0).then(|| OutCol::Int(vec![0i32; n])))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut seen = if pair_mode {
+            vec![false; n]
+        } else {
+            Vec::new()
+        };
+        let mut vals: Vec<Vec<Option<Vals<'static>>>> = if pair_mode {
+            Vec::new()
+        } else {
+            vec![Vec::with_capacity(n); nr]
+        };
+        let mut any_rows = false;
         let (mut seg_agent, mut seg_end) = (Vec::new(), Vec::new());
         let (mut pj, mut pfocal, mut pd) = (Vec::new(), Vec::new(), Vec::<f64>::new());
-        // each agent's neighbours and their distances (buffers reused agent to agent)
         let (mut kept, mut kd): (Vec<usize>, Vec<f64>) = (Vec::new(), Vec::new());
+        let mut kept_kd: Vec<(usize, f64)> = Vec::new();
+
+        let flush_chunk = |pj: &mut Vec<usize>,
+                           pfocal: &mut Vec<usize>,
+                           pd: &mut Vec<f64>,
+                           seg_agent: &mut Vec<usize>,
+                           seg_end: &mut Vec<usize>,
+                           out_cols: &mut Vec<Option<OutCol>>|
+         -> savvy::Result<Option<()>> {
+            let np = pj.len();
+            if np == 0 {
+                return Ok(Some(()));
+            }
+            {
+                let mut pair_ins: Vec<Vals> = Vec::with_capacity(cand.len() + rest.len());
+                for (c, o) in cand.iter().zip(&own) {
+                    pair_ins.push(match (c, o) {
+                        (Some(v), _) => tidyabm_core::expr::take(v, pj),
+                        (None, Some(v)) => tidyabm_core::expr::take(v, pfocal),
+                        (None, None) => {
+                            if cp.rules_need_dist {
+                                Vals::Dbl(Cow::Borrowed(&pd[..]))
+                            } else {
+                                Vals::Dbl(Cow::Borrowed(&[0.0]))
+                            }
+                        }
+                    });
+                }
+                pair_ins.extend(rest.iter().cloned());
+                let res = if n_expr_rules > 0 {
+                    match prog.compute_range(1, 1 + n_expr_rules, &pair_ins, np)? {
+                        Ok(r) => r,
+                        Err(d) => {
+                            expr::note_decline(&d);
+                            return Ok(None);
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
+                let mut res_iter = res.into_iter();
+                for (r, &f) in fns.iter().enumerate() {
+                    if f == 0 {
+                        let Some(OutCol::Int(ref mut out)) = out_cols[r] else {
+                            return Err(bad("pair count col"));
+                        };
+                        let mut a = 0;
+                        for (&i, &b) in seg_agent.iter().zip(seg_end.iter()) {
+                            out[i] = (b - a) as i32;
+                            a = b;
+                        }
+                        continue;
+                    }
+                    let v = recycle(res_iter.next().ok_or_else(|| bad("pair rule"))?, np);
+                    let mut a = 0;
+                    for (&i, &b) in seg_agent.iter().zip(seg_end.iter()) {
+                        let o = match summarise(
+                            f,
+                            narm[r],
+                            &v,
+                            a,
+                            b,
+                            na_real,
+                            empty_nan_dbl,
+                            empty_nan_int,
+                        ) {
+                            Ok(o) => o,
+                            Err(why) => {
+                                expr::note_decline(&Decline(why));
+                                return Ok(None);
+                            }
+                        };
+                        if out_cols[r].is_none() {
+                            out_cols[r] = Some(match o {
+                                One::D(_) => OutCol::Dbl(vec![na_real; n]),
+                                One::I(_) => OutCol::Int(vec![NA_INT; n]),
+                                One::L(_) => OutCol::Lgl(vec![NA_INT; n]),
+                            });
+                        }
+                        match (out_cols[r].as_mut().unwrap(), o) {
+                            (OutCol::Dbl(out), One::D(x)) => out[i] = x,
+                            (OutCol::Int(out), One::I(x)) => out[i] = x,
+                            (OutCol::Lgl(out), One::L(x)) => out[i] = x,
+                            _ => {
+                                expr::note_decline(&Decline("summaries of different types"));
+                                return Ok(None);
+                            }
+                        }
+                        a = b;
+                    }
+                }
+            }
+            pj.clear();
+            pfocal.clear();
+            pd.clear();
+            seg_agent.clear();
+            seg_end.clear();
+            Ok(Some(()))
+        };
+
         for i in 0..n {
             kept.clear();
             kd.clear();
-            let has_kd = buckets.is_some();
-            if let Some(ref b) = buckets {
-                let (cx, cy) = coord_xy.as_ref().ok_or_else(|| bad("bucket xy"))?;
-                let valid = b.fbx[i].is_some() && (!b.is_2d || b.fby[i].is_some());
-                if valid {
-                    let bx0 = b.fbx[i].unwrap_or(0) as isize;
-                    let nx_b = b.nx_b as isize;
-                    let tx = cp.torus.first().copied().unwrap_or(false);
-                    let mut bxs = [0usize; 3];
-                    let mut nbx = 0;
-                    for d in -1..=1 {
-                        let v = bx0 + d;
-                        let u = if tx {
-                            Some(v.rem_euclid(nx_b) as usize)
-                        } else if v >= 0 && v < nx_b {
-                            Some(v as usize)
-                        } else {
-                            None
-                        };
-                        if let Some(u) = u {
-                            bxs[nbx] = u;
-                            nbx += 1;
-                        }
-                    }
-                    cands_buf.clear();
-                    if b.is_2d {
-                        let by0 = b.fby[i].unwrap_or(0) as isize;
-                        let ny_b = b.ny_b as isize;
-                        let ty = cp.torus.get(1).copied().unwrap_or(false);
-                        for dy in -1..=1 {
-                            let vy = by0 + dy;
-                            let uy = if ty {
-                                Some(vy.rem_euclid(ny_b) as usize)
-                            } else if vy >= 0 && vy < ny_b {
-                                Some(vy as usize)
-                            } else {
-                                None
-                            };
-                            if let Some(uy) = uy {
-                                for &ux in &bxs[..nbx] {
-                                    cands_buf.extend_from_slice(b.cell(ux + uy * b.nx_b));
-                                }
-                            }
-                        }
-                    } else {
-                        for &ux in &bxs[..nbx] {
-                            cands_buf.extend_from_slice(b.cell(ux));
-                        }
-                    }
-                    cands_buf.sort_unstable();
-                    let fy = cy.as_ref().map(|y| y[i]);
-                    for &j in &cands_buf {
-                        if is_self_excl(i, j) {
-                            continue;
-                        }
-                        let d = space_dist_pair(
-                            cx[j],
-                            cy.as_ref().map(|y| y[j]),
-                            cx[i],
-                            fy,
-                            &cp.dims,
-                            &cp.torus,
-                        );
-                        let hit = !d.is_nan() && if cp.dist_strict { d < b.r } else { d <= b.r };
-                        if hit {
-                            kept.push(j);
+            kept_kd.clear();
+            if has_spatial {
+                if need_sort {
+                    visit_spatial_i(
+                        &spatial,
+                        coord_xy.as_ref(),
+                        cp,
+                        need_d,
+                        i,
+                        excl_on,
+                        excl_ref,
+                        |j, d| kept_kd.push((j, d)),
+                    );
+                    kept_kd.sort_unstable_by_key(|&(j, _)| j);
+                    for &(j, d) in &kept_kd {
+                        kept.push(j);
+                        if need_d {
                             kd.push(d);
                         }
                     }
-                    if !kept.is_empty() && cp.dist_has_rest {
-                        let kn = kept.len();
-                        let keep =
-                            match prog.compute_one(0, &build_at(i, Some(&kept), Some(&kd)), kn)? {
-                                Ok(v) => v,
-                                Err(d) => {
-                                    expr::note_decline(&d);
-                                    return Ok(None);
-                                }
-                            };
-                        match &keep {
-                            Vals::Lgl(x) if x.len() == kn => {
-                                let mut w = 0;
-                                for idx in 0..kn {
-                                    if x[idx] == 1 {
-                                        kept[w] = kept[idx];
+                } else {
+                    visit_spatial_i(
+                        &spatial,
+                        coord_xy.as_ref(),
+                        cp,
+                        need_d,
+                        i,
+                        excl_on,
+                        excl_ref,
+                        |j, d| {
+                            kept.push(j);
+                            if need_d {
+                                kd.push(d);
+                            }
+                        },
+                    );
+                }
+                if !kept.is_empty() && cp.dist_has_rest {
+                    let kn = kept.len();
+                    let keep = match prog.compute_one(
+                        0,
+                        &build_at(i, Some(&kept), Some(&kd), &coord_xy),
+                        kn,
+                    )? {
+                        Ok(v) => v,
+                        Err(d) => {
+                            expr::note_decline(&d);
+                            return Ok(None);
+                        }
+                    };
+                    match &keep {
+                        Vals::Lgl(x) if x.len() == kn => {
+                            let mut w = 0;
+                            for idx in 0..kn {
+                                if x[idx] == 1 {
+                                    kept[w] = kept[idx];
+                                    if need_d {
                                         kd[w] = kd[idx];
-                                        w += 1;
                                     }
+                                    w += 1;
                                 }
-                                kept.truncate(w);
+                            }
+                            kept.truncate(w);
+                            if need_d {
                                 kd.truncate(w);
                             }
-                            Vals::Lgl(x) if x.len() == 1 => {
-                                if x[0] != 1 {
-                                    kept.clear();
-                                    kd.clear();
-                                }
-                            }
-                            _ => return decline("a within that is not a condition (R's error)"),
                         }
+                        Vals::Lgl(x) if x.len() == 1 => {
+                            if x[0] != 1 {
+                                kept.clear();
+                                kd.clear();
+                            }
+                        }
+                        _ => return decline("a within that is not a condition (R's error)"),
                     }
                 }
             } else {
-                let keep = match prog.compute_one(0, &build_at(i, None, None), n)? {
+                let keep = match prog.compute_one(0, &build_at(i, None, None, &coord_xy), n)? {
                     Ok(v) => v,
                     Err(d) => {
                         expr::note_decline(&d);
@@ -1411,34 +2339,53 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 }
             }
             if kept.is_empty() {
-                for v in vals.iter_mut() {
-                    v.push(None);
+                if !pair_mode {
+                    for v in vals.iter_mut() {
+                        v.push(None);
+                    }
                 }
                 continue;
             }
             any_rows = true;
             if pair_mode {
-                // the pairs are kept; their rules are evaluated after the loop
+                seen[i] = true;
                 seg_agent.push(i);
-                if cp.has_dist {
-                    match has_kd {
-                        true => pd.extend_from_slice(&kd),
-                        false => {
-                            let (cx, cy) = coord_xy.as_ref().ok_or_else(|| bad("pair xy"))?;
-                            let fy = cy.as_ref().map(|y| y[i]);
-                            pd.extend(kept.iter().map(|&j| {
-                                let yj = cy.as_ref().map(|y| y[j]);
-                                space_dist_pair(cx[j], yj, cx[i], fy, &cp.dims, &cp.torus)
-                            }));
-                        }
+                if cp.rules_need_dist {
+                    if has_spatial {
+                        pd.extend_from_slice(&kd);
+                    } else {
+                        let (cx, cy) = coord_xy.as_ref().ok_or_else(|| bad("pair xy"))?;
+                        let fy = cy.as_ref().map(|y| y[i]);
+                        pd.extend(kept.iter().map(|&j| {
+                            let yj = cy.as_ref().map(|y| y[j]);
+                            space_dist_pair(cx[j], yj, cx[i], fy, &cp.dims, &cp.torus)
+                        }));
                     }
                 }
                 pfocal.extend(std::iter::repeat(i).take(kept.len()));
                 pj.extend_from_slice(&kept);
                 seg_end.push(pj.len());
+                if pj.len() >= 4096
+                    && flush_chunk(
+                        &mut pj,
+                        &mut pfocal,
+                        &mut pd,
+                        &mut seg_agent,
+                        &mut seg_end,
+                        &mut out_cols,
+                    )?
+                    .is_none()
+                {
+                    return Ok(None);
+                }
                 continue;
             }
-            let ins = build_at(i, Some(&kept), has_kd.then_some(&kd[..]));
+            let dists_arg = if has_spatial && need_d {
+                Some(&kd[..])
+            } else {
+                None
+            };
+            let ins = build_at(i, Some(&kept), dists_arg, &coord_xy);
             let m = kept.len();
             let mut p = 1;
             for (r, &f) in fns.iter().enumerate() {
@@ -1473,92 +2420,24 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if !any_rows {
             return decline("nobody has a neighbour");
         }
-        // pair mode: every rule's elementwise argument over all the pairs at once,
-        // then summarised per focal agent in candidate order (as one agent at a
-        // time), straight into the output columns
-        let pair_out: Option<(Vec<Vals<'static>>, Vec<bool>)> = if pair_mode {
-            let np = pj.len();
-            let mut ins = Vec::with_capacity(cand.len() + rest.len());
-            for (c, o) in cand.iter().zip(&own) {
-                ins.push(match (c, o) {
-                    (Some(v), _) => tidyabm_core::expr::take(v, &pj),
-                    (None, Some(v)) => tidyabm_core::expr::take(v, &pfocal),
-                    (None, None) => Vals::Dbl(Cow::Borrowed(&pd[..])),
-                });
+        if pair_mode {
+            if flush_chunk(
+                &mut pj,
+                &mut pfocal,
+                &mut pd,
+                &mut seg_agent,
+                &mut seg_end,
+                &mut out_cols,
+            )?
+            .is_none()
+            {
+                return Ok(None);
             }
-            ins.extend(rest.iter().cloned());
-            let mut seen = vec![false; n];
-            for &i in &seg_agent {
-                seen[i] = true;
-            }
-            let mut cols: Vec<Vals<'static>> = Vec::with_capacity(nr);
-            let mut ones: Vec<One> = Vec::with_capacity(seg_agent.len());
-            let mut p = 1;
-            for (r, &f) in fns.iter().enumerate() {
-                ones.clear();
-                if f == 0 {
-                    let mut a = 0;
-                    for &b in &seg_end {
-                        ones.push(One::I((b - a) as i32));
-                        a = b;
-                    }
-                } else {
-                    let v = match prog.compute_one(p, &ins, np)? {
-                        Ok(v) => recycle(v, np),
-                        Err(d) => {
-                            expr::note_decline(&d);
-                            return Ok(None);
-                        }
-                    };
-                    p += 1;
-                    let mut a = 0;
-                    for &b in &seg_end {
-                        match summarise(f, narm[r], &v, a, b, na_real, empty_nan_dbl, empty_nan_int)
-                        {
-                            Ok(o) => ones.push(o),
-                            Err(why) => return decline(why),
-                        }
-                        a = b;
-                    }
-                }
-                // nobody kept: 0 for a bare `n()`, else NA
-                let col = match ones.first() {
-                    Some(One::D(_)) => {
-                        let mut d = vec![na_real; n];
-                        for (&i, o) in seg_agent.iter().zip(&ones) {
-                            let One::D(x) = *o else {
-                                return decline("summaries of different types");
-                            };
-                            d[i] = x;
-                        }
-                        Vals::Dbl(Cow::Owned(d))
-                    }
-                    Some(first) => {
-                        let lgl = matches!(first, One::L(_));
-                        let mut d = vec![if f == 0 { 0 } else { NA_INT }; n];
-                        for (&i, o) in seg_agent.iter().zip(&ones) {
-                            d[i] = match *o {
-                                One::L(x) if lgl => x,
-                                One::I(x) if !lgl => x,
-                                _ => return decline("summaries of different types"),
-                            };
-                        }
-                        if lgl {
-                            Vals::Lgl(Cow::Owned(d))
-                        } else {
-                            Vals::Int(Cow::Owned(d))
-                        }
-                    }
-                    None => return Err(bad("pair values")),
-                };
-                cols.push(col);
-            }
-            Some((cols, seen))
-        } else {
-            None
-        };
-        if let Some(out) = pair_out {
-            out
+            let cols = out_cols
+                .into_iter()
+                .map(|o| o.ok_or_else(|| bad("pair values")).map(OutCol::into_vals))
+                .collect::<savvy::Result<Vec<_>>>()?;
+            (cols, seen)
         } else {
             // each rule's values, `NA` where nobody was kept (0 for a bare `n()`)
             let mut cols_out: Vec<Vals<'static>> = Vec::with_capacity(nr);
@@ -1612,17 +2491,27 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         }
     };
     let mut cur: Option<H> = None;
-    for (r, v) in cols_out.iter().enumerate() {
+    let single = sizes.len() == 1;
+    for (r, v) in cols_out.into_iter().enumerate() {
         let t = gp.targets[r];
         let mut start = 0;
+        let mut v_opt = Some(v);
         for (g, &sz) in sizes.iter().enumerate() {
-            let rows_g: Vec<usize> = (start..start + sz).collect();
-            start += sz;
             if sz == 0 {
                 continue;
             }
-            let col = expr::owned(tidyabm_core::expr::take(v, &rows_g));
-            let miss_g: Vec<bool> = rows_g.iter().map(|&i| !seen_all[i]).collect();
+            let col = if single {
+                v_opt.take().unwrap()
+            } else {
+                let rows_g: Vec<usize> = (start..start + sz).collect();
+                expr::owned(tidyabm_core::expr::take(v_opt.as_ref().unwrap(), &rows_g))
+            };
+            let miss_g: Vec<bool> = if plan.nb_default.is_some() {
+                (start..start + sz).map(|i| !seen_all[i]).collect()
+            } else {
+                Vec::new()
+            };
+            start += sz;
             let Some(col) = apply_nb_default(col, &miss_g, plan.nb_default)? else {
                 return decline("a .default that cannot be applied natively");
             };
@@ -1811,7 +2700,7 @@ fn exec_nb_anyall(plan: &Plan, nb: &NbPlan, st: SEXP) -> savvy::Result<Option<H>
     ) else {
         return decline("edges that are not integers");
     };
-    if !all_bare(&[elt(e, 0), elt(e, 1)])? {
+    if !st_all_bare(&[elt(e, 0), elt(e, 1)])? {
         return decline("edges with attributes");
     }
     // neighbour_table(): every edge read both ways round
@@ -1853,7 +2742,7 @@ fn exec_nb_anyall(plan: &Plan, nb: &NbPlan, st: SEXP) -> savvy::Result<Option<H>
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
     let Some(more) = inputs(&xs)? else {
@@ -2055,7 +2944,7 @@ pub(super) fn exec_nb(plan: &Plan, nb: &NbPlan, st: SEXP) -> savvy::Result<Optio
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
     let Some(more) = inputs(&xs)? else {
@@ -2216,7 +3105,7 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         return decline("edges without from/to");
     };
     let (ec_f, ec_t) = (elt(e, fi_col), elt(e, ti_col));
-    if !all_bare(&[ec_f, ec_t])? {
+    if !st_all_bare(&[ec_f, ec_t])? {
         return decline("edges with attributes");
     }
     let (Some(ef), Some(et)) = (
@@ -2289,7 +3178,7 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
     let Some(more) = inputs(&xs)? else {
@@ -2597,7 +3486,7 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         return decline("a drawn edge column not found");
                     };
                     let (dc, bc) = (elt(e, di), elt(e, bi));
-                    if !all_bare(&[dc, bc])? || len(dc) != m || len(bc) != m {
+                    if !st_all_bare(&[dc, bc])? || len(dc) != m || len(bc) != m {
                         return decline("a drawn edge column with attributes or wrong length");
                     }
                     let (Some(dv), Some(bv)) =
@@ -2665,7 +3554,7 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         return decline("a relation column not found");
                     };
                     let csexp = elt(e, ci_col);
-                    if !all_bare(&[csexp])? || len(csexp) != m {
+                    if !st_all_bare(&[csexp])? || len(csexp) != m {
                         return decline("a relation column with attributes or wrong length");
                     }
                     let Some(cv) = expr::vals_of(csexp, false)? else {

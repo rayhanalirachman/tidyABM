@@ -314,8 +314,11 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
   }
 
   # the formulas marked for [eval_rule()] once, not once per run
-  go$steps <- mark_steps(go$steps)
-  run_fn <- engine_run_once(engine, go$steps, has_until = !is.null(until))  # run_once() unless a Rust path is asked for
+  if (!isTRUE(attr(go, "marked"))) {
+    go$steps <- mark_steps(go$steps)
+    attr(go, "marked") <- TRUE
+  }
+  run_fn <- engine_run_once(engine, go$steps, has_until = !is.null(until), go = go)  # run_once() unless a Rust path is asked for
   one_run <- function(i) {
     o <- withCallingHandlers({
       start <- build_run(model, runs[[i]]$values, seeds[[i]], rebuild)
@@ -424,17 +427,23 @@ new_abm_result <- function(agents, model, network, relations, ticks, record,
 #' which run it was -- `abm_run()` adds those, and only when there is more than
 #' one run to tell apart.
 #' @noRd
-run_once <- function(model, go, ticks, seed, keep, measures, checks = NULL,
-                     bar = NULL, until = NULL, record = "all") {
-  if (!is.null(seed)) local_seed(seed)
+reset_run_envs <- function(n_ag) {
   # nothing stacked carries over from another run; see [bind_groups()]
   # ponytail: a fixed size, decided at the start; below it the bookkeeping
   # costs more than the stacking it saves
-  rm(list = ls(.bound), envir = .bound)
-  rm(list = ls(.eval_env), envir = .eval_env)
-  rm(list = ls(.std_memo, all.names = TRUE), envir = .std_memo)
-  .bound$on <- n_agents(model) >= 5000L
+  if (length(.bound) > 1L || (length(.bound) == 1L && is.null(.bound$on))) {
+    rm(list = ls(.bound), envir = .bound)
+  }
+  if (length(.eval_env) > 0L) rm(list = ls(.eval_env), envir = .eval_env)
+  if (length(.std_memo) > 0L) rm(list = ls(.std_memo, all.names = TRUE), envir = .std_memo)
+  .bound$on <- n_ag >= 5000L
   .run_ctx$tick <- 0L
+}
+
+run_once <- function(model, go, ticks, seed, keep, measures, checks = NULL,
+                     bar = NULL, until = NULL, record = "all") {
+  if (!is.null(seed)) local_seed(seed)
+  reset_run_envs(n_agents(model))
 
   state <- list(
     groups      = model$groups,

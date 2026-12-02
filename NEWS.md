@@ -1,5 +1,29 @@
 # tidyABM (development version)
 
+## Faster spatial and multi-group models
+
+* Grid `abm_neighbours(within = .dist <= r)` indexes cells directly in a CSR
+  table and scans integer stencil rows without square roots, sorting or pair
+  materialisation for `n()`, column summaries and `col == own_<col>` / `!=`
+  (Schelling-large: 192 to 13.6 ms, faster than Agents.jl).
+* Continuous `abm_neighbours(within = .dist <= r)` pre-filters pairs by squared
+  distance, sorts only kept hits when floating-point summation order requires it,
+  evaluates pair chunks in a single pass, and shares pure duplicate subtrees
+  across rules via common subexpression elimination (Flocking-large: 68 to
+  51.9 ms).
+* `abm_match(.by =)` prunes ineligible groups statically, partitions bounded
+  integer keys in linear time, fast-paths two-group `sides = .group` matches
+  without stacking, and keeps scoped matches in Rust (`NativeMatch`) without
+  building an R tibble unless an R step reads it.
+* Grid `abm_move()` flattens cell adjacency into a CSR table (handling bounded
+  non-torus grids without per-mover allocations), tracks `random_empty` free
+  cells in a two-level bitmap, syncs `.x`/`.y` only on groups that moved, and
+  commits changed columns and `abm_birth()` frames in a single protected call
+  (WolfSheep-large: 273 to 138 ms).
+* `abm_setup()` caches built lattices, lattice edge tables and `abm_space()`
+  objects, and `abm_go()` reuses its `RunLoop` and two-slot compiled plans across
+  runs while pre-interning standard symbols and tracking bare state columns.
+
 ## Faster small models
 
 * `abm_neighbours(within =)` whose rules are all `sum()`, `mean()`, `any()`,

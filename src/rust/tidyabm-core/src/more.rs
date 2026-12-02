@@ -594,7 +594,7 @@ pub(crate) fn gamma<'a>(which: u8, x: Vals<'a>, h: &mut dyn Host) -> R<Vals<'a>>
 }
 
 /// The functions on vectors, `x` first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum More {
     Colon,
     /// `seq(x)` of one argument

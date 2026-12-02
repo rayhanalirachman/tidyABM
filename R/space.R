@@ -1,5 +1,7 @@
 # Spatial geometry: discrete grids and continuous spaces ------------------
 
+.space_cache <- new.env(parent = emptyenv())
+
 new_abm_space <- function(type, dims, diagonals = NULL, torus = TRUE, on = NULL) {
   structure(
     list(type = type, dims = dims, diagonals = diagonals, torus = torus, on = on),
@@ -84,7 +86,15 @@ abm_space <- function(type = c("grid", "continuous"), dims, diagonals = NULL,
     )
   }
   torus <- rep_len(torus, length(dims))
-  new_abm_space(type, dims, diagonals = diagonals, torus = torus, on = on)
+  skey <- paste(type, typeof(dims), paste(dims, collapse = "x"),
+                if (is.null(diagonals)) "" else diagonals,
+                paste(torus, collapse = ","), on %||% "", sep = "|")
+  hit <- .space_cache[[skey]]
+  if (!is.null(hit)) return(hit)
+  out <- new_abm_space(type, dims, diagonals = diagonals, torus = torus, on = on)
+  if (length(.space_cache) >= 64L) rm(list = ls(.space_cache), envir = .space_cache)
+  assign(skey, out, envir = .space_cache)
+  out
 }
 
 #' @export

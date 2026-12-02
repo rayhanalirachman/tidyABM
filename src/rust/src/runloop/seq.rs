@@ -76,7 +76,7 @@ fn seq_col(
         return Ok(Ok(None));
     };
     let col = elt(g, ci);
-    if !all_bare(&[col])? {
+    if !st_all_bare(&[col])? {
         return Ok(Err(()));
     }
     let Some(v) = expr::vals_of(col, false)? else {
@@ -136,92 +136,17 @@ fn seq_set(col: &mut Vals<'static>, i: usize, v: &Vals) {
     }
 }
 
-/// The standing match's columns `.id`, `.partner`, `.role`, `.group_id`, optional
-/// `.cost` and its `size`: `Ok(None)` without one, `Ok(Some(None))` for one the step cannot read.
-#[allow(clippy::type_complexity)]
-fn seq_match<'a>(
-    st: SEXP,
-) -> savvy::Result<
-    Option<
-        Option<(
-            &'a [i32],
-            &'a [i32],
-            &'a [SEXP],
-            &'a [i32],
-            Option<&'a [f64]>,
-            i32,
-        )>,
-    >,
-> {
-    let Some(mi) = find_str(st, b"match")? else {
-        return Ok(None);
-    };
-    let ms = elt(st, mi);
-    if ms == rapi_nil() {
-        return Ok(None);
-    }
-    let Some(m) = find_str(ms, b"match")?.map(|j| elt(ms, j)) else {
-        return Ok(Some(None));
-    };
-    let msz = match find_str(ms, b"size")? {
-        Some(si) => {
-            let s = elt(ms, si);
-            store::numbers_of::<i32>(s, INTSXP)?
-                .and_then(|v| v.first().copied())
-                .or_else(|| {
-                    store::numbers_of::<f64>(s, rapi::REALSXP)
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.first().copied())
-                        .map(|x| x as i32)
-                })
-                .unwrap_or(0)
-        }
-        None => 0,
-    };
-    let col =
-        |nm: &[u8]| -> savvy::Result<Option<SEXP>> { Ok(find_str(m, nm)?.map(|j| elt(m, j))) };
-    let (Some(id), Some(pt), Some(role), Some(gid)) = (
-        col(b".id")?,
-        col(b".partner")?,
-        col(b".role")?,
-        col(b".group_id")?,
-    ) else {
-        return Ok(Some(None));
-    };
-    // SAFETY: reading a type tag.
-    if unsafe { rapi::TYPEOF(role) } != STRSXP {
-        return Ok(Some(None));
-    }
-    let (Some(id), Some(pt), Some(gid)) = (
-        store::numbers_of::<i32>(id, INTSXP)?,
-        store::numbers_of::<i32>(pt, INTSXP)?,
-        store::numbers_of::<i32>(gid, INTSXP)?,
-    ) else {
-        return Ok(Some(None));
-    };
-    let role = store::chars_of(role)?;
-    let cost: Option<&[f64]> = match col(b".cost")? {
-        Some(c) => store::numbers_of::<f64>(c, rapi::REALSXP)?,
-        None => None,
-    };
-    if pt.len() != id.len()
-        || role.len() != id.len()
-        || gid.len() != id.len()
-        || cost.is_some_and(|c| c.len() != id.len())
-    {
-        return Ok(Some(None));
-    }
-    Ok(Some(Some((id, pt, role, gid, cost, msz))))
-}
-
 /// `abm_sequential()` natively ([run_sequential()]): the agents in a shuffled
 /// order (or by `.order`), each evaluating its group's rules on its own row, a
 /// later rule reading what an earlier one wrote, and the next agent reading the
 /// columns, globals and relations as the agents before it left them. Every write
 /// is checked as [write_at()] makes it; anything else declines and the step is
 /// replayed on the R path.
-pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
+pub(super) fn exec_seq(
+    plan: &Plan,
+    st: SEXP,
+    cur_match: Option<&NativeMatch>,
+) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
     use std::collections::HashMap;
     use tidyabm_core::sample::NA_INT;
@@ -278,7 +203,7 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let mt = if seq_plan.scope_pop {
         None
     } else {
-        match seq_match(st)? {
+        match read_match_view(st, cur_match)? {
             None => None,
             Some(Some(m)) => Some(m),
             Some(None) => return decline("a match the step cannot read"),
@@ -296,22 +221,20 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 || g.targets.iter().any(|&t| bytes(t).starts_with(b"partner_"))
         });
     let mut order_ids: Vec<i32> = all_ids.to_vec();
-    let midx = match mt {
+    match &mt {
         None if uses_match => return decline("match columns without a standing match"),
-        None => None,
-        Some((mid, ..)) => {
-            if mid.is_empty() {
+        None => {}
+        Some(mv) => {
+            if mv.id.is_empty() {
                 return Ok(Some(keep(st)?));
             }
-            let ix = IdIndex::new(mid);
-            order_ids.retain(|&id| ix.get(id).is_some());
+            order_ids.retain(|&id| mv.index.get(id).is_some());
             if order_ids.is_empty() {
                 return Ok(Some(keep(st)?));
             }
-            Some(ix)
         }
-    };
-    if has_rel_target && !matches!(mt, Some((_, _, _, _, _, 2))) {
+    }
+    if has_rel_target && !mt.as_ref().is_some_and(|m| m.size == 2) {
         return decline("relation write without a pairing match (R's error)");
     }
     let Some(svals) = scope_values(plan)? else {
@@ -325,7 +248,8 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
             let g = elt(groups, j);
             let wgp = &plan.groups[q];
-            let Some(wins) = entry_inputs(st, groups, g, wgp, &svals, None)? else {
+            let Some(wins) = entry_inputs_mv(st, groups, g, wgp, &svals, None, mt.as_ref(), None)?
+            else {
                 return decline("seq when inputs that cannot be built natively");
             };
             // SAFETY: the program is kept alive by the plan's descriptor.
@@ -384,7 +308,7 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 return decline("relation edges without from/to");
             };
             let (cf, ct) = (elt(edges, fi), elt(edges, ti));
-            if !all_bare(&[cf, ct])? {
+            if !st_all_bare(&[cf, ct])? {
                 return decline("relation edges with attributes");
             }
             let (Some(ef), Some(et)) = (
@@ -430,7 +354,7 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             return Ok(Ok(None));
         };
         let col = elt(edges, ej);
-        if !all_bare(&[col])? {
+        if !st_all_bare(&[col])? {
             return Ok(Err(()));
         }
         let Some(v) = expr::vals_of(col, false)? else {
@@ -471,7 +395,7 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     return Ok(None);
                 };
                 let x = elt(st, ti);
-                if !all_bare(&[x])? {
+                if !st_all_bare(&[x])? {
                     return Ok(None);
                 }
                 return match expr::vals_of(x, false)? {
@@ -489,7 +413,7 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 return Ok(Some(x));
             }
             let x = elt(gl, gj);
-            if !all_bare(&[x])? {
+            if !st_all_bare(&[x])? {
                 return Ok(None);
             }
             match expr::vals_of(x, false)? {
@@ -508,7 +432,7 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
         }
         let mut xs = Vec::new();
-        if !read_scope(&svals, &gp.scope, &mut xs) {
+        if !read_scope(&svals, &gp.scope, &mut xs)? {
             return decline("a formula-environment value not found");
         }
         let Some(scope) = inputs(&xs)? else {
@@ -603,7 +527,7 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                                 return decline("wired column not found");
                             };
                             let csexp = elt(*wg, ci);
-                            if !all_bare(&[csexp])? {
+                            if !st_all_bare(&[csexp])? {
                                 return decline("wired column with attributes");
                             }
                             let Some(v) = expr::vals_of(csexp, false)? else {
@@ -682,7 +606,7 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if !read_globals(st, &gp.globs, &mut xs)? {
             return decline("a global not found");
         }
-        if !read_scope(&svals, &gp.scope, &mut xs) {
+        if !read_scope(&svals, &gp.scope, &mut xs)? {
             return decline("a formula-environment value not found");
         }
         let Some(more) = inputs(&xs)? else {
@@ -737,12 +661,19 @@ pub(super) fn exec_seq(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let Some(sg) = &seqs[g] else { continue };
             let (mut pid, mut role, mut gid, mut cost) =
                 (NA_INT, na_str, NA_INT, unsafe { rapi::R_NaReal });
-            if let (Some((_, mpt, mrole, mgid, mcost, _)), Some(ix)) = (mt, &midx) {
-                let r = ix.get(id).ok_or_else(|| bad("an agent not in the match"))?;
-                pid = mpt[r];
-                role = mrole[r] as usize;
-                gid = mgid[r];
-                if let Some(mc) = mcost {
+            if let Some(ref mv) = mt {
+                let r = mv
+                    .index
+                    .get(id)
+                    .ok_or_else(|| bad("an agent not in the match"))?;
+                pid = mv.partner[r];
+                role = if mv.role.is_empty() {
+                    na_str
+                } else {
+                    mv.role[r] as usize
+                };
+                gid = mv.gid[r];
+                if let Some(mc) = mv.cost {
                     cost = mc[r];
                 }
             }

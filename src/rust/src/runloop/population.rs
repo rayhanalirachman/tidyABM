@@ -6,7 +6,7 @@ use super::*;
 fn slice_group(g: SEXP, drop: &[bool]) -> savvy::Result<Option<H>> {
     let k = len(g);
     let cols: Vec<SEXP> = (0..k).map(|j| elt(g, j)).collect();
-    if !all_bare(&cols)? {
+    if !st_all_bare(&cols)? {
         return Ok(None);
     }
     for &c in &cols {
@@ -21,10 +21,12 @@ fn slice_group(g: SEXP, drop: &[bool]) -> savvy::Result<Option<H>> {
     let keep: Vec<usize> = (0..drop.len()).filter(|&i| !drop[i]).collect();
     let m = keep.len();
     let (kp, cp) = (keep.as_ptr(), cols.as_ptr());
+    let rn_sym = cached_sym(|s| s.row_names_sym.get(), c"row.names")?;
+    let rns = rn_sym.get();
     // SAFETY: main thread; the new frame is protected while filled, each new
     // column stored into it as soon as it is allocated; `kp` (m indices, each
     // below the column length) and `cp` (k columns, protected by `g`) are alive
-    // for this call; the frame is kept before anything else allocates.
+    // for this call; `rns` is kept; the frame is kept before anything else allocates.
     unsafe {
         build(move || {
             let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, k as isize));
@@ -76,7 +78,7 @@ fn slice_group(g: SEXP, drop: &[bool]) -> savvy::Result<Option<H>> {
             let rp = rapi::DATAPTR_OR_NULL(rn) as *mut i32;
             *rp = tidyabm_core::sample::NA_INT;
             *rp.add(1) = -(m as i32);
-            rapi::Rf_setAttrib(y, rapi::Rf_install(c"row.names".as_ptr()), rn);
+            rapi::Rf_setAttrib(y, rns, rn);
             rapi::Rf_unprotect(2);
             y
         })
@@ -87,8 +89,24 @@ fn slice_group(g: SEXP, drop: &[bool]) -> savvy::Result<Option<H>> {
 /// `abm_death(when =)` natively ([run_death()]): the condition over each group it
 /// applies to (with the standing match's columns where read), the rows where it
 /// holds removed, pruning dead endpoints from `state$edges` and `state$relations`.
-pub(super) fn exec_death(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
+pub(super) fn exec_death(
+    plan: &Plan,
+    st: SEXP,
+    cur_match: Option<&NativeMatch>,
+) -> savvy::Result<Option<H>> {
     let (prune, wired) = plan.death.unwrap_or((true, None));
+    let mv_opt: Option<MatchView<'_>> = if plan
+        .groups
+        .iter()
+        .any(|g| g.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_")))
+    {
+        match read_match_view(st, cur_match)? {
+            Some(Some(mv)) => Some(mv),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
@@ -119,7 +137,7 @@ pub(super) fn exec_death(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if !read_globals(st, &gp.globs, &mut xs)? {
             return decline("a global not found");
         }
-        if !read_scope(&svals, &gp.scope, &mut xs) {
+        if !read_scope(&svals, &gp.scope, &mut xs)? {
             return decline("a formula-environment value not found");
         }
         let Some(mut ins) = inputs(&xs)? else {
@@ -127,7 +145,7 @@ pub(super) fn exec_death(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         };
         if !gp.mcols.is_empty() {
             let mnames: Vec<&[u8]> = gp.mcols.iter().map(|&c| bytes(c)).collect();
-            match match_inputs(st, groups, g, &mnames)? {
+            match match_inputs(st, groups, g, &mnames, mv_opt.as_ref())? {
                 Some(v) => ins.extend(v),
                 None => return decline("match columns that cannot be built natively"),
             }
@@ -330,18 +348,174 @@ pub(super) fn exec_death(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     Ok(Some(out))
 }
 
+/// Build an updated `tbl_df` appending `kid_rows` (or `kcols[j]` where overridden)
+/// onto `gcols` in a single `build()` allocation pass. Returns `Ok(None)` when
+/// any offspring override column has a different rank than its parent column.
+fn append_tbl_frame(
+    cn: &[SEXP],
+    gcols: &[Vals<'_>],
+    kcols: &[Option<Vals<'_>>],
+    kid_rows: &[usize],
+    n: usize,
+    total: usize,
+) -> savvy::Result<Option<H>> {
+    use tidyabm_core::sample::NA_INT;
+    if gcols
+        .iter()
+        .zip(kcols)
+        .any(|(a, b)| b.as_ref().is_some_and(|bv| rank(a) != rank(bv)))
+    {
+        return Ok(None);
+    }
+    let ncol = cn.len();
+    let all_n = n + total;
+    let rn_sym = cached_sym(|s| s.row_names_sym.get(), c"row.names")?;
+    let cl_sym = cached_sym(|s| s.class_sym.get(), c"class")?;
+    let cl_vec = if let Some(c) = active_sym(|s| s.tbl_class.get()) {
+        Sexps::Borrowed(c)
+    } else {
+        // SAFETY: main thread; `cl` protected while filled and kept immediately.
+        Sexps::Owned(unsafe {
+            build(|| {
+                let cl = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 3));
+                for (q, s) in [c"tbl_df", c"tbl", c"data.frame"].iter().enumerate() {
+                    rapi::SET_STRING_ELT(cl, q as isize, rapi::Rf_mkChar(s.as_ptr()));
+                }
+                rapi::Rf_unprotect(1);
+                cl
+            })
+        }?)
+    };
+    let (rns, cls, clv) = (rn_sym.get(), cl_sym.get(), cl_vec.get());
+    // SAFETY: main thread; `cn` CHARSXPs, `rns`/`cls`/`clv`, and `gcols`/`kcols`
+    // SEXPs/slices live for the whole call; `y`, `nm`, `rn` are protected while
+    // built, and each new column vector is stored into `y` before the next allocation.
+    let frame = unsafe {
+        build(move || {
+            let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, ncol as isize));
+            for j in 0..ncol {
+                let a = &gcols[j];
+                let b = kcols[j].as_ref();
+                match a {
+                    Vals::Lgl(x) => {
+                        let v = rapi::Rf_allocVector(rapi::LGLSXP, all_n as isize);
+                        rapi::SET_VECTOR_ELT(y, j as isize, v);
+                        let dst = rapi::DATAPTR_OR_NULL(v) as *mut i32;
+                        std::ptr::copy_nonoverlapping(x.as_ptr(), dst, n);
+                        match b {
+                            Some(Vals::Lgl(kb)) => {
+                                std::ptr::copy_nonoverlapping(kb.as_ptr(), dst.add(n), total);
+                            }
+                            None => {
+                                for (q, &kr) in kid_rows.iter().enumerate() {
+                                    *dst.add(n + q) = x[kr];
+                                }
+                            }
+                            _ => unreachable!("ranks checked"),
+                        }
+                    }
+                    Vals::Int(x) => {
+                        let v = rapi::Rf_allocVector(INTSXP, all_n as isize);
+                        rapi::SET_VECTOR_ELT(y, j as isize, v);
+                        let dst = rapi::DATAPTR_OR_NULL(v) as *mut i32;
+                        std::ptr::copy_nonoverlapping(x.as_ptr(), dst, n);
+                        match b {
+                            Some(Vals::Int(kb)) => {
+                                std::ptr::copy_nonoverlapping(kb.as_ptr(), dst.add(n), total);
+                            }
+                            None => {
+                                for (q, &kr) in kid_rows.iter().enumerate() {
+                                    *dst.add(n + q) = x[kr];
+                                }
+                            }
+                            _ => unreachable!("ranks checked"),
+                        }
+                    }
+                    Vals::Dbl(x) => {
+                        let v = rapi::Rf_allocVector(rapi::REALSXP, all_n as isize);
+                        rapi::SET_VECTOR_ELT(y, j as isize, v);
+                        let dst = rapi::DATAPTR_OR_NULL(v) as *mut f64;
+                        std::ptr::copy_nonoverlapping(x.as_ptr(), dst, n);
+                        match b {
+                            Some(Vals::Dbl(kb)) => {
+                                std::ptr::copy_nonoverlapping(kb.as_ptr(), dst.add(n), total);
+                            }
+                            None => {
+                                for (q, &kr) in kid_rows.iter().enumerate() {
+                                    *dst.add(n + q) = x[kr];
+                                }
+                            }
+                            _ => unreachable!("ranks checked"),
+                        }
+                    }
+                    Vals::Str(x) => {
+                        let v = rapi::Rf_allocVector(STRSXP, all_n as isize);
+                        rapi::SET_VECTOR_ELT(y, j as isize, v);
+                        for (i, &s) in x.iter().enumerate() {
+                            rapi::SET_STRING_ELT(v, i as isize, s as SEXP);
+                        }
+                        match b {
+                            Some(Vals::Str(kb)) => {
+                                for (q, &s) in kb.iter().enumerate() {
+                                    rapi::SET_STRING_ELT(v, (n + q) as isize, s as SEXP);
+                                }
+                            }
+                            None => {
+                                for (q, &kr) in kid_rows.iter().enumerate() {
+                                    rapi::SET_STRING_ELT(v, (n + q) as isize, x[kr] as SEXP);
+                                }
+                            }
+                            _ => unreachable!("ranks checked"),
+                        }
+                    }
+                }
+            }
+            let nm = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, ncol as isize));
+            for (j, &c) in cn.iter().enumerate() {
+                rapi::SET_STRING_ELT(nm, j as isize, c);
+            }
+            rapi::Rf_setAttrib(y, rapi::R_NamesSymbol, nm);
+            let rn = rapi::Rf_protect(rapi::Rf_allocVector(INTSXP, 2));
+            let rp = rapi::DATAPTR_OR_NULL(rn) as *mut i32;
+            *rp = NA_INT;
+            *rp.add(1) = -(all_n as i32);
+            rapi::Rf_setAttrib(y, rns, rn);
+            rapi::Rf_setAttrib(y, cls, clv);
+            rapi::Rf_unprotect(3);
+            y
+        })
+    }?;
+    Ok(Some(frame))
+}
+
 /// `abm_birth(when =)` natively ([birth_by_condition()], no `attach_via`): per
 /// group the parents (`when`), their offspring counts (`times`, through R's own
 /// `as.integer(round())`), the parents' `cost` and the offspring's `inherit`,
 /// each evaluated in R's order over the rows R evaluates it over; offspring
 /// appended with new ids from `state$next_id`.
-pub(super) fn exec_birth(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
+pub(super) fn exec_birth(
+    plan: &Plan,
+    st: SEXP,
+    cur_match: Option<&NativeMatch>,
+) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
     use tidyabm_core::sample::NA_INT;
     let round_prog = plan.birth.ok_or_else(|| bad("no birth"))?;
     if let Some(c) = plan.count {
         return exec_birth_count(plan, st, c);
     }
+    let mv_opt: Option<MatchView<'_>> = if plan
+        .groups
+        .iter()
+        .any(|g| g.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_")))
+    {
+        match read_match_view(st, cur_match)? {
+            Some(Some(mv)) => Some(mv),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
@@ -401,7 +575,9 @@ pub(super) fn exec_birth(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 expr::note_decline(&Decline("a birth formula that does not fit the group"));
                 return Ok(None);
             }
-            let Some(ins) = entry_inputs(st, groups, g, gp, &svals, rows)? else {
+            let Some(ins) =
+                entry_inputs_mv(st, groups, g, gp, &svals, rows, mv_opt.as_ref(), None)?
+            else {
                 return Ok(None);
             };
             // SAFETY: the program is kept alive by the plan's descriptor.
@@ -473,20 +649,17 @@ pub(super) fn exec_birth(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         // the group's columns (bare atomic only: R appends them with `c()`)
         let cn: Vec<SEXP> = names_of(g)?.to_vec();
         let cols: Vec<SEXP> = (0..len(g)).map(|j| elt(g, j)).collect();
-        if !all_bare(&cols)? {
+        if !st_all_bare(&cols)? {
             return decline("a column with attributes");
         }
         let mut gcols: Vec<Vals> = Vec::with_capacity(cols.len());
         for &c in &cols {
             match expr::vals_of(c, false)? {
-                Some(v) if v.len() == n => gcols.push(expr::owned(v)),
+                Some(v) if v.len() == n => gcols.push(v),
                 _ => return decline("a column that is not a bare atomic vector"),
             }
         }
-        let mut kcols: Vec<Vals> = gcols
-            .iter()
-            .map(|v| tidyabm_core::expr::take(v, &kid_rows))
-            .collect();
+        let mut kcols: Vec<Option<Vals<'static>>> = vec![None; cols.len()];
         let idj = cn
             .iter()
             .position(|&c| bytes(c) == b".id")
@@ -497,10 +670,12 @@ pub(super) fn exec_birth(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         let Some(last) = next_id.checked_add(total as i32) else {
             return decline("ids past the integer range");
         };
-        kcols[idj] = Vals::Int(Cow::Owned((next_id..last).collect()));
-        if let Vals::Int(pid) = &gcols[idj] {
-            for (q, &r) in kid_rows.iter().enumerate() {
-                born.push((next_id + q as i32, pid[r]));
+        kcols[idj] = Some(Vals::Int(Cow::Owned((next_id..last).collect())));
+        if plan.attach.is_some() {
+            if let Vals::Int(pid) = &gcols[idj] {
+                for (q, &r) in kid_rows.iter().enumerate() {
+                    born.push((next_id + q as i32, pid[r]));
+                }
             }
         }
         next_id = last;
@@ -509,6 +684,9 @@ pub(super) fn exec_birth(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let Some(vals) = eval(c, Some(&prows), m)? else {
                 return Ok(None);
             };
+            let per_kid: Vec<usize> = (0..m)
+                .flat_map(|q| std::iter::repeat(q).take(reps[q]))
+                .collect();
             for (r, v) in vals.into_iter().enumerate() {
                 let Some(j) = find(&cn, c.targets[r]) else {
                     return decline("a cost target that is not a column");
@@ -516,30 +694,42 @@ pub(super) fn exec_birth(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 if rank(&v) < rank(&gcols[j]) || (rank(&v) == 3) != (rank(&gcols[j]) == 3) {
                     return decline("a cost of another type than its column");
                 }
-                let mut mask = vec![false; n];
-                for &p in &prows {
-                    mask[p] = true;
-                }
-                // replace(g[[target]], parents, val): the parents' rows in order
-                let mut full_rows = vec![0usize; n];
-                for (q, &p) in prows.iter().enumerate() {
-                    full_rows[p] = q;
-                }
-                let spread = tidyabm_core::expr::take(&v, &full_rows);
-                let newcol = match expr::with_host(|h| {
-                    tidyabm_core::expr::keep_old(spread, Some(&gcols[j]), &mask, h)
-                }) {
-                    Ok(x) => expr::owned(x),
-                    Err(d) => {
-                        expr::note_decline(&d);
-                        return Ok(None);
+                let mut dst_col = if rank(&v) > rank(&gcols[j]) {
+                    match expr::with_host(|h| {
+                        tidyabm_core::expr::cast(gcols[j].clone(), rank(&v), h)
+                    }) {
+                        Ok(x) => expr::owned(x),
+                        Err(d) => {
+                            expr::note_decline(&d);
+                            return Ok(None);
+                        }
                     }
+                } else {
+                    expr::owned(gcols[j].clone())
                 };
-                gcols[j] = newcol;
-                let per_kid: Vec<usize> = (0..m)
-                    .flat_map(|q| std::iter::repeat(q).take(reps[q]))
-                    .collect();
-                kcols[j] = tidyabm_core::expr::take(&v, &per_kid);
+                match (&mut dst_col, &v) {
+                    (Vals::Lgl(dst), Vals::Lgl(src)) | (Vals::Int(dst), Vals::Int(src)) => {
+                        let d = dst.to_mut();
+                        for (q, &p) in prows.iter().enumerate() {
+                            d[p] = src[q];
+                        }
+                    }
+                    (Vals::Dbl(dst), Vals::Dbl(src)) => {
+                        let d = dst.to_mut();
+                        for (q, &p) in prows.iter().enumerate() {
+                            d[p] = src[q];
+                        }
+                    }
+                    (Vals::Str(dst), Vals::Str(src)) => {
+                        let d = dst.to_mut();
+                        for (q, &p) in prows.iter().enumerate() {
+                            d[p] = src[q];
+                        }
+                    }
+                    _ => return decline("a cost of another type than its column"),
+                }
+                gcols[j] = dst_col;
+                kcols[j] = Some(tidyabm_core::expr::take(&v, &per_kid));
             }
         }
         // inherit: over one row per offspring (the group as it was), to the offspring
@@ -551,26 +741,12 @@ pub(super) fn exec_birth(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 let Some(j) = find(&cn, ih.targets[r]) else {
                     return decline("an inherit target that is not a column");
                 };
-                kcols[j] = v;
+                kcols[j] = Some(v);
             }
         }
-        // appended column by column (`append_rows()`'s `c()`), same types only
-        if gcols.iter().zip(&kcols).any(|(a, b)| rank(a) != rank(b)) {
+        let Some(frame) = append_tbl_frame(&cn, &gcols, &kcols, &kid_rows, n, total)? else {
             return decline("offspring columns of another type");
-        }
-        let all_n = n + total;
-        let mut out = OwnedListSexp::new(cols.len(), false)?;
-        for (j, (a, b)) in gcols.iter().zip(&kcols).enumerate() {
-            let both: Vals = match (a, b) {
-                (Vals::Lgl(x), Vals::Lgl(y)) => Vals::Lgl(Cow::Owned([&x[..], &y[..]].concat())),
-                (Vals::Int(x), Vals::Int(y)) => Vals::Int(Cow::Owned([&x[..], &y[..]].concat())),
-                (Vals::Dbl(x), Vals::Dbl(y)) => Vals::Dbl(Cow::Owned([&x[..], &y[..]].concat())),
-                (Vals::Str(x), Vals::Str(y)) => Vals::Str(Cow::Owned([&x[..], &y[..]].concat())),
-                _ => return Err(bad("append types")),
-            };
-            out.set_value(j, expr::to_r(&both, all_n)?)?;
-        }
-        let frame = tbl_frame(out.inner(), &cn, all_n)?;
+        };
         new_groups.push((k, frame));
     }
     if next_id == start_id {
@@ -641,7 +817,7 @@ fn attach_draws(
     let en = names_of(edges)?;
     if bytes(en[0]) != b"from"
         || bytes(en[1]) != b"to"
-        || !all_bare(&[elt(edges, 0), elt(edges, 1)])?
+        || !st_all_bare(&[elt(edges, 0), elt(edges, 1)])?
     {
         expr::note_decline(&Decline("edges the step cannot extend"));
         return Ok(None);
@@ -771,7 +947,9 @@ fn attach_draws(
     // SAFETY: main thread; `edges` (protected by the state) donates its
     // attributes, then the row names are set to the compact `c(NA, -n)`; the new
     // list and row names are protected while built; the columns are kept by
-    // `hold`.
+    // `hold`, `rns` is kept.
+    let rn_sym = cached_sym(|s| s.row_names_sym.get(), c"row.names")?;
+    let rns = rn_sym.get();
     let out = unsafe {
         build(move || {
             let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, 2));
@@ -782,7 +960,7 @@ fn attach_draws(
             let rp = rapi::DATAPTR_OR_NULL(rn) as *mut i32;
             *rp = NA_INT;
             *rp.add(1) = -(n as i32);
-            rapi::Rf_setAttrib(y, rapi::Rf_install(c"row.names".as_ptr()), rn);
+            rapi::Rf_setAttrib(y, rns, rn);
             rapi::Rf_unprotect(2);
             y
         })
@@ -845,13 +1023,13 @@ fn exec_birth_count(plan: &Plan, st: SEXP, count: usize) -> savvy::Result<Option
     };
     let cn: Vec<SEXP> = names_of(g)?.to_vec();
     let cols: Vec<SEXP> = (0..len(g)).map(|j| elt(g, j)).collect();
-    if !all_bare(&cols)? {
+    if !st_all_bare(&cols)? {
         return decline("a column with attributes");
     }
     let mut gcols: Vec<Vals> = Vec::with_capacity(cols.len());
     for &c in &cols {
         match expr::vals_of(c, false)? {
-            Some(v) if v.len() == n => gcols.push(expr::owned(v)),
+            Some(v) if v.len() == n => gcols.push(v),
             _ => return decline("a column that is not a bare atomic vector"),
         }
     }
@@ -867,11 +1045,8 @@ fn exec_birth_count(plan: &Plan, st: SEXP, count: usize) -> savvy::Result<Option
         tidyabm_core::sample::sample_int(r, n, count, true).map_err(|e| bad(&format!("birth: {e}")))
     })?;
     let trows: Vec<usize> = picks.iter().map(|&i| i as usize - 1).collect();
-    let mut kcols: Vec<Vals> = gcols
-        .iter()
-        .map(|v| tidyabm_core::expr::take(v, &trows))
-        .collect();
-    kcols[idj] = Vals::Int(Cow::Owned((next_id..last).collect()));
+    let mut kcols: Vec<Option<Vals<'static>>> = vec![None; cols.len()];
+    kcols[idj] = Some(Vals::Int(Cow::Owned((next_id..last).collect())));
     let g0 = plan.groups.iter().filter(|e| e.part == 2 || e.part == 3);
     for gp in g0 {
         if gp.prog.is_null() {
@@ -893,24 +1068,12 @@ fn exec_birth_count(plan: &Plan, st: SEXP, count: usize) -> savvy::Result<Option
             let Some(j) = find(&cn, gp.targets[r]) else {
                 return decline("a target that is not a column");
             };
-            kcols[j] = expr::owned(recycle(v, count));
+            kcols[j] = Some(expr::owned(recycle(v, count)));
         }
     }
-    if gcols.iter().zip(&kcols).any(|(a, b)| rank(a) != rank(b)) {
+    let Some(frame) = append_tbl_frame(&cn, &gcols, &kcols, &trows, n, count)? else {
         return decline("offspring columns of another type");
-    }
-    let all_n = n + count;
-    let mut out = OwnedListSexp::new(cols.len(), false)?;
-    for (j, (a, b)) in gcols.iter().zip(&kcols).enumerate() {
-        let both: Vals = match (a, b) {
-            (Vals::Lgl(x), Vals::Lgl(y)) => Vals::Lgl(Cow::Owned([&x[..], &y[..]].concat())),
-            (Vals::Int(x), Vals::Int(y)) => Vals::Int(Cow::Owned([&x[..], &y[..]].concat())),
-            (Vals::Dbl(x), Vals::Dbl(y)) => Vals::Dbl(Cow::Owned([&x[..], &y[..]].concat())),
-            (Vals::Str(x), Vals::Str(y)) => Vals::Str(Cow::Owned([&x[..], &y[..]].concat())),
-            _ => return Err(bad("append types")),
-        };
-        out.set_value(j, expr::to_r(&both, all_n)?)?;
-    }
+    };
     let born: Vec<(i32, i32)> = (next_id..last).map(|id| (id, NA_INT)).collect();
     let new_edges = match plan.attach {
         Some((mode, links)) => match attach_draws(st, mode, links, &born, &existing)? {
@@ -919,7 +1082,6 @@ fn exec_birth_count(plan: &Plan, st: SEXP, count: usize) -> savvy::Result<Option
         },
         None => None,
     };
-    let frame = tbl_frame(out.inner(), &cn, all_n)?;
     // SAFETY: reading a static of R's (unused names: the indices are in range).
     let blank = unsafe { rapi::R_BlankString };
     let gs = with_elt(groups, tg_idx, frame.get(), blank)?;

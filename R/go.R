@@ -1,7 +1,8 @@
 # The behavioural block --------------------------------------------------
 
 new_abm_go <- function(steps) {
-  structure(list(steps = steps), class = "abm_go")
+  structure(list(steps = mark_steps(steps), .cache = new.env(parent = emptyenv())),
+            class = "abm_go", marked = TRUE)
 }
 
 #' Flatten plain lists of steps passed into `abm_go()`, `abm_repeat()`, etc.

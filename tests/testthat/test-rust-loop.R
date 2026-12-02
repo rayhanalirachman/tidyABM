@@ -613,3 +613,375 @@ test_that("abm_repeat() blocks run inside the loop, natively where their steps a
     expect_identical(class(a), class(b))
   }
 })
+
+test_that("Phase 1: grid CSR, fused own_ comparisons (Int/Dbl/Str with NA), and chunked pairs agree", {
+  # 1. Grid CSR + fused micro-ops across torus & non-torus, multiple agents per cell, NAs, cand_rest
+  for (tor in c(FALSE, TRUE)) {
+    mg <- abm_setup(
+      agents = abm_agents(
+        n = 140,
+        gi = ~c(NA_integer_, sample(1:3, n - 1, TRUE)),
+        gd = ~c(NA_real_, round(runif(n - 1), 0)),
+        gs = ~c(NA_character_, sample(c("a", "b"), n - 1, TRUE)),
+        active = ~c(TRUE, runif(n - 1) > 0.2),
+        cnt = 0L, si = 0L, mi = 0, md = 0, as1 = NA, al1 = NA, si_narm = 0L,
+        at = ~sample.int(100, n, replace = TRUE)
+      ),
+      space = abm_space(type = "grid", dims = c(10, 10), torus = tor),
+      seed = 11
+    )
+    go_g <- abm_go(
+      abm_neighbours(
+        cnt ~ n(),
+        si ~ sum(gi == own_gi),
+        si_narm ~ sum(gi == own_gi, na.rm = TRUE),
+        mi ~ mean(gi != own_gi),
+        md ~ mean(gd == own_gd, na.rm = TRUE),
+        as1 ~ any(gs == own_gs),
+        al1 ~ all(gs != own_gs, na.rm = TRUE),
+        within = .dist <= 1.5 & active & .id != own_.id,
+        .default = 0
+      )
+    )
+    expect_engines_agree(mg, go_g, ticks = 2, seed = 5, what = paste("grid csr fused torus=", tor))
+    run_in("rust", mg, go_g, ticks = 2, seed = 5)
+    expect_identical(.rl_last$stats[[2]], 0L)
+  }
+
+  # 2. Small torus grid where 2 * ri + 1 >= w (must fall back cleanly, no duplicate cells)
+  ms <- abm_setup(
+    agents = abm_agents(n = 80, g = ~sample(1:2, n, TRUE), s = 0L, k = 0L,
+                        at = ~sample.int(25, n, replace = TRUE)),
+    space = abm_space(type = "grid", dims = c(5, 5), torus = TRUE),
+    seed = 7
+  )
+  go_s <- abm_go(abm_neighbours(s ~ sum(g == own_g), k ~ n(),
+                                within = .dist < 2.5 & .id != own_.id, .default = 0L))
+  expect_engines_agree(ms, go_s, ticks = 2, seed = 3, what = "small torus grid fallback")
+
+  # 3. Continuous chunked pair_mode (> 4096 pairs) with shared CSE subexpressions
+  mc <- abm_setup(
+    agents = abm_agents(n = 260, vx = ~runif(n), vy = ~runif(n),
+                        nb = 0L, cx = 0, sx = 0, mx = 0),
+    space = abm_space(type = "continuous", dims = c(20, 20), torus = TRUE),
+    globals = list(w = 20, r = 4.5, sep = 1.5),
+    seed = 13
+  )
+  go_c <- abm_go(
+    abm_neighbours(
+      nb ~ n(),
+      cx ~ sum(.x - own_.x - w * round((.x - own_.x) / w)),
+      sx ~ sum((.dist < sep) * -(.x - own_.x - w * round((.x - own_.x) / w))),
+      mx ~ sum(vx),
+      within = .dist <= r & .id != own_.id,
+      .default = 0
+    )
+  )
+  expect_engines_agree(mc, go_c, ticks = 2, seed = 9, what = "chunked pair_mode >4096")
+  run_in("rust", mc, go_c, ticks = 2, seed = 9)
+  expect_identical(.rl_last$stats[[2]], 0L)
+})
+
+test_that("Phase 2: RunLoop rebind, schema_key, value space check, and re-entrancy are sound", {
+  # 1. Reusing the same `go` across multiple runs of the same schema skips recompilation
+  m1 <- abm_setup(
+    agents = abm_agents(n = 25, x = ~runif(n), vx = 0.2, vy = 0.1),
+    space = abm_space("continuous", dims = c(10, 10), torus = TRUE),
+    globals = list(step_k = 1),
+    seed = 1
+  )
+  go_mv <- abm_go(
+    abm_rules(x ~ x + step_k),
+    abm_move(to = offset(vx, vy))
+  )
+  r_first <- run_in("rust", m1, go_mv, ticks = 2, seed = 10)
+  expect_gt(.rl_last$stats[[3]], 0L)
+  r_second <- run_in("rust", m1, go_mv, ticks = 2, seed = 10)
+  expect_identical(.rl_last$stats[[3]], 0L)
+  expect_identical(r_first$agents, r_second$agents)
+
+  # 2. Uncached continuous space (different SEXP pointer, identical value) does not decline
+  m1_copy <- m1
+  m1_copy$space <- structure(
+    list(type = "continuous", dims = c(10, 10), diagonals = NULL, torus = c(TRUE, TRUE), on = NULL),
+    class = "abm_space"
+  )
+  expect_engines_agree(m1_copy, go_mv, ticks = 2, seed = 10, what = "value-equal continuous space")
+  run_in("rust", m1_copy, go_mv, ticks = 2, seed = 10)
+  expect_identical(.rl_last$stats[[2]], 0L)
+
+  # 3. Same `go` across a different space size, column type, and function global
+  m2 <- abm_setup(
+    agents = abm_agents(n = 15, x = ~seq_len(n), vx = -0.3, vy = 0.4, extra = 1L),
+    space = abm_space("continuous", dims = c(25, 25), torus = c(TRUE, FALSE)),
+    globals = list(step_k = 2L),
+    seed = 2
+  )
+  expect_engines_agree(m2, go_mv, ticks = 2, seed = 11, what = "different dims and column types")
+  # Re-run m1 with measures, checks, and until changing between calls
+  expect_engines_agree(m1, go_mv, ticks = 3, seed = 10,
+                       measures = list(mx = ~mean(x)),
+                       checks = list(pos = ~all(vx > 0)),
+                       until = ~mean(x) > 100,
+                       what = "rebound with measures/checks/until")
+  expect_engines_agree(m1, go_mv, ticks = 2, seed = 10,
+                       measures = list(vx_sum = ~sum(vx)),
+                       what = "rebound with different measures")
+
+  # 4. Same `go` across different lattice dimensions and globals
+  go_lat <- abm_go(abm_move(to = "random_neighbour"))
+  ml1 <- abm_setup(agents = abm_agents(n = 12), space = abm_space("grid", dims = c(5, 5), torus = FALSE), seed = 1)
+  ml2 <- abm_setup(agents = abm_agents(n = 12), space = abm_space("grid", dims = c(8, 8), torus = TRUE), seed = 2)
+  expect_engines_agree(ml1, go_lat, ticks = 2, seed = 4, what = "lattice 5x5")
+  expect_engines_agree(ml2, go_lat, ticks = 2, seed = 4, what = "lattice 8x8")
+
+  # 5. Re-entrancy: an R measure calls abm_run with the same `go` mid-run
+  go_re <- abm_go(abm_rules(x ~ x + 1L))
+  mr <- abm_setup(agents = abm_agents(n = 5, x = 0L), seed = 1)
+  inner_res <- NULL
+  outer_res <- run_in("rust", mr, go_re, ticks = 2, seed = 1,
+                      measures = list(nest = ~{
+                        inner_res <<- run_in("rust", mr, go_re, ticks = 1, seed = 1)$agents$x
+                        mean(x)
+                      }))
+  expect_identical(inner_res, c(rep(0L, 5), rep(1L, 5)))
+  expect_equal(outer_res$model$nest, c(0, 1, 2))
+})
+
+test_that("Phase 3: group-pruned match, O(M) integer .by partition, and NativeMatch agree", {
+  # 1. Scoped & nested opposite_group with 1v1, 1vN, single-side, and NA integer keys + group pruning
+  m <- abm_setup(
+    agents = list(
+      patches = abm_agents(n = 40, loc = ~seq_len(n), grown = ~c(rep(TRUE, 25), rep(FALSE, 15))),
+      sheep   = abm_agents(n = 30, loc = ~c(NA_integer_, rep(1:3, each = 5), sample(4:30, 14, TRUE)),
+                           energy = 10, tag = ~seq_len(n)),
+      wolves  = abm_agents(n = 15, loc = ~c(1L, 1L, 2L, sample(3:30, 12, TRUE)),
+                           energy = 20, tag = ~seq_len(n) + 100L)
+    ),
+    seed = 21
+  )
+  go_nested <- abm_go(
+    abm_match(
+      pair = "opposite_group", sides = .group, .by = loc,
+      eligible = .group == "sheep" | (.group == "patches" & grown),
+      abm_rules(energy ~ energy + 5, when = .group == "sheep" & !is.na(.partner)),
+      abm_match(
+        pair = "opposite_group", sides = .group, .by = loc,
+        eligible = .group %in% c("wolves", "sheep"),
+        abm_rules(energy ~ energy + partner_tag, when = .group == "wolves" & !is.na(.partner)),
+        abm_death(when = .group == "sheep" & !is.na(.partner))
+      ),
+      abm_rules(grown ~ FALSE, when = .group == "patches" & !is.na(.partner))
+    )
+  )
+  expect_engines_agree(m, go_nested, ticks = 3, seed = 7, what = "nested scoped opposite_group + NativeMatch")
+
+  # 2. Native match followed by R-fallback step (materialize_match) and native step after
+  r_bump <- function(x, p) x + ifelse(is.na(p), 0, 1)
+  go_mixed <- abm_go(
+    abm_match(pair = "opposite_group", sides = .group, .by = loc,
+              eligible = .group %in% c("wolves", "sheep")),
+    abm_rules(energy ~ r_bump(energy, .partner), when = .group == "wolves"),
+    abm_rules(energy ~ energy + 1, when = .group == "sheep" & !is.na(.partner))
+  )
+  expect_engines_agree(m, go_mixed, ticks = 2, seed = 12, what = "NativeMatch materialized to R step")
+
+  # 3. one_of without among must NOT prune non-eligible candidate groups
+  go_oneof <- abm_go(
+    abm_match(pair = "one_of", eligible = .group == "wolves"),
+    abm_rules(energy ~ energy + partner_energy, when = .group == "wolves" & !is.na(.partner))
+  )
+  expect_engines_agree(m, go_oneof, ticks = 2, seed = 15, what = "one_of without among keeps all candidate groups")
+})
+
+test_that("Phase 4: CSR bounded-grid moves, FreeSet, selective sync, and single-pass birth agree", {
+  # 1. Bounded grid (torus = FALSE): variable corner/edge/interior degrees for random_neighbour & random_empty_neighbour
+  mb <- abm_setup(
+    agents = abm_agents(n = 40),
+    space = abm_space("grid", dims = c(5, 5), torus = FALSE),
+    seed = 31
+  )
+  go_rn <- abm_go(abm_move(to = "random_neighbour"))
+  expect_engines_agree(mb, go_rn, ticks = 5, seed = 8, what = "bounded grid random_neighbour CSR")
+  run_in("rust", mb, go_rn, ticks = 5, seed = 8)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  mb_avoid <- abm_setup(
+    agents = abm_agents(n = 18),
+    space = abm_space("grid", dims = c(5, 5), torus = FALSE),
+    seed = 32
+  )
+  go_ren <- abm_go(abm_move(to = "random_empty_neighbour"))
+  expect_engines_agree(mb_avoid, go_ren, ticks = 5, seed = 9, what = "bounded grid random_empty_neighbour CSR")
+  run_in("rust", mb_avoid, go_ren, ticks = 5, seed = 9)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 2. Multi-block FreeSet (> 1024 cells) random_empty with when =
+  ml_empty <- abm_setup(
+    agents = abm_agents(n = 1800, happy = ~runif(n) > 0.4),
+    space = abm_space("grid", dims = c(50, 50), torus = TRUE),
+    seed = 33
+  )
+  go_empty <- abm_go(
+    abm_move(to = "random_empty", when = !happy),
+    abm_rules(happy ~ runif(n()) > 0.3)
+  )
+  expect_engines_agree(ml_empty, go_empty, ticks = 4, seed = 11, what = "multi-block FreeSet random_empty")
+  run_in("rust", ml_empty, go_empty, ticks = 4, seed = 11)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 3. Multi-group selective .x/.y sync: rule moves wolves via .cell (R step), then sheep move natively
+  m_mg <- abm_setup(
+    agents = list(
+      sheep  = abm_agents(n = 25),
+      wolves = abm_agents(n = 15)
+    ),
+    space = abm_space("grid", dims = c(6, 6), torus = FALSE),
+    seed = 34
+  )
+  go_mg <- abm_go(
+    abm_rules(.cell ~ if_else(.cell < 36L, .cell + 1L, 1L), when = .group == "wolves"),
+    abm_move(to = "random_neighbour", who = "sheep")
+  )
+  expect_engines_agree(m_mg, go_mg, ticks = 4, seed = 13, what = "multi-group selective .x/.y sync")
+
+  # 4. Single-pass abm_birth with times, cost (including Int -> Dbl promotion), and inherit
+  m_birth <- abm_setup(
+    agents = abm_agents(n = 20, energy = 10L, tag = ~paste0("a", seq_len(n)), gen = 1L),
+    seed = 35
+  )
+  go_birth <- abm_go(
+    abm_birth(
+      when = energy >= 8,
+      times = 2L,
+      cost = energy ~ energy / 2,
+      inherit = gen ~ gen + 1L
+    )
+  )
+  expect_engines_agree(m_birth, go_birth, ticks = 3, seed = 14, what = "abm_birth cost promotion + inherit")
+  run_in("rust", m_birth, go_birth, ticks = 3, seed = 14)
+  expect_identical(loop_stats()[["declined"]], 0L)
+})
+
+test_that("Phase 5: known_bare safety, lazy ctx/seed, two_group match, and GridCsr cell_vals agree", {
+  # 1. Attributed (factor) column & attributed global must NOT be mis-classified by known_bare
+  m_attr <- abm_setup(
+    agents = abm_agents(
+      n = 30,
+      x = ~seq_len(n) + 0.0,
+      grp = ~factor(rep(c("a", "b", "c"), 10)),
+      y = ~seq_len(n)
+    ),
+    globals = list(k = structure(2, custom = "meta")),
+    seed = 41
+  )
+  go_attr <- abm_go(
+    abm_rules(x ~ x + 1),
+    abm_rules(y ~ y + k)
+  )
+  expect_engines_agree(m_attr, go_attr, ticks = 4, seed = 1, what = "attributed column + global known_bare false")
+
+  # 2. Drawing step succeeding on ticks 1-2 then declining mid-run (lazy cur_st & save_seed restore)
+  m_decl <- abm_setup(agents = abm_agents(n = 30, x = ~runif(n), w = 1L), seed = 42)
+  go_decl <- abm_go(
+    abm_rules(x ~ x + 0.1),
+    abm_rules(x ~ x + runif(n()), w = w ~ w * 40000L)
+  )
+  expect_warning(ref_d <- run_in("r", m_decl, go_decl, ticks = 4, seed = 7), "NA")
+  withr::local_seed(1)
+  expect_warning(got_d <- run_in("rust", m_decl, go_decl, ticks = 4, seed = 7), "NA")
+  expect_identical(got_d, ref_d)
+  expect_gt(loop_stats()[["declined"]], 0L)
+  withr::local_seed(1)
+  run_in("r", m_decl, go_decl, ticks = 4, seed = NULL)$agents |> suppressWarnings()
+  s_r <- rng_get()
+  withr::local_seed(1)
+  run_in("rust", m_decl, go_decl, ticks = 4, seed = NULL)$agents |> suppressWarnings()
+  expect_identical(rng_get(), s_r)
+
+  # 3. Two-group opposite_group by .group + integer .by (reverse ASCII group names, compound elig, 1-side empty, dbl fallback)
+  m_tg <- abm_setup(
+    agents = list(
+      zeta  = abm_agents(n = 35, loc = ~c(1:10, sample(1:20, 25, TRUE)), loc_d = ~as.double(loc),
+                         score = ~seq_len(n), energy = 10, hit = 0L),
+      alpha = abm_agents(n = 30, loc = ~c(1:10, sample(1:20, 20, TRUE)), loc_d = ~as.double(loc),
+                         flag = ~rep(c(TRUE, FALSE), 15), energy = 5, hit = 0L)
+    ),
+    seed = 43
+  )
+  go_tg_const <- abm_go(
+    abm_match(pair = "opposite_group", sides = .group, .by = loc,
+              abm_rules(hit ~ hit + 1L, when = !is.na(.partner)))
+  )
+  expect_engines_agree(m_tg, go_tg_const, ticks = 3, seed = 21, what = "two_group always-true reverse ASCII")
+  run_in("rust", m_tg, go_tg_const, ticks = 3, seed = 21)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  go_tg_comp <- abm_go(
+    abm_match(pair = "opposite_group", sides = .group, .by = loc,
+              eligible = (.group == "zeta" & score > 5) | (.group == "alpha" & flag),
+              abm_rules(energy ~ energy + 2, when = !is.na(.partner)))
+  )
+  expect_engines_agree(m_tg, go_tg_comp, ticks = 3, seed = 22, what = "two_group compound per-group elig")
+  run_in("rust", m_tg, go_tg_comp, ticks = 3, seed = 22)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  go_tg_oneside <- abm_go(
+    abm_match(pair = "opposite_group", sides = .group, .by = loc,
+              eligible = .group == "alpha",
+              abm_rules(hit ~ hit + 1L, when = !is.na(.partner)))
+  )
+  expect_engines_agree(m_tg, go_tg_oneside, ticks = 2, seed = 23, what = "two_group single-side false")
+
+  go_tg_dbl <- abm_go(
+    abm_match(pair = "opposite_group", sides = .group, .by = loc_d,
+              abm_rules(hit ~ hit + 1L, when = !is.na(.partner)))
+  )
+  expect_engines_agree(m_tg, go_tg_dbl, ticks = 2, seed = 24, what = "two_group dbl key fallback")
+  run_in("rust", m_tg, go_tg_dbl, ticks = 2, seed = 24)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 4. GridCsr cell_vals: multiple agents/cell, NAs, cand_mask, and dist_strict = TRUE
+  m_csr <- abm_setup(
+    agents = abm_agents(
+      n = 90,
+      grp = ~c(NA_integer_, sample(1:3, n - 1L, TRUE)),
+      active = ~runif(n) > 0.25,
+      same_frac = 0,
+      diff_cnt = 0L
+    ),
+    space = abm_space("grid", dims = c(6, 6), torus = TRUE),
+    seed = 44
+  )
+  go_csr_na <- abm_go(
+    abm_neighbours(same_frac ~ mean(grp == own_grp), within = .dist <= 2)
+  )
+  expect_engines_agree(m_csr, go_csr_na, ticks = 3, seed = 31, what = "GridCsr cell_vals with NAs")
+  run_in("rust", m_csr, go_csr_na, ticks = 3, seed = 31)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  m_csr2 <- abm_setup(
+    agents = abm_agents(
+      n = 90,
+      grp = ~sample(1:3, n, TRUE),
+      active = ~runif(n) > 0.3,
+      same_frac = 0,
+      diff_cnt = 0L
+    ),
+    space = abm_space("grid", dims = c(6, 6), torus = FALSE),
+    seed = 45
+  )
+  go_csr_mask <- abm_go(
+    abm_neighbours(same_frac ~ mean(grp == own_grp), within = .dist <= 2 & active)
+  )
+  expect_engines_agree(m_csr2, go_csr_mask, ticks = 3, seed = 32, what = "GridCsr cell_vals with cand_mask")
+  run_in("rust", m_csr2, go_csr_mask, ticks = 3, seed = 32)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  go_csr_strict <- abm_go(
+    abm_neighbours(diff_cnt ~ sum(grp != own_grp), within = .dist < 0.5)
+  )
+  expect_engines_agree(m_csr2, go_csr_strict, ticks = 3, seed = 33, what = "GridCsr cell_vals strict r < 0.5 multi-per-cell")
+  run_in("rust", m_csr2, go_csr_strict, ticks = 3, seed = 33)
+  expect_identical(loop_stats()[["declined"]], 0L)
+})

@@ -69,7 +69,7 @@ pub enum Konst {
     Str(usize),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Un {
     Neg,
     Not,
@@ -79,7 +79,7 @@ pub enum Un {
     IsNaN,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bin {
     Add,
     Sub,
@@ -142,7 +142,7 @@ fn libm(x: &[f64], f: impl Fn(f64) -> f64) -> Vec<f64> {
 }
 
 /// Group 1's vector functions (one `Node::Vec1` each).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Vec1 {
     /// `rev(x)`
     Rev,
@@ -175,7 +175,7 @@ pub enum Vec1 {
     Zeros(bool),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Red {
     Sum,
     Mean,
@@ -265,6 +265,8 @@ pub enum Node {
     RDist(u8, bool, Box<Node>, Option<Box<Node>>),
     /// groups 1 and 2 (`rev`, `sort`, `match`, `rep`, `pnorm`, ...) of the arguments
     Vec1(Vec1, Vec<Node>),
+    /// Common subexpression slot: `(slot, is_last_use, inner)`.
+    Cse(usize, bool, Box<Node>),
 }
 
 /// What the evaluator needs from R.
@@ -409,7 +411,7 @@ pub(crate) fn as_dbl<'a>(v: Vals<'a>, na: f64) -> R<Cow<'a, [f64]>> {
 
 /// `v` cast to type rank `to` (0 logical, 1 integer, 2 double, 3 string) as vctrs
 /// casts within a common type; an unspecified `NA` vector becomes `NA` of `to`.
-fn cast<'a>(v: Vals<'a>, to: u8, h: &dyn Host) -> R<Vals<'a>> {
+pub fn cast<'a>(v: Vals<'a>, to: u8, h: &dyn Host) -> R<Vals<'a>> {
     if v.rank() == to {
         return Ok(v);
     }
@@ -448,7 +450,46 @@ fn common_type(vals: &[&Vals]) -> R<u8> {
 
 /// Evaluate `node` over `n` rows with `inputs`.
 pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) -> R<Vals<'a>> {
+    eval_with(node, inputs, n, h, None)
+}
+
+/// Evaluate `node` over `n` rows with `inputs`, sharing [`Node::Cse`] slots in `cache`.
+pub fn eval_cse<'a>(
+    node: &Node,
+    inputs: &[Vals<'a>],
+    n: usize,
+    h: &mut dyn Host,
+    cache: &mut [Option<Vals<'a>>],
+) -> R<Vals<'a>> {
+    eval_with(node, inputs, n, h, Some(cache))
+}
+
+fn eval_with<'a>(
+    node: &Node,
+    inputs: &[Vals<'a>],
+    n: usize,
+    h: &mut dyn Host,
+    mut cse: Option<&mut [Option<Vals<'a>>]>,
+) -> R<Vals<'a>> {
     match node {
+        Node::Cse(slot, last, inner) => {
+            if let Some(c) = cse {
+                if let Some(hit) = if *last {
+                    c[*slot].take()
+                } else {
+                    c[*slot].clone()
+                } {
+                    return Ok(hit);
+                }
+                let v = eval_with(inner, inputs, n, h, Some(c))?;
+                if !*last {
+                    c[*slot] = Some(v.clone());
+                }
+                Ok(v)
+            } else {
+                eval_with(inner, inputs, n, h, None)
+            }
+        }
         Node::Const(k) => Ok(match *k {
             Konst::Lgl(x) => Vals::Lgl(Cow::Owned(vec![x])),
             Konst::Int(x) => Vals::Int(Cow::Owned(vec![x])),
@@ -460,17 +501,17 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             let n = i32::try_from(n).map_err(|_| Decline("n() too large"))?;
             Ok(Vals::Int(Cow::Owned(vec![n])))
         }
-        Node::Unary(op, x) => unary(*op, eval(x, inputs, n, h)?, h),
+        Node::Unary(op, x) => unary(*op, eval_with(x, inputs, n, h, cse)?, h),
         Node::Bin(op, a, b) => {
             // R evaluates both sides, left first (also for `&` and `|`)
-            let a = eval(a, inputs, n, h)?;
-            let b = eval(b, inputs, n, h)?;
+            let a = eval_with(a, inputs, n, h, cse.as_deref_mut())?;
+            let b = eval_with(b, inputs, n, h, cse)?;
             binary(*op, a, b, h)
         }
         Node::IfElse(c, t, f) => {
-            let c = eval(c, inputs, n, h)?;
-            let t = eval(t, inputs, n, h)?;
-            let f = eval(f, inputs, n, h)?;
+            let c = eval_with(c, inputs, n, h, cse.as_deref_mut())?;
+            let t = eval_with(t, inputs, n, h, cse.as_deref_mut())?;
+            let f = eval_with(f, inputs, n, h, cse)?;
             if_else(c, t, f, h)
         }
         Node::CaseWhen(pairs, default) => {
@@ -479,11 +520,11 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             let mut conds = Vec::with_capacity(pairs.len());
             let mut vals = Vec::with_capacity(pairs.len());
             for (c, v) in pairs {
-                conds.push(eval(c, inputs, n, h)?);
-                vals.push(eval(v, inputs, n, h)?);
+                conds.push(eval_with(c, inputs, n, h, cse.as_deref_mut())?);
+                vals.push(eval_with(v, inputs, n, h, cse.as_deref_mut())?);
             }
             let def = match default {
-                Some(d) => Some(eval(d, inputs, n, h)?),
+                Some(d) => Some(eval_with(d, inputs, n, h, cse)?),
                 None => None,
             };
             case_when(conds, vals, def, h)
@@ -491,12 +532,12 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         Node::PMinMax(max, args) => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
-                vals.push(eval(a, inputs, n, h)?);
+                vals.push(eval_with(a, inputs, n, h, cse.as_deref_mut())?);
             }
             pminmax(*max, vals, h)
         }
         Node::Libm(f, x) => {
-            let x = as_dbl(eval(x, inputs, n, h)?, h.na_real())?;
+            let x = as_dbl(eval_with(x, inputs, n, h, cse)?, h.na_real())?;
             let warns = match f {
                 Libm::Sin | Libm::Cos | Libm::Tan => any_of(&x, f64::is_infinite),
                 Libm::Ln | Libm::Log2 | Libm::Log10 | Libm::Log(_) | Libm::Sqrt => {
@@ -552,43 +593,46 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             })))
         }
         Node::Runif => Ok(Vals::Dbl(Cow::Owned(h.runif(n)?))),
-        Node::Reduce(r, x) => reduce(*r, eval(x, inputs, n, h)?, h),
-        Node::ReduceNaRm(r, x) => reduce_na_rm(*r, eval(x, inputs, n, h)?, h),
+        Node::Reduce(r, x) => reduce(*r, eval_with(x, inputs, n, h, cse)?, h),
+        Node::ReduceNaRm(r, x) => reduce_na_rm(*r, eval_with(x, inputs, n, h, cse)?, h),
         Node::ConstVec(v) => Ok(v.clone()),
         Node::Fun(f, args) => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
-                vals.push(eval(a, inputs, n, h)?);
+                vals.push(eval_with(a, inputs, n, h, cse.as_deref_mut())?);
             }
             calls::call(*f, vals, h)
         }
         Node::Coalesce(args) => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
-                vals.push(eval(a, inputs, n, h)?);
+                vals.push(eval_with(a, inputs, n, h, cse.as_deref_mut())?);
             }
             coalesce(vals, h)
         }
         Node::In(x, t) => {
-            let x = eval(x, inputs, n, h)?;
-            let t = eval(t, inputs, n, h)?;
+            let x = eval_with(x, inputs, n, h, cse.as_deref_mut())?;
+            let t = eval_with(t, inputs, n, h, cse)?;
             is_in(&x, &t, h)
         }
         Node::Sample(x, size, replace, prob) => {
-            let x = eval(x, inputs, n, h)?;
+            let x = eval_with(x, inputs, n, h, cse.as_deref_mut())?;
             let sz = match size {
-                Some(s) => Some(whole(&eval(s, inputs, n, h)?, 0.0)?),
+                Some(s) => Some(whole(
+                    &eval_with(s, inputs, n, h, cse.as_deref_mut())?,
+                    0.0,
+                )?),
                 None => None,
             };
             let pr = match prob {
-                Some(p) => Some(prob_vec(&eval(p, inputs, n, h)?)?),
+                Some(p) => Some(prob_vec(&eval_with(p, inputs, n, h, cse)?)?),
                 None => None,
             };
             sample(x, sz, *replace, pr.as_deref(), h)
         }
         Node::Rand(norm, a, b) => {
-            let a = scalar_dbl(eval(a, inputs, n, h)?, h)?;
-            let b = scalar_dbl(eval(b, inputs, n, h)?, h)?;
+            let a = scalar_dbl(eval_with(a, inputs, n, h, cse.as_deref_mut())?, h)?;
+            let b = scalar_dbl(eval_with(b, inputs, n, h, cse)?, h)?;
             let v = h.rand2(*norm, a, b, n)?;
             if v.iter().any(|x| x.is_nan()) {
                 return Err(Decline("runif()/rnorm() made NaN (R warns)"));
@@ -596,8 +640,8 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             Ok(Vals::Dbl(Cow::Owned(v)))
         }
         Node::Index(x, i) => {
-            let x = eval(x, inputs, n, h)?;
-            let i = eval(i, inputs, n, h)?;
+            let x = eval_with(x, inputs, n, h, cse.as_deref_mut())?;
+            let i = eval_with(i, inputs, n, h, cse)?;
             index(x, &i, h)
         }
         Node::If(..)
@@ -614,33 +658,39 @@ pub fn eval<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         | Node::BaseIfElse(..)
         | Node::SampleInt(..)
         | Node::RDist(..)
-        | Node::Vec1(..) => eval_fr8(node, inputs, n, h),
+        | Node::Vec1(..) => eval_fr8(node, inputs, n, h, cse),
     }
 }
 
 /// FR8's nodes, out of line: `eval()` is the hot recursion of every compiled
 /// rule, and its frame and inlining stay as they were without them.
 #[inline(never)]
-fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) -> R<Vals<'a>> {
+fn eval_fr8<'a>(
+    node: &Node,
+    inputs: &[Vals<'a>],
+    n: usize,
+    h: &mut dyn Host,
+    mut cse: Option<&mut [Option<Vals<'a>>]>,
+) -> R<Vals<'a>> {
     match node {
         Node::If(c, t, f) => {
-            if if_cond(&eval(c, inputs, n, h)?)? {
-                eval(t, inputs, n, h)
+            if if_cond(&eval_with(c, inputs, n, h, cse.as_deref_mut())?)? {
+                eval_with(t, inputs, n, h, cse)
             } else {
-                eval(f, inputs, n, h)
+                eval_with(f, inputs, n, h, cse)
             }
         }
         Node::Draw1(norm, a, b) => {
-            let a = scalar_dbl(eval(a, inputs, n, h)?, h)?;
-            let b = scalar_dbl(eval(b, inputs, n, h)?, h)?;
+            let a = scalar_dbl(eval_with(a, inputs, n, h, cse.as_deref_mut())?, h)?;
+            let b = scalar_dbl(eval_with(b, inputs, n, h, cse)?, h)?;
             let v = h.rand2(*norm, a, b, 1)?;
             if v.iter().any(|x| x.is_nan()) {
                 return Err(Decline("runif()/rnorm() made NaN (R warns)"));
             }
             Ok(Vals::Dbl(Cow::Owned(v)))
         }
-        Node::Cast(to_int, x) => cast_num(*to_int, eval(x, inputs, n, h)?, h),
-        Node::Abs(x) => Ok(match eval(x, inputs, n, h)? {
+        Node::Cast(to_int, x) => cast_num(*to_int, eval_with(x, inputs, n, h, cse)?, h),
+        Node::Abs(x) => Ok(match eval_with(x, inputs, n, h, cse)? {
             // NA_integer_ is i32::MIN, so no integer overflows
             Vals::Int(v) | Vals::Lgl(v) => Vals::Int(Cow::Owned(
                 v.iter()
@@ -654,7 +704,7 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             let mut vals = Vec::with_capacity(args.len());
             let mut is_dbl = false;
             for a in args {
-                let v = eval(a, inputs, n, h)?;
+                let v = eval_with(a, inputs, n, h, cse.as_deref_mut())?;
                 match &v {
                     Vals::Str(_) => return Err(Decline("min()/max() of strings")),
                     Vals::Dbl(_) => is_dbl = true,
@@ -718,7 +768,7 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             }
         }
         Node::AnyAll(want_any, na_rm, x) => {
-            let Vals::Lgl(v) = eval(x, inputs, n, h)? else {
+            let Vals::Lgl(v) = eval_with(x, inputs, n, h, cse)? else {
                 return Err(Decline("any()/all() of non-logical (R warns)"));
             };
             Ok(Vals::Lgl(Cow::Owned(vec![crate::reduce::any_all(
@@ -726,9 +776,9 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             )])))
         }
         Node::Between(x, lo, hi) => {
-            let x = eval(x, inputs, n, h)?;
-            let lo = eval(lo, inputs, n, h)?;
-            let hi = eval(hi, inputs, n, h)?;
+            let x = eval_with(x, inputs, n, h, cse.as_deref_mut())?;
+            let lo = eval_with(lo, inputs, n, h, cse.as_deref_mut())?;
+            let hi = eval_with(hi, inputs, n, h, cse)?;
             if x.rank() == 3 || lo.rank() == 3 || hi.rank() == 3 {
                 return Err(Decline("between() of strings"));
             }
@@ -738,29 +788,29 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             binary(Bin::And, ge, le, h)
         }
         Node::SeqLen(k) => {
-            let k = whole(&eval(k, inputs, n, h)?, 0.0)?;
+            let k = whole(&eval_with(k, inputs, n, h, cse)?, 0.0)?;
             let mut v = try_vec(k)?;
             v.extend(1..=k as i32);
             Ok(Vals::Int(Cow::Owned(v)))
         }
         Node::RankRandom(x) => {
-            let x = eval(x, inputs, n, h)?;
+            let x = eval_with(x, inputs, n, h, cse)?;
             rank_random(x, h)
         }
         Node::Length(x) => {
-            let len = eval(x, inputs, n, h)?.len();
+            let len = eval_with(x, inputs, n, h, cse)?.len();
             let len = i32::try_from(len).map_err(|_| Decline("length() of a long vector"))?;
             Ok(Vals::Int(Cow::Owned(vec![len])))
         }
         Node::SeqAlong(x) => {
-            let len = eval(x, inputs, n, h)?.len();
+            let len = eval_with(x, inputs, n, h, cse)?.len();
             if len > i32::MAX as usize {
                 return Err(Decline("seq_along() length overflows i32"));
             }
             Ok(Vals::Int(Cow::Owned((1..=len as i32).collect())))
         }
         Node::BaseIfElse(test, yes, no) => {
-            let Vals::Lgl(cv) = eval(test, inputs, n, h)? else {
+            let Vals::Lgl(cv) = eval_with(test, inputs, n, h, cse.as_deref_mut())? else {
                 return Err(Decline("ifelse() test is not logical"));
             };
             let m = cv.len();
@@ -770,12 +820,12 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             let has_t = cv.contains(&1);
             let has_f = cv.contains(&0);
             let tv = if has_t {
-                Some(eval(yes, inputs, n, h)?)
+                Some(eval_with(yes, inputs, n, h, cse.as_deref_mut())?)
             } else {
                 None
             };
             let fv = if has_f {
-                Some(eval(no, inputs, n, h)?)
+                Some(eval_with(no, inputs, n, h, cse)?)
             } else {
                 None
             };
@@ -823,13 +873,13 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
             }
         }
         Node::SampleInt(nv, size, replace, prob) => {
-            let nv = whole(&eval(nv, inputs, n, h)?, 0.0)?;
+            let nv = whole(&eval_with(nv, inputs, n, h, cse.as_deref_mut())?, 0.0)?;
             let sz = match size {
-                Some(s) => whole(&eval(s, inputs, n, h)?, 0.0)?,
+                Some(s) => whole(&eval_with(s, inputs, n, h, cse.as_deref_mut())?, 0.0)?,
                 None => nv,
             };
             if let Some(p) = prob {
-                let pr = prob_vec(&eval(p, inputs, n, h)?)?;
+                let pr = prob_vec(&eval_with(p, inputs, n, h, cse)?)?;
                 return Ok(Vals::Int(Cow::Owned(
                     h.sample_int_prob(nv, sz, *replace, &pr)?,
                 )));
@@ -842,16 +892,16 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         Node::RDist(kind, one, a, b) => {
             let k = if *one { 1 } else { n };
             if *kind < 4 {
-                let a = scalar_dbl(eval(a, inputs, n, h)?, h)?;
+                let a = scalar_dbl(eval_with(a, inputs, n, h, cse.as_deref_mut())?, h)?;
                 let b = match b {
-                    Some(bn) => scalar_dbl(eval(bn, inputs, n, h)?, h)?,
+                    Some(bn) => scalar_dbl(eval_with(bn, inputs, n, h, cse)?, h)?,
                     None => 0.0,
                 };
                 return h.rdist(*kind, &[a], &[b], k);
             }
-            let a = as_dbl(eval(a, inputs, n, h)?, h.na_real())?;
+            let a = as_dbl(eval_with(a, inputs, n, h, cse.as_deref_mut())?, h.na_real())?;
             let b = match b {
-                Some(bn) => as_dbl(eval(bn, inputs, n, h)?, h.na_real())?,
+                Some(bn) => as_dbl(eval_with(bn, inputs, n, h, cse)?, h.na_real())?,
                 None => Cow::Owned(vec![0.0]),
             };
             h.rdist(*kind, &a, &b, k)
@@ -859,12 +909,470 @@ fn eval_fr8<'a>(node: &Node, inputs: &[Vals<'a>], n: usize, h: &mut dyn Host) ->
         Node::Vec1(op, args) => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
-                vals.push(eval(a, inputs, n, h)?);
+                vals.push(eval_with(a, inputs, n, h, cse.as_deref_mut())?);
             }
             vec1(*op, vals, h)
         }
         _ => Err(Decline("not an FR8 node")),
     }
+}
+
+/// Deduplicate identical pure compound subexpressions across `rules` (respecting
+/// `writes` invalidation) by wrapping repeated nodes in [`Node::Cse`]. Returns
+/// the number of CSE cache slots required.
+pub fn compile_cse(rules: &mut [Node], writes: &[Option<usize>]) -> usize {
+    use std::collections::HashMap;
+    #[derive(PartialEq, Eq, Hash)]
+    enum CseConst {
+        Lgl(i32),
+        Int(i32),
+        Dbl(u64),
+        Str(usize),
+    }
+    #[derive(PartialEq, Eq, Hash)]
+    enum CseVals {
+        Lgl(Vec<i32>),
+        Int(Vec<i32>),
+        Dbl(Vec<u64>),
+        Str(Vec<usize>),
+    }
+    #[derive(PartialEq, Eq, Hash)]
+    enum CseKey {
+        Const(CseConst),
+        Input(usize, u32),
+        N,
+        Unary(Un, usize),
+        Bin(Bin, usize, usize),
+        IfElse(usize, usize, usize),
+        CaseWhen(Vec<(usize, usize)>, Option<usize>),
+        PMinMax(bool, Vec<usize>),
+        Libm(u8, u64, usize),
+        Reduce(Red, usize),
+        ReduceNaRm(Red, usize),
+        ConstVec(CseVals),
+        Fun(Fun, Vec<usize>),
+        Coalesce(Vec<usize>),
+        In(usize, usize),
+        Index(usize, usize),
+        If(usize, usize, usize),
+        Cast(bool, usize),
+        Abs(usize),
+        Extreme(bool, bool, Vec<usize>),
+        AnyAll(bool, bool, usize),
+        Between(usize, usize, usize),
+        SeqLen(usize),
+        SeqAlong(usize),
+        Length(usize),
+        BaseIfElse(usize, usize, usize),
+        Vec1(Vec1, Vec<usize>),
+    }
+    fn libm_key(f: Libm) -> (u8, u64) {
+        match f {
+            Libm::Sin => (0, 0),
+            Libm::Cos => (1, 0),
+            Libm::Tan => (2, 0),
+            Libm::Tanh => (3, 0),
+            Libm::Exp => (4, 0),
+            Libm::Ln => (5, 0),
+            Libm::Log2 => (6, 0),
+            Libm::Log10 => (7, 0),
+            Libm::Log1p => (8, 0),
+            Libm::Expm1 => (9, 0),
+            Libm::Sqrt => (10, 0),
+            Libm::Floor => (11, 0),
+            Libm::Ceiling => (12, 0),
+            Libm::Trunc => (13, 0),
+            Libm::Sign => (14, 0),
+            Libm::Asin => (15, 0),
+            Libm::Acos => (16, 0),
+            Libm::Atan => (17, 0),
+            Libm::Sinh => (18, 0),
+            Libm::Cosh => (19, 0),
+            Libm::Asinh => (20, 0),
+            Libm::Acosh => (21, 0),
+            Libm::Atanh => (22, 0),
+            Libm::Log(b) => (23, b.to_bits()),
+        }
+    }
+    struct Pass1 {
+        map: HashMap<CseKey, usize>,
+        occ: Vec<(bool, usize)>,
+        order: Vec<(Option<usize>, usize)>,
+    }
+    impl Pass1 {
+        fn intern(&mut self, key: CseKey, cacheable: bool) -> usize {
+            if let Some(&id) = self.map.get(&key) {
+                self.occ[id].1 += 1;
+                id
+            } else {
+                let id = self.occ.len();
+                self.occ.push((cacheable, 1));
+                self.map.insert(key, id);
+                id
+            }
+        }
+        fn walk(&mut self, node: &Node, vers: &[u32]) -> Option<usize> {
+            if let Node::Cse(_, _, inner) = node {
+                return self.walk(inner, vers);
+            }
+            let pos = self.order.len();
+            self.order.push((None, 1));
+            let id = match node {
+                Node::Cse(_, _, _) => unreachable!(),
+                Node::Const(k) => {
+                    let c = match *k {
+                        Konst::Lgl(x) => CseConst::Lgl(x),
+                        Konst::Int(x) => CseConst::Int(x),
+                        Konst::Dbl(x) => CseConst::Dbl(x.to_bits()),
+                        Konst::Str(x) => CseConst::Str(x),
+                    };
+                    Some(self.intern(CseKey::Const(c), false))
+                }
+                Node::Input(k) => {
+                    let v = vers.get(*k).copied().unwrap_or(0);
+                    Some(self.intern(CseKey::Input(*k, v), false))
+                }
+                Node::N => Some(self.intern(CseKey::N, false)),
+                Node::ConstVec(v) => {
+                    let cv = match v {
+                        Vals::Lgl(x) => CseVals::Lgl(x.to_vec()),
+                        Vals::Int(x) => CseVals::Int(x.to_vec()),
+                        Vals::Dbl(x) => CseVals::Dbl(x.iter().map(|d| d.to_bits()).collect()),
+                        Vals::Str(x) => CseVals::Str(x.to_vec()),
+                    };
+                    Some(self.intern(CseKey::ConstVec(cv), false))
+                }
+                Node::Unary(op, a) => self
+                    .walk(a, vers)
+                    .map(|ia| self.intern(CseKey::Unary(*op, ia), true)),
+                Node::Bin(op, a, b) => {
+                    let ia = self.walk(a, vers);
+                    let ib = self.walk(b, vers);
+                    match (ia, ib) {
+                        (Some(ia), Some(ib)) => Some(self.intern(CseKey::Bin(*op, ia, ib), true)),
+                        _ => None,
+                    }
+                }
+                Node::IfElse(c, t, f) => {
+                    let ic = self.walk(c, vers);
+                    let it = self.walk(t, vers);
+                    let ie = self.walk(f, vers);
+                    match (ic, it, ie) {
+                        (Some(ic), Some(it), Some(ie)) => {
+                            Some(self.intern(CseKey::IfElse(ic, it, ie), true))
+                        }
+                        _ => None,
+                    }
+                }
+                Node::CaseWhen(pairs, def) => {
+                    let mut p_ids = Vec::with_capacity(pairs.len());
+                    let mut pure = true;
+                    for (c, v) in pairs {
+                        match (self.walk(c, vers), self.walk(v, vers)) {
+                            (Some(ic), Some(iv)) => p_ids.push((ic, iv)),
+                            _ => pure = false,
+                        }
+                    }
+                    let d_id = match def {
+                        Some(d) => match self.walk(d, vers) {
+                            Some(id) => Some(id),
+                            None => {
+                                pure = false;
+                                None
+                            }
+                        },
+                        None => None,
+                    };
+                    pure.then(|| self.intern(CseKey::CaseWhen(p_ids, d_id), true))
+                }
+                Node::PMinMax(m, args) => self
+                    .walk_many(args, vers)
+                    .map(|ids| self.intern(CseKey::PMinMax(*m, ids), true)),
+                Node::Libm(f, a) => {
+                    let (tag, bits) = libm_key(*f);
+                    self.walk(a, vers)
+                        .map(|ia| self.intern(CseKey::Libm(tag, bits, ia), true))
+                }
+                Node::Reduce(r, a) => self
+                    .walk(a, vers)
+                    .map(|ia| self.intern(CseKey::Reduce(*r, ia), true)),
+                Node::ReduceNaRm(r, a) => self
+                    .walk(a, vers)
+                    .map(|ia| self.intern(CseKey::ReduceNaRm(*r, ia), true)),
+                Node::Fun(f, args) => self
+                    .walk_many(args, vers)
+                    .map(|ids| self.intern(CseKey::Fun(*f, ids), true)),
+                Node::Coalesce(args) => self
+                    .walk_many(args, vers)
+                    .map(|ids| self.intern(CseKey::Coalesce(ids), true)),
+                Node::In(a, b) => {
+                    let ia = self.walk(a, vers);
+                    let ib = self.walk(b, vers);
+                    match (ia, ib) {
+                        (Some(ia), Some(ib)) => Some(self.intern(CseKey::In(ia, ib), true)),
+                        _ => None,
+                    }
+                }
+                Node::Index(a, b) => {
+                    let ia = self.walk(a, vers);
+                    let ib = self.walk(b, vers);
+                    match (ia, ib) {
+                        (Some(ia), Some(ib)) => Some(self.intern(CseKey::Index(ia, ib), true)),
+                        _ => None,
+                    }
+                }
+                Node::If(c, t, f) => {
+                    let ic = self.walk(c, vers);
+                    let it = self.walk(t, vers);
+                    let ie = self.walk(f, vers);
+                    match (ic, it, ie) {
+                        (Some(ic), Some(it), Some(ie)) => {
+                            Some(self.intern(CseKey::If(ic, it, ie), true))
+                        }
+                        _ => None,
+                    }
+                }
+                Node::Cast(to_int, a) => self
+                    .walk(a, vers)
+                    .map(|ia| self.intern(CseKey::Cast(*to_int, ia), true)),
+                Node::Abs(a) => self
+                    .walk(a, vers)
+                    .map(|ia| self.intern(CseKey::Abs(ia), true)),
+                Node::Extreme(m, nr, args) => self
+                    .walk_many(args, vers)
+                    .map(|ids| self.intern(CseKey::Extreme(*m, *nr, ids), true)),
+                Node::AnyAll(wa, nr, a) => self
+                    .walk(a, vers)
+                    .map(|ia| self.intern(CseKey::AnyAll(*wa, *nr, ia), true)),
+                Node::Between(x, lo, hi) => {
+                    let ix = self.walk(x, vers);
+                    let ilo = self.walk(lo, vers);
+                    let ihi = self.walk(hi, vers);
+                    match (ix, ilo, ihi) {
+                        (Some(ix), Some(ilo), Some(ihi)) => {
+                            Some(self.intern(CseKey::Between(ix, ilo, ihi), true))
+                        }
+                        _ => None,
+                    }
+                }
+                Node::SeqLen(a) => self
+                    .walk(a, vers)
+                    .map(|ia| self.intern(CseKey::SeqLen(ia), true)),
+                Node::SeqAlong(a) => self
+                    .walk(a, vers)
+                    .map(|ia| self.intern(CseKey::SeqAlong(ia), true)),
+                Node::Length(a) => self
+                    .walk(a, vers)
+                    .map(|ia| self.intern(CseKey::Length(ia), true)),
+                Node::BaseIfElse(c, t, f) => {
+                    let ic = self.walk(c, vers);
+                    let it = self.walk(t, vers);
+                    let ie = self.walk(f, vers);
+                    match (ic, it, ie) {
+                        (Some(ic), Some(it), Some(ie)) => {
+                            Some(self.intern(CseKey::BaseIfElse(ic, it, ie), true))
+                        }
+                        _ => None,
+                    }
+                }
+                Node::Vec1(op, args) => self
+                    .walk_many(args, vers)
+                    .map(|ids| self.intern(CseKey::Vec1(*op, ids), true)),
+                Node::Runif | Node::RankRandom(_) => {
+                    if let Node::RankRandom(a) = node {
+                        self.walk(a, vers);
+                    }
+                    None
+                }
+                Node::Rand(_, a, b) | Node::Draw1(_, a, b) => {
+                    self.walk(a, vers);
+                    self.walk(b, vers);
+                    None
+                }
+                Node::Sample(x, sz, _, prob) | Node::SampleInt(x, sz, _, prob) => {
+                    self.walk(x, vers);
+                    if let Some(s) = sz {
+                        self.walk(s, vers);
+                    }
+                    if let Some(p) = prob {
+                        self.walk(p, vers);
+                    }
+                    None
+                }
+                Node::RDist(_, _, a, b) => {
+                    self.walk(a, vers);
+                    if let Some(bn) = b {
+                        self.walk(bn, vers);
+                    }
+                    None
+                }
+            };
+            let span = self.order.len() - pos;
+            self.order[pos] = (id, span);
+            id
+        }
+        fn walk_many(&mut self, args: &[Node], vers: &[u32]) -> Option<Vec<usize>> {
+            let mut ids = Vec::with_capacity(args.len());
+            let mut pure = true;
+            for a in args {
+                match self.walk(a, vers) {
+                    Some(id) => ids.push(id),
+                    None => pure = false,
+                }
+            }
+            pure.then_some(ids)
+        }
+    }
+    let mut pass1 = Pass1 {
+        map: HashMap::new(),
+        occ: Vec::new(),
+        order: Vec::new(),
+    };
+    let mut vers: Vec<u32> = Vec::new();
+    for (r, rule) in rules.iter().enumerate() {
+        pass1.walk(rule, &vers);
+        if let Some(Some(w)) = writes.get(r) {
+            if *w >= vers.len() {
+                vers.resize(*w + 1, 0);
+            }
+            vers[*w] += 1;
+        }
+    }
+    let mut eff_occ = vec![0usize; pass1.occ.len()];
+    let mut expanded = vec![false; pass1.occ.len()];
+    let mut idx = 0usize;
+    while idx < pass1.order.len() {
+        let (id, span) = pass1.order[idx];
+        if let Some(id) = id {
+            eff_occ[id] += 1;
+            if pass1.occ[id].0 && pass1.occ[id].1 >= 2 {
+                if expanded[id] {
+                    idx += span;
+                    continue;
+                }
+                expanded[id] = true;
+            }
+        }
+        idx += 1;
+    }
+    let mut n_slots = 0usize;
+    let slot_of: Vec<Option<usize>> = pass1
+        .occ
+        .iter()
+        .zip(&eff_occ)
+        .map(|(&(cacheable, _), &ecnt)| {
+            if cacheable && ecnt >= 2 {
+                let s = n_slots;
+                n_slots += 1;
+                Some(s)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if n_slots == 0 {
+        return 0;
+    }
+    fn rewrite(
+        node: &mut Node,
+        order: &[(Option<usize>, usize)],
+        cursor: &mut usize,
+        slot_of: &[Option<usize>],
+        occ: &[(bool, usize)],
+        seen: &mut [usize],
+    ) {
+        if let Node::Cse(_, _, inner) = node {
+            rewrite(inner, order, cursor, slot_of, occ, seen);
+            return;
+        }
+        let id = order[*cursor].0;
+        *cursor += 1;
+        match node {
+            Node::Const(_) | Node::Input(_) | Node::N | Node::ConstVec(_) | Node::Runif => {}
+            Node::Unary(_, a)
+            | Node::Libm(_, a)
+            | Node::Reduce(_, a)
+            | Node::ReduceNaRm(_, a)
+            | Node::Cast(_, a)
+            | Node::Abs(a)
+            | Node::AnyAll(_, _, a)
+            | Node::SeqLen(a)
+            | Node::SeqAlong(a)
+            | Node::Length(a)
+            | Node::RankRandom(a) => rewrite(a, order, cursor, slot_of, occ, seen),
+            Node::Bin(_, a, b)
+            | Node::In(a, b)
+            | Node::Index(a, b)
+            | Node::Rand(_, a, b)
+            | Node::Draw1(_, a, b) => {
+                rewrite(a, order, cursor, slot_of, occ, seen);
+                rewrite(b, order, cursor, slot_of, occ, seen);
+            }
+            Node::IfElse(a, b, c)
+            | Node::If(a, b, c)
+            | Node::Between(a, b, c)
+            | Node::BaseIfElse(a, b, c) => {
+                rewrite(a, order, cursor, slot_of, occ, seen);
+                rewrite(b, order, cursor, slot_of, occ, seen);
+                rewrite(c, order, cursor, slot_of, occ, seen);
+            }
+            Node::CaseWhen(pairs, def) => {
+                for (c, v) in pairs {
+                    rewrite(c, order, cursor, slot_of, occ, seen);
+                    rewrite(v, order, cursor, slot_of, occ, seen);
+                }
+                if let Some(d) = def {
+                    rewrite(d, order, cursor, slot_of, occ, seen);
+                }
+            }
+            Node::PMinMax(_, args)
+            | Node::Fun(_, args)
+            | Node::Coalesce(args)
+            | Node::Extreme(_, _, args)
+            | Node::Vec1(_, args) => {
+                for a in args {
+                    rewrite(a, order, cursor, slot_of, occ, seen);
+                }
+            }
+            Node::Sample(x, sz, _, prob) | Node::SampleInt(x, sz, _, prob) => {
+                rewrite(x, order, cursor, slot_of, occ, seen);
+                if let Some(s) = sz {
+                    rewrite(s, order, cursor, slot_of, occ, seen);
+                }
+                if let Some(p) = prob {
+                    rewrite(p, order, cursor, slot_of, occ, seen);
+                }
+            }
+            Node::RDist(_, _, a, b) => {
+                rewrite(a, order, cursor, slot_of, occ, seen);
+                if let Some(bn) = b {
+                    rewrite(bn, order, cursor, slot_of, occ, seen);
+                }
+            }
+            Node::Cse(_, _, _) => unreachable!(),
+        }
+        if let Some(id) = id {
+            if let Some(slot) = slot_of[id] {
+                seen[slot] += 1;
+                let last = seen[slot] == occ[id].1;
+                let old = std::mem::replace(node, Node::N);
+                *node = Node::Cse(slot, last, Box::new(old));
+            }
+        }
+    }
+    let mut cursor = 0usize;
+    let mut seen = vec![0usize; n_slots];
+    for rule in rules.iter_mut() {
+        rewrite(
+            rule,
+            &pass1.order,
+            &mut cursor,
+            &slot_of,
+            &pass1.occ,
+            &mut seen,
+        );
+    }
+    n_slots
 }
 
 /// Group 1 over evaluated arguments: `x` first, then `n` / `lag, differences`.
@@ -3049,5 +3557,78 @@ mod tests {
             None,
         );
         assert!(eval(&e, &[], 1, &mut h).is_err());
+    }
+
+    #[test]
+    fn cse_shares_pure_subtrees_and_respects_writes_and_draws() {
+        let dbls = |v: Vals| -> Vec<u64> {
+            let Vals::Dbl(x) = v else { panic!() };
+            x.iter().map(|d| d.to_bits()).collect()
+        };
+        // Flocking-like shared subexpression: (x - ox) repeated inside and across rules
+        let dx = || Node::Bin(Bin::Sub, Box::new(Node::Input(0)), Box::new(Node::Input(1)));
+        let torus_dx = || {
+            Node::Bin(
+                Bin::Sub,
+                Box::new(dx()),
+                Box::new(Node::Bin(
+                    Bin::Mul,
+                    num(0.5),
+                    Box::new(Node::Bin(
+                        Bin::Div,
+                        Box::new(dx()),
+                        Box::new(Node::Input(2)),
+                    )),
+                )),
+            )
+        };
+        let r0 = torus_dx();
+        let r1 = Node::Bin(Bin::Mul, num(-1.0), Box::new(torus_dx()));
+        let mut rules = vec![r0, r1];
+        let slots = compile_cse(&mut rules, &[None, None]);
+        assert_eq!(slots, 2);
+        let ins = vec![
+            Vals::Dbl(Cow::Owned(vec![1.0, 4.0])),
+            Vals::Dbl(Cow::Owned(vec![2.0, 1.0])),
+            Vals::Dbl(Cow::Owned(vec![10.0])),
+        ];
+        let mut h = Plain { draws: vec![] };
+        let mut cache = vec![None; slots];
+        let v0 = eval_cse(&rules[0], &ins, 2, &mut h, &mut cache).unwrap();
+        let v1 = eval_cse(&rules[1], &ins, 2, &mut h, &mut cache).unwrap();
+        assert_eq!(dbls(v0), [(-0.95_f64).to_bits(), 2.85_f64.to_bits()]);
+        assert_eq!(dbls(v1), [0.95_f64.to_bits(), (-2.85_f64).to_bits()]);
+
+        // writes invalidate downstream CSE slots for the modified input
+        let sum_a = || {
+            Node::Bin(
+                Bin::Add,
+                Box::new(Node::Input(0)),
+                Box::new(Node::Const(Konst::Int(1))),
+            )
+        };
+        let mut w_rules = vec![sum_a(), sum_a()];
+        let w_slots = compile_cse(&mut w_rules, &[Some(0), None]);
+        assert_eq!(w_slots, 0);
+
+        // RNG draws are never shared
+        let draw_expr = || {
+            Node::Bin(
+                Bin::Add,
+                Box::new(Node::Runif),
+                Box::new(Node::Const(Konst::Dbl(1.0))),
+            )
+        };
+        let mut d_rules = vec![draw_expr(), draw_expr()];
+        let d_slots = compile_cse(&mut d_rules, &[None, None]);
+        assert_eq!(d_slots, 0);
+        let mut hd = Plain {
+            draws: vec![0.1, 0.2, 0.3, 0.4],
+        };
+        let mut d_cache = vec![None; d_slots];
+        let d0 = eval_cse(&d_rules[0], &[], 2, &mut hd, &mut d_cache).unwrap();
+        let d1 = eval_cse(&d_rules[1], &[], 2, &mut hd, &mut d_cache).unwrap();
+        assert_eq!(dbls(d0), [1.1_f64.to_bits(), 1.2_f64.to_bits()]);
+        assert_eq!(dbls(d1), [1.3_f64.to_bits(), 1.4_f64.to_bits()]);
     }
 }

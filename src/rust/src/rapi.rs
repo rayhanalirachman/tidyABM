@@ -141,6 +141,9 @@ pub unsafe fn protect_value<T: Copy, F: FnOnce() -> T + Copy>(init: T, f: F) -> 
 // allocate (ALTREP data pointers materialise, attribute copies allocate) and so may
 // raise an R error, and are called only inside `protect`.
 pub type SexpType = std::os::raw::c_uint;
+pub const CLOSXP: SexpType = 3;
+pub const SPECIALSXP: SexpType = 7;
+pub const BUILTINSXP: SexpType = 8;
 pub const LGLSXP: SexpType = 10;
 pub const INTSXP: SexpType = 13;
 pub const REALSXP: SexpType = 14;

@@ -14,7 +14,7 @@ use crate::sample::NA_INT;
 
 type R<T> = Result<T, Decline>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fun {
     Pow,
     /// `%%` (`false`) / `%/%` (`true`)

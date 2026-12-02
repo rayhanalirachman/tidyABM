@@ -58,23 +58,29 @@ kernel_can <- function(k, step) {
 #' run with a step a native kernel takes (`native` in the registry) has its tick
 #' loop in Rust ([run_once_loop()]); otherwise the R-driven [run_once_rust()].
 #' @noRd
-engine_run_once <- function(engine, steps, has_until = FALSE) {
-  kernels <- if (engine != "r") active_kernels(engine)
-  # the steps inside `abm_repeat()` blocks count: the loop runs them itself
-  leaves <- rl_flatten(steps)
-  steps <- leaves$steps[leaves$kinds == 0L]
-  has <- any(vapply(steps, function(s) {
-    k <- kernels[[class(s)[[1]]]]
-    !is.null(k) && kernel_can(k, s)
-  }, NA))
-  native <- has && any(vapply(steps, rl_kind, 0L, kernels = kernels) > 0L)
+engine_run_once <- function(engine, steps, has_until = FALSE, go = NULL) {
+  if (identical(engine, "r")) return(run_once)
+  kernels <- active_kernels(engine)
+  if (!is.null(go) && !is.null(go$.cache)) {
+    gp <- rl_go_plan(go, kernels)
+    has <- gp$has
+    native <- gp$native
+  } else {
+    # the steps inside `abm_repeat()` blocks count: the loop runs them itself
+    leaves <- rl_flatten(steps)
+    steps <- leaves$steps[leaves$kinds == 0L]
+    has <- any(vapply(steps, function(s) {
+      k <- kernels[[class(s)[[1]]]]
+      !is.null(k) && kernel_can(k, s)
+    }, NA))
+    native <- has && any(vapply(steps, rl_kind, 0L, kernels = kernels) > 0L)
+  }
   # a run with no step the loop takes natively is the R engine's own: the store
   # adapter only added conversion costs (measured, FR3); "both" still tests it
   rust_fn <- if (native) function(...) run_once_loop(..., kernels = kernels)
              else if (has) function(...) run_once_rust(..., kernels = kernels)
              else run_once
   switch(engine,
-    r = run_once,
     auto = rust_fn,
     rust = rust_fn,
     both = function(...) run_once_rust(..., kernels = kernels, both = TRUE))
@@ -95,11 +101,7 @@ run_once_rust <- function(model, go, ticks, seed, keep, measures, checks = NULL,
                           bar = NULL, until = NULL, record = "all",
                           both = FALSE, kernels = active_kernels("rust")) {
   if (!is.null(seed)) local_seed(seed)
-  rm(list = ls(.bound), envir = .bound)
-  rm(list = ls(.eval_env), envir = .eval_env)
-  rm(list = ls(.std_memo, all.names = TRUE), envir = .std_memo)
-  .bound$on <- n_agents(model) >= 5000L
-  .run_ctx$tick <- 0L
+  reset_run_envs(n_agents(model))
 
   state <- list(
     groups      = model$groups,

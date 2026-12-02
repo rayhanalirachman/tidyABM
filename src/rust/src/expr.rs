@@ -38,6 +38,7 @@ pub struct RxProgram {
     rules: Vec<Node>,
     writes: Vec<Option<usize>>,
     draws: bool,
+    cse_slots: usize,
     // the IR list: keeps the literal strings' CHARSXPs alive
     _ir: H,
 }
@@ -439,6 +440,7 @@ fn draws(n: &Node) -> bool {
             p.iter().any(|(c, v)| draws(c) || draws(v)) || d.as_deref().is_some_and(draws)
         }
         Node::PMinMax(_, a) => a.iter().any(draws),
+        Node::Cse(_, _, inner) => draws(inner),
     }
 }
 
@@ -928,10 +930,12 @@ impl RxProgram {
                 return Err(bad("writes and rules differ in length"));
             }
             let draws = out.iter().any(draws);
+            let cse_slots = ce::compile_cse(&mut out, &writes);
             Ok(RxProgram {
                 rules: out,
                 writes,
                 draws,
+                cse_slots,
                 _ir: ir,
             })
         })
@@ -1005,7 +1009,13 @@ impl RxProgram {
                 na_str,
                 err: None,
             };
-            match ce::eval(rule, ins, n, &mut h) {
+            let r = if self.cse_slots > 0 {
+                let mut cache = vec![None; self.cse_slots];
+                ce::eval_cse(rule, ins, n, &mut h, &mut cache)
+            } else {
+                ce::eval(rule, ins, n, &mut h)
+            };
+            match r {
                 Ok(v) if v.len() == n || v.len() == 1 => Ok(Ok(v)),
                 Ok(_) => Ok(Err(Decline("a result of the wrong length"))),
                 Err(d) => match h.err.take() {
@@ -1041,8 +1051,18 @@ impl RxProgram {
                 err: None,
             };
             let mut res = Vec::with_capacity(self.rules.len());
+            let mut cache = if self.cse_slots > 0 {
+                vec![None; self.cse_slots]
+            } else {
+                Vec::new()
+            };
             for (rule, w) in self.rules.iter().zip(&self.writes) {
-                match ce::eval(rule, &ins, n, &mut h) {
+                let ev = if self.cse_slots > 0 {
+                    ce::eval_cse(rule, &ins, n, &mut h, &mut cache)
+                } else {
+                    ce::eval(rule, &ins, n, &mut h)
+                };
+                match ev {
                     Ok(v) => {
                         if let Some(k) = *w {
                             if k >= ins.len() {
@@ -1073,6 +1093,67 @@ impl RxProgram {
             }
             other => other,
         })
+    }
+
+    /// Evaluate pure rules `start..end` over `n` rows of `ins`, sharing CSE slots.
+    pub(crate) fn compute_range<'a>(
+        &self,
+        start: usize,
+        end: usize,
+        ins: &[Vals<'a>],
+        n: usize,
+    ) -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
+        if start > end || end > self.rules.len() {
+            return Err(bad("rule range out of range"));
+        }
+        if self.writes[start..end].iter().any(Option::is_some) {
+            return Err(bad("compute_range with writes"));
+        }
+        let slice = &self.rules[start..end];
+        let any_draws = slice.iter().any(draws);
+        // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
+        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
+        let body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
+            let mut h = RHost {
+                rng,
+                na_real,
+                na_str,
+                err: None,
+            };
+            let mut res = Vec::with_capacity(slice.len());
+            let mut cache = if self.cse_slots > 0 {
+                vec![None; self.cse_slots]
+            } else {
+                Vec::new()
+            };
+            for rule in slice {
+                let ev = if self.cse_slots > 0 {
+                    ce::eval_cse(rule, ins, n, &mut h, &mut cache)
+                } else {
+                    ce::eval(rule, ins, n, &mut h)
+                };
+                match ev {
+                    Ok(v) => {
+                        if v.len() != n && v.len() != 1 {
+                            return Ok(Err(Decline("a result of the wrong length")));
+                        }
+                        res.push(v);
+                    }
+                    Err(d) => {
+                        if let Some(e) = h.err.take() {
+                            return Err(e);
+                        }
+                        return Ok(Err(d));
+                    }
+                }
+            }
+            Ok(Ok(res))
+        };
+        if any_draws {
+            rng::with_rng(|r| body(Some(r)))
+        } else {
+            body(None)
+        }
     }
 }
 

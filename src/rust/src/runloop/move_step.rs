@@ -1,17 +1,278 @@
 use super::*;
 
-/// `lat$x[cell]` (or `lat$y`) as a new R vector of `xy`'s type (integer or double).
-pub(super) fn coords(xy: SEXP, cell: &[i32]) -> savvy::Result<Option<Vals<'static>>> {
-    use std::borrow::Cow;
-    Ok(match expr::vals_of(xy, false)? {
-        Some(Vals::Int(v)) => Some(Vals::Int(Cow::Owned(
-            cell.iter().map(|&c| v[c as usize - 1]).collect(),
-        ))),
-        Some(Vals::Dbl(v)) => Some(Vals::Dbl(Cow::Owned(
-            cell.iter().map(|&c| v[c as usize - 1]).collect(),
-        ))),
-        _ => None,
+/// Compact two-level bitset over `0..ncell` tracking empty cells in ascending
+/// cell order in $O(1)$ per insert/remove and fast `kth` selection.
+struct FreeSet {
+    words: Vec<u64>,
+    block_cnt: Vec<u16>,
+    total: usize,
+}
+
+impl FreeSet {
+    const BLOCK_WORDS: usize = 16; // 1024 cells per summary block
+
+    fn from_occupied(occupied: &[i32], ncell: usize) -> Self {
+        let nwords = ncell.div_ceil(64);
+        let nblocks = nwords.div_ceil(Self::BLOCK_WORDS);
+        let mut words = vec![0u64; nwords];
+        let mut block_cnt = vec![0u16; nblocks];
+        let mut total = 0usize;
+        for (i, &occ) in occupied.iter().take(ncell).enumerate() {
+            if occ == 0 {
+                words[i >> 6] |= 1u64 << (i & 63);
+            }
+        }
+        for (w, &word) in words.iter().enumerate() {
+            let c = word.count_ones() as usize;
+            block_cnt[w / Self::BLOCK_WORDS] += c as u16;
+            total += c;
+        }
+        Self {
+            words,
+            block_cnt,
+            total,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.total
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    #[inline]
+    fn remove(&mut self, idx: usize) {
+        let w = idx >> 6;
+        let mask = 1u64 << (idx & 63);
+        if (self.words[w] & mask) != 0 {
+            self.words[w] &= !mask;
+            self.block_cnt[w / Self::BLOCK_WORDS] -= 1;
+            self.total -= 1;
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, idx: usize) {
+        let w = idx >> 6;
+        let mask = 1u64 << (idx & 63);
+        if (self.words[w] & mask) == 0 {
+            self.words[w] |= mask;
+            self.block_cnt[w / Self::BLOCK_WORDS] += 1;
+            self.total += 1;
+        }
+    }
+
+    #[inline]
+    fn kth(&self, mut k: usize) -> i32 {
+        for (b, &cnt) in self.block_cnt.iter().enumerate() {
+            let cnt = cnt as usize;
+            if k >= cnt {
+                k -= cnt;
+                continue;
+            }
+            let w0 = b * Self::BLOCK_WORDS;
+            let w1 = (w0 + Self::BLOCK_WORDS).min(self.words.len());
+            for (w, &word0) in self.words[w0..w1].iter().enumerate() {
+                let c = word0.count_ones() as usize;
+                if k >= c {
+                    k -= c;
+                    continue;
+                }
+                let mut word = word0;
+                for _ in 0..k {
+                    word &= word - 1;
+                }
+                let bit = word.trailing_zeros() as usize;
+                return (((w0 + w) << 6) + bit + 1) as i32;
+            }
+        }
+        unreachable!("FreeSet::kth out of bounds")
+    }
+}
+
+fn coords_match(col: Option<SEXP>, lv: &Vals<'_>, cell: &[i32]) -> savvy::Result<bool> {
+    let Some(cs) = col else {
+        return Ok(false);
+    };
+    if !st_all_bare(&[cs])? {
+        return Ok(false);
+    }
+    Ok(match (expr::vals_of(cs, false)?, lv) {
+        (Some(Vals::Int(a)), Vals::Int(b)) => {
+            a.len() == cell.len() && a.iter().zip(cell).all(|(&x, &c)| x == b[c as usize - 1])
+        }
+        (Some(Vals::Dbl(a)), Vals::Dbl(b)) => {
+            a.len() == cell.len()
+                && a.iter().zip(cell).all(|(&x, &c)| {
+                    let y = b[c as usize - 1];
+                    x == y || x.to_bits() == y.to_bits()
+                })
+        }
+        _ => false,
     })
+}
+
+/// Update `.cell`, `.x`, `.y` on a single shallow copy of `g`.
+#[allow(clippy::too_many_arguments)]
+fn commit_grid_group(
+    g: SEXP,
+    cell_idx: usize,
+    write_cell: bool,
+    cell: &[i32],
+    xi: Option<usize>,
+    lx: Option<&Vals<'_>>,
+    yi: Option<usize>,
+    ly: Option<&Vals<'_>>,
+) -> savvy::Result<H> {
+    let n = cell.len();
+    let cp = cell.as_ptr();
+    let old_ncol = len(g);
+    let mut x_pos = xi.unwrap_or(old_ncol);
+    let append_x = lx.is_some() && xi.is_none();
+    let mut y_pos = yi.unwrap_or(old_ncol + usize::from(append_x));
+    let append_y = ly.is_some() && yi.is_none();
+    if append_x && !append_y {
+        x_pos = old_ncol;
+    }
+    if append_y && !append_x {
+        y_pos = old_ncol;
+    }
+    let new_ncol = old_ncol + usize::from(append_x) + usize::from(append_y);
+    #[derive(Clone, Copy)]
+    enum Src {
+        None,
+        Int(*const i32),
+        Dbl(*const f64),
+    }
+    let to_src = |v: Option<&Vals<'_>>| -> Src {
+        match v {
+            Some(Vals::Int(s)) => Src::Int(s.as_ptr()),
+            Some(Vals::Dbl(s)) => Src::Dbl(s.as_ptr()),
+            _ => Src::None,
+        }
+    };
+    let sx = to_src(lx);
+    let sy = to_src(ly);
+    let x_ch = if append_x {
+        Some(cached_char(|s| s.x_ch.get(), c".x")?)
+    } else {
+        None
+    };
+    let y_ch = if append_y {
+        Some(cached_char(|s| s.y_ch.get(), c".y")?)
+    } else {
+        None
+    };
+    let x_ch_s = x_ch.as_ref().map_or_else(rapi_nil, Sexps::get);
+    let y_ch_s = y_ch.as_ref().map_or_else(rapi_nil, Sexps::get);
+    // SAFETY: main thread; `g` is protected by the caller, `cp`/`sx`/`sy` borrow
+    // live slices in `cells`/`mv.x`/`mv.y`; `y`, `nn`, `x_ch`, `y_ch` are protected while built
+    // and every newly allocated column vector is stored into `y` before the next allocation.
+    unsafe {
+        build(move || {
+            let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, new_ncol as isize));
+            for q in 0..old_ncol {
+                rapi::SET_VECTOR_ELT(y, q as isize, rapi::VECTOR_ELT(g, q as isize));
+            }
+            rapi::SHALLOW_DUPLICATE_ATTRIB(y, g);
+            if append_x || append_y {
+                let old = rapi::Rf_getAttrib(g, rapi::R_NamesSymbol);
+                let nn = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, new_ncol as isize));
+                let named = rapi::TYPEOF(old) == STRSXP;
+                for q in 0..old_ncol {
+                    let s = if named {
+                        rapi::STRING_ELT(old, q as isize)
+                    } else {
+                        rapi::R_BlankString
+                    };
+                    rapi::SET_STRING_ELT(nn, q as isize, s);
+                }
+                if append_x {
+                    rapi::SET_STRING_ELT(nn, x_pos as isize, x_ch_s);
+                }
+                if append_y {
+                    rapi::SET_STRING_ELT(nn, y_pos as isize, y_ch_s);
+                }
+                rapi::Rf_setAttrib(y, rapi::R_NamesSymbol, nn);
+                rapi::Rf_unprotect(1);
+            }
+            if write_cell {
+                let rc = rapi::Rf_allocVector(INTSXP, n as isize);
+                rapi::SET_VECTOR_ELT(y, cell_idx as isize, rc);
+                let dst = rapi::DATAPTR_OR_NULL(rc) as *mut i32;
+                std::ptr::copy_nonoverlapping(cp, dst, n);
+            }
+            let write_coord = |pos: usize, src: Src| match src {
+                Src::None => {}
+                Src::Int(sp) => {
+                    let rv = rapi::Rf_allocVector(INTSXP, n as isize);
+                    rapi::SET_VECTOR_ELT(y, pos as isize, rv);
+                    let dst = rapi::DATAPTR_OR_NULL(rv) as *mut i32;
+                    for i in 0..n {
+                        *dst.add(i) = *sp.add(*cp.add(i) as usize - 1);
+                    }
+                }
+                Src::Dbl(sp) => {
+                    let rv = rapi::Rf_allocVector(rapi::REALSXP, n as isize);
+                    rapi::SET_VECTOR_ELT(y, pos as isize, rv);
+                    let dst = rapi::DATAPTR_OR_NULL(rv) as *mut f64;
+                    for i in 0..n {
+                        *dst.add(i) = *sp.add(*cp.add(i) as usize - 1);
+                    }
+                }
+            };
+            write_coord(x_pos, sx);
+            write_coord(y_pos, sy);
+            rapi::Rf_unprotect(1);
+            y
+        })
+    }
+}
+
+/// Return whether `sp` matches a continuous `MovePlan`'s type, `dims`, and `torus`.
+fn same_continuous_space(sp: SEXP, mv: &MovePlan) -> savvy::Result<bool> {
+    // SAFETY: reading a type tag of a protected state element.
+    if unsafe { rapi::TYPEOF(sp) } != VECSXP {
+        return Ok(false);
+    }
+    let Some(ti) = find_str(sp, b"type")? else {
+        return Ok(false);
+    };
+    let tv = elt(sp, ti);
+    // SAFETY: reading a type tag.
+    if unsafe { rapi::TYPEOF(tv) } != STRSXP || len(tv) != 1 {
+        return Ok(false);
+    }
+    if bytes(store::chars_of(tv)?[0]) != b"continuous" {
+        return Ok(false);
+    }
+    let Some(di) = find_str(sp, b"dims")? else {
+        return Ok(false);
+    };
+    if store::numbers_of::<f64>(elt(sp, di), rapi::REALSXP)? != Some(mv.dims.as_slice()) {
+        return Ok(false);
+    }
+    let Some(tri) = find_str(sp, b"torus")? else {
+        return Ok(false);
+    };
+    let trv = elt(sp, tri);
+    // SAFETY: reading a type tag, then a logical vector of length `len(trv)`.
+    if unsafe { rapi::TYPEOF(trv) } != rapi::LGLSXP || len(trv) != mv.torus.len() {
+        return Ok(false);
+    }
+    Ok((0..mv.torus.len()).all(|k| {
+        // SAFETY: as above.
+        let v = unsafe { *rapi::LOGICAL_RO(trv).add(k) };
+        match v {
+            0 => !mv.torus[k],
+            1 => mv.torus[k],
+            _ => false,
+        }
+    }))
 }
 
 /// `abm_move()` natively ([run_move()]): `stay`, continuous `offset()`/`forward()`,
@@ -40,7 +301,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     }
     let eval_when = |svals: &Option<H>,
                      sizes: &[usize],
-                     cells_flat: Option<&[i32]>|
+                     orig_cells: Option<&[&[i32]]>|
      -> savvy::Result<Option<Vec<bool>>> {
         let n_all: usize = sizes.iter().sum();
         let wgp = plan
@@ -48,39 +309,66 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             .iter()
             .find(|e| e.part == 5)
             .ok_or_else(|| bad("no move when program"))?;
-        let mut wg_list = OwnedListSexp::new(ks.len(), false)?;
-        for (p, &k) in ks.iter().enumerate() {
-            wg_list.set_value(p, Sexp(elt(groups, k)))?;
-        }
-        let wg_sexp = wg_list.inner();
         let mut ins: Vec<Vals> = Vec::with_capacity(
             wgp.cols.len() + wgp.globs.len() + wgp.scope.len() + wgp.mcols.len(),
         );
-        for &c in &wgp.cols {
-            match stacked_pad(wg_sexp, c, sizes)? {
-                Some(v) => ins.push(v),
-                None => return Ok(None),
+        if ks.len() == 1 {
+            let g = elt(groups, ks[0]);
+            let gn = names_of(g)?;
+            for &c in &wgp.cols {
+                let Some(ci) = find(gn, c) else {
+                    return Ok(None);
+                };
+                let col = elt(g, ci);
+                if !st_all_bare(&[col])? {
+                    return Ok(None);
+                }
+                match expr::vals_of(col, false)? {
+                    Some(v) => ins.push(v),
+                    None => return Ok(None),
+                }
+            }
+        } else {
+            let mut wg_list = OwnedListSexp::new(ks.len(), false)?;
+            for (p, &k) in ks.iter().enumerate() {
+                wg_list.set_value(p, Sexp(elt(groups, k)))?;
+            }
+            let wg_sexp = wg_list.inner();
+            for &c in &wgp.cols {
+                match stacked_pad(wg_sexp, c, sizes)? {
+                    Some(v) => ins.push(v),
+                    None => return Ok(None),
+                }
             }
         }
         let mut xs = Vec::new();
-        if !read_globals(st, &wgp.globs, &mut xs)? || !read_scope(svals, &wgp.scope, &mut xs) {
+        if !read_globals(st, &wgp.globs, &mut xs)? || !read_scope(svals, &wgp.scope, &mut xs)? {
             return Ok(None);
         }
         let Some(more) = inputs(&xs)? else {
             return Ok(None);
         };
         ins.extend(more);
-        for &mc in &wgp.mcols {
-            let Some(ccol) = bytes(mc).strip_prefix(b"cell_") else {
+        if !wgp.mcols.is_empty() {
+            let Some(oc) = orig_cells else {
                 return Ok(None);
             };
-            let Some(cf) = cells_flat else {
-                return Ok(None);
+            let flat_buf: Vec<i32>;
+            let cf: &[i32] = if oc.len() == 1 {
+                oc[0]
+            } else {
+                flat_buf = oc.iter().flat_map(|s| s.iter().copied()).collect();
+                &flat_buf
             };
-            let Some(v) = cell_col_for_cells(st, groups, cf, ccol)? else {
-                return Ok(None);
-            };
-            ins.push(v);
+            for &mc in &wgp.mcols {
+                let Some(ccol) = bytes(mc).strip_prefix(b"cell_") else {
+                    return Ok(None);
+                };
+                let Some(v) = cell_col_for_cells(st, groups, cf, ccol)? else {
+                    return Ok(None);
+                };
+                ins.push(v);
+            }
         }
         // SAFETY: the program is kept alive by the plan's descriptor.
         let prog = unsafe { &*wgp.prog };
@@ -97,7 +385,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     // Continuous-space movement: `offset()` / `forward()`
     if mv.mode == 5 || mv.mode == 6 {
         match find_str(st, b"space")? {
-            Some(si) if elt(st, si) == mv.space => {}
+            Some(si) if elt(st, si) == mv.space || same_continuous_space(elt(st, si), mv)? => {}
             _ => return decline("the space changed"),
         }
         let nd = mv.dims.len();
@@ -235,8 +523,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
             let mut hold = OwnedListSexp::new(2, false)?;
             hold.set_value(0, expr::to_r(&Vals::Dbl(Cow::Owned(nx)), sz)?)?;
-            // SAFETY: main thread; mkChar kept in handle.
-            let xn = unsafe { build(|| rapi::Rf_mkChar(c".x".as_ptr())) }?;
+            let xn = cached_char(|s| s.x_ch.get(), c".x")?;
             let g1 = set_named(g, xn.get(), elt(hold.inner(), 0))?;
             let g2 = if let Some(dy) = dy {
                 let Some(yj) = find_str(g, b".y")? else {
@@ -250,8 +537,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     ny[row_i] = wrap_or_clamp(ny[row_i] + dy[q], mv.dims[1], mv.torus[1]);
                 }
                 hold.set_value(1, expr::to_r(&Vals::Dbl(Cow::Owned(ny)), sz)?)?;
-                // SAFETY: main thread; mkChar kept in handle.
-                let yn = unsafe { build(|| rapi::Rf_mkChar(c".y".as_ptr())) }?;
+                let yn = cached_char(|s| s.y_ch.get(), c".y")?;
                 set_named(g1.get(), yn.get(), elt(hold.inner(), 1))?
             } else {
                 g1
@@ -272,19 +558,19 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         Some(li) if elt(st, li) == mv.lattice => {}
         _ => return decline("the lattice changed"),
     }
-    // the moving groups' cells
-    let mut cells: Vec<Vec<i32>> = Vec::with_capacity(mv.who.len());
+    // the moving groups' cells (borrowed until we know at least one agent moves)
+    let mut orig_cells: Vec<&[i32]> = Vec::with_capacity(mv.who.len());
     for &k in &ks {
         let g = elt(groups, k);
         let Some(j) = find_str(g, b".cell")? else {
             return decline("a moving group without .cell");
         };
         match store::numbers_of::<i32>(elt(g, j), INTSXP)? {
-            Some(v) => cells.push(v.to_vec()),
+            Some(v) => orig_cells.push(v),
             None => return decline("a .cell that is not integer"),
         }
     }
-    let sizes: Vec<usize> = cells.iter().map(Vec::len).collect();
+    let sizes: Vec<usize> = orig_cells.iter().map(|v| v.len()).collect();
     let n_all: usize = sizes.iter().sum();
     if n_all == 0 {
         return Ok(Some(keep(st)?));
@@ -293,8 +579,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         return decline("a formula-environment value that cannot be read");
     };
     let when_all: Option<Vec<bool>> = if mv.has_when {
-        let cells_flat: Vec<i32> = cells.iter().flatten().copied().collect();
-        match eval_when(&svals, &sizes, Some(&cells_flat))? {
+        match eval_when(&svals, &sizes, Some(&orig_cells))? {
             Some(w) => Some(w),
             None => return decline("move when failed natively"),
         }
@@ -316,11 +601,19 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     if n_movers == 0 {
         return Ok(Some(keep(st)?));
     }
-    // the adjacency: one integer vector (or NULL) per cell
-    let n_nb = len(mv.nb);
+    let mut cells: Vec<Vec<i32>> = orig_cells.iter().map(|s| s.to_vec()).collect();
+    // the adjacency: CSR when cached on `MovePlan`, else `mv.nb` per cell
+    let n_nb = mv
+        .nb_csr
+        .as_ref()
+        .map_or_else(|| len(mv.nb), |(off, _)| off.len() - 1);
     let nb_at = |c: i32| -> savvy::Result<Option<&[i32]>> {
         if c < 1 || c as usize > n_nb {
             return Ok(Some(&[]));
+        }
+        if let Some((off, idx)) = &mv.nb_csr {
+            let ci = c as usize - 1;
+            return Ok(Some(&idx[off[ci] as usize..off[ci + 1] as usize]));
         }
         let v = elt(mv.nb, c as usize - 1);
         if v == rapi_nil() {
@@ -527,7 +820,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 }
                 None => (mv.x, (mv.y != rapi_nil()).then_some(mv.y)),
             };
-            if !all_bare(&[px_s])? {
+            if !st_all_bare(&[px_s])? {
                 return decline("patch .x with attributes");
             }
             let Some(vx) = expr::vals_of(px_s, false)? else {
@@ -538,7 +831,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             };
             let py = match py_s {
                 Some(ys) if mv.dims.len() >= 2 => {
-                    if !all_bare(&[ys])? {
+                    if !st_all_bare(&[ys])? {
                         return decline("patch .y with attributes");
                     }
                     let Some(vy) = expr::vals_of(ys, false)? else {
@@ -577,7 +870,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         return decline("a gradient column not found");
                     };
                     let col = elt(g, ci);
-                    if !all_bare(&[col])? {
+                    if !st_all_bare(&[col])? {
                         return decline("a gradient column with attributes");
                     }
                     let Some(v) = expr::vals_of(col, false)? else {
@@ -589,7 +882,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         return decline("a gradient column not found");
                     };
                     let col = elt(wired, ci);
-                    if !all_bare(&[col])? {
+                    if !st_all_bare(&[col])? {
                         return decline("a gradient column with attributes");
                     }
                     let Some(v) = expr::vals_of(col, false)? else {
@@ -627,7 +920,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     return decline("mover without .x for .dist");
                 };
                 let xs_c = elt(g, xi);
-                if !all_bare(&[xs_c])? {
+                if !st_all_bare(&[xs_c])? {
                     return decline("mover .x with attributes");
                 }
                 let Some(vx) = expr::vals_of(xs_c, false)? else {
@@ -640,7 +933,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     match mnames.iter().position(|&c| bytes(c) == b".y") {
                         Some(yi) => {
                             let ys_c = elt(g, yi);
-                            if !all_bare(&[ys_c])? {
+                            if !st_all_bare(&[ys_c])? {
                                 return decline("mover .y with attributes");
                             }
                             let Some(vy) = expr::vals_of(ys_c, false)? else {
@@ -664,7 +957,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             if !read_globals(st, &gp.globs, &mut xs)? {
                 return decline("a global not found");
             }
-            if !read_scope(&svals, &gp.scope, &mut xs) {
+            if !read_scope(&svals, &gp.scope, &mut xs)? {
                 return decline("a formula-environment value not found");
             }
             let Some(rest) = inputs(&xs)? else {
@@ -774,14 +1067,10 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 Vec::new()
             };
             let ncell = mv.ncell.max(0) as usize;
-            // the free cells in ascending order, kept up to date move by move
-            let mut free: Vec<i32> = if mv.avoid {
-                (0..ncell)
-                    .filter(|&i| occupied[i] == 0)
-                    .map(|i| i as i32 + 1)
-                    .collect()
+            let mut free = if mv.avoid {
+                Some(FreeSet::from_occupied(&occupied, ncell))
             } else {
-                Vec::new()
+                None
             };
             for &m in &ord {
                 let (gk, rw) = owner[m];
@@ -789,26 +1078,24 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 if here == NA_INT {
                     continue;
                 }
-                let target = if mv.avoid {
-                    if free.is_empty() {
+                let target = if let Some(ref mut fs) = free {
+                    if fs.is_empty() {
                         continue;
                     }
-                    let k = if free.len() == 1 {
+                    let k = if fs.len() == 1 {
                         0
                     } else {
-                        tidyabm_core::sample::RDraws::unif_index(r, free.len() as f64) as usize
+                        tidyabm_core::sample::RDraws::unif_index(r, fs.len() as f64) as usize
                     };
-                    let t = free[k];
+                    let t = fs.kth(k);
                     if here < 1 || here as usize > occupied.len() {
                         return Ok(None);
                     }
                     occupied[here as usize - 1] -= 1;
                     occupied[t as usize - 1] += 1;
-                    free.remove(k);
+                    fs.remove(t as usize - 1);
                     if occupied[here as usize - 1] == 0 && here as usize <= ncell {
-                        if let Err(pos) = free.binary_search(&here) {
-                            free.insert(pos, here);
-                        }
+                        fs.insert(here as usize - 1);
                     }
                     t
                 } else {
@@ -867,7 +1154,29 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             return Ok(Some(()));
         }
         if mv.grad == 0 && !mv.avoid && !mv.has_range && mv.range <= 1 && !mv.axes {
-            // the batch draw, when every mover stands on a cell with k > 1 neighbours
+            if let Some((ref nb_off, ref nb_idx)) = mv.nb_csr {
+                // Zero-allocation CSR draw for both torus (constant degree) and
+                // bounded grids (variable corner/edge/interior degrees).
+                for &m in &ord {
+                    let (gk, rw) = owner[m];
+                    let here = cells[gk][rw];
+                    if here == NA_INT || here < 1 || here as usize > n_nb {
+                        continue;
+                    }
+                    let c = here as usize - 1;
+                    let s = &nb_idx[nb_off[c] as usize..nb_off[c + 1] as usize];
+                    if !s.is_empty() {
+                        let j = if s.len() == 1 {
+                            0
+                        } else {
+                            tidyabm_core::sample::RDraws::unif_index(r, s.len() as f64) as usize
+                        };
+                        cells[gk][rw] = s[j];
+                    }
+                }
+                return Ok(Some(()));
+            }
+            // fallback when `nb_csr` was not available: batch draw when constant degree > 1
             let here: Vec<i32> = ord.iter().map(|&m| cells[owner[m].0][owner[m].1]).collect();
             let ok_here = here
                 .iter()
@@ -1036,6 +1345,48 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
             return Ok(Some(()));
         }
+        if mv.avoid && !mv.has_range && mv.range <= 1 && !mv.axes {
+            if let Some((ref nb_off, ref nb_idx)) = mv.nb_csr {
+                let mut cand_buf: Vec<i32> = Vec::with_capacity(16);
+                for &m in &ord {
+                    let (gk, rw) = owner[m];
+                    let here = cells[gk][rw];
+                    if here == NA_INT || mv.range < 1 || here < 1 || here as usize > n_nb {
+                        continue;
+                    }
+                    let c = here as usize - 1;
+                    let s = &nb_idx[nb_off[c] as usize..nb_off[c + 1] as usize];
+                    cand_buf.clear();
+                    for &nb in s {
+                        if nb == here || !taken(&occupied, nb) {
+                            cand_buf.push(nb);
+                        }
+                    }
+                    if cand_buf.is_empty() {
+                        continue;
+                    }
+                    let target = if cand_buf.len() == 1 {
+                        cand_buf[0]
+                    } else {
+                        cand_buf[tidyabm_core::sample::RDraws::unif_index(r, cand_buf.len() as f64)
+                            as usize]
+                    };
+                    if target != here {
+                        if here < 1
+                            || target < 1
+                            || here as usize > occupied.len()
+                            || target as usize > occupied.len()
+                        {
+                            return Ok(None);
+                        }
+                        occupied[here as usize - 1] -= 1;
+                        occupied[target as usize - 1] += 1;
+                    }
+                    cells[gk][rw] = target;
+                }
+                return Ok(Some(()));
+            }
+        }
         for &m in &ord {
             let (gk, rw) = owner[m];
             let here = cells[gk][rw];
@@ -1080,8 +1431,22 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     if res?.is_none() {
         return decline("an adjacency of another kind");
     }
-    // `.cell` of the movers, then `sync_cell_coords()` over every group on the
-    // lattice: whole cells in 1..ncell, `.x`/`.y` from the lattice
+    // `.cell` of the movers, then `sync_cell_coords()` selectively over groups on
+    // the lattice: whole cells in 1..ncell, `.x`/`.y` only rewritten when needed.
+    let lx = match expr::vals_of(mv.x, false)? {
+        Some(v @ (Vals::Int(_) | Vals::Dbl(_))) if v.len() >= mv.ncell.max(0) as usize => v,
+        _ => return decline("coordinates of another kind"),
+    };
+    let ly = if mv.y == rapi_nil() {
+        None
+    } else {
+        match expr::vals_of(mv.y, false)? {
+            Some(v @ (Vals::Int(_) | Vals::Dbl(_))) if v.len() >= mv.ncell.max(0) as usize => {
+                Some(v)
+            }
+            _ => return decline("coordinates of another kind"),
+        }
+    };
     let mut cur: Option<H> = None;
     for k in 0..len(groups) {
         let gs = cur.as_ref().map_or(groups, |h| h.get());
@@ -1091,64 +1456,50 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             continue;
         };
         if rows(g).unwrap_or(0) == 0 {
-            if let Some(p) = moved {
-                // an empty mover still gets its (empty) integer .cell
-                let _ = p;
-            }
             continue;
         }
-        let cell: Vec<i32> = match moved {
-            Some(p) => cells[p].clone(),
+        let cell: &[i32] = match moved {
+            Some(p) => &cells[p],
             None => match store::numbers_of::<i32>(elt(g, j), INTSXP)? {
-                Some(v) => v.to_vec(),
+                Some(v) => v,
                 None => return decline("a .cell that is not integer"),
             },
         };
         if cell.iter().any(|&c| c == NA_INT || c < 1 || c > mv.ncell) {
             return decline("a .cell that is not a cell (R's error)");
         }
-        let (Some(x), y) = (
-            coords(mv.x, &cell)?,
-            if mv.y == rapi_nil() {
-                None
-            } else {
-                coords(mv.y, &cell)?
-            },
-        ) else {
-            return decline("coordinates of another kind");
+        let cell_unchanged = match moved {
+            Some(p) => cells[p] == orig_cells[p],
+            None => true,
         };
-        if mv.y != rapi_nil() && y.is_none() {
-            return decline("coordinates of another kind");
-        }
-        let n = cell.len();
-        let mut hold = OwnedListSexp::new(3, false)?;
-        let mut base = g;
-        let mut g_h: Option<H> = None;
-        let cname = names_of(g)?[j];
-        if moved.is_some() {
-            hold.set_value(
-                0,
-                expr::to_r(&Vals::Int(std::borrow::Cow::Owned(cell.clone())), n)?,
-            )?;
-            g_h = Some(set_named(base, cname, elt(hold.inner(), 0))?);
-            base = g_h.as_ref().map_or(g, |h| h.get());
-        }
-        // SAFETY: as above (the names' CHARSXPs are kept while used).
-        let xn = unsafe { build(|| rapi::Rf_mkChar(c".x".as_ptr())) }?;
-        hold.set_value(1, expr::to_r(&x, n)?)?;
-        let g2 = set_named(base, xn.get(), elt(hold.inner(), 1))?;
-        let g3 = match &y {
-            Some(yv) => {
-                // SAFETY: as above.
-                let yn = unsafe { build(|| rapi::Rf_mkChar(c".y".as_ptr())) }?;
-                hold.set_value(2, expr::to_r(yv, n)?)?;
-                set_named(g2.get(), yn.get(), elt(hold.inner(), 2))?
-            }
-            None => g2,
+        let xi = find_str(g, b".x")?;
+        let yi = if ly.is_some() {
+            find_str(g, b".y")?
+        } else {
+            None
         };
-        drop(g_h);
+        let need_x = !coords_match(xi.map(|idx| elt(g, idx)), &lx, cell)?;
+        let need_y = match &ly {
+            Some(lyv) => !coords_match(yi.map(|idx| elt(g, idx)), lyv, cell)?,
+            None => false,
+        };
+        if cell_unchanged && !need_x && !need_y {
+            continue;
+        }
+        let g_new = commit_grid_group(
+            g,
+            j,
+            !cell_unchanged,
+            cell,
+            xi,
+            need_x.then_some(&lx),
+            yi,
+            if need_y { ly.as_ref() } else { None },
+        )?;
         // SAFETY: reading a static of R's (unused name: `k` is in range).
-        cur = Some(with_elt(gs, k, g3.get(), unsafe { rapi::R_BlankString })?);
+        cur = Some(with_elt(gs, k, g_new.get(), unsafe {
+            rapi::R_BlankString
+        })?);
     }
     match cur {
         // SAFETY: as above.

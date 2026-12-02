@@ -245,6 +245,12 @@ class(`AgentStore`) <- c("tidyABM::AgentStore__bundle", "savvy_tidyABM__sealed")
 
 ### wrapper functions for RunLoop
 
+`RunLoop_rebind` <- function(self) {
+  function(`prep`, `seg`, `tick`, `ctx`, `mprep`, `until`) {
+    invisible(.Call(savvy_RunLoop_rebind__impl, `self`, `prep`, `seg`, `tick`, `ctx`, `mprep`, `until`))
+  }
+}
+
 `RunLoop_run` <- function(self) {
   function(`state`, `ticks`, `need`, `has`, `keep_t`, `logs`) {
     .Call(savvy_RunLoop_run__impl, `self`, `state`, `ticks`, `need`, `has`, `keep_t`, `logs`)
@@ -266,6 +272,7 @@ class(`AgentStore`) <- c("tidyABM::AgentStore__bundle", "savvy_tidyABM__sealed")
 `.savvy_wrap_RunLoop` <- function(ptr) {
   e <- new.env(parent = emptyenv())
   e$.ptr <- ptr
+  e$`rebind` <- `RunLoop_rebind`(ptr)
   e$`run` <- `RunLoop_run`(ptr)
   e$`stats` <- `RunLoop_stats`(ptr)
   e$`times` <- `RunLoop_times`(ptr)
@@ -283,7 +290,8 @@ class(`AgentStore`) <- c("tidyABM::AgentStore__bundle", "savvy_tidyABM__sealed")
 #' next)` the book-keeping after tick `done` (0: none) and before tick `next` (0:
 #' none) -- both bind the new state in `ctx` and return it; `tick(-done, 0)` the
 #' R part of a tick closed natively (measures that do not compile, the progress
-#' bar), leaving the state as it is; `rng()` saves `.Random.seed`.
+#' bar), leaving the state as it is. `rng()` is no longer called: the loop binds
+#' `.Random.seed` as `saved` in `ctx` itself before a native attempt that draws.
 `RunLoop` <- new.env(parent = emptyenv())
 
 ### associated functions for RunLoop

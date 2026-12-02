@@ -4,7 +4,11 @@ use super::*;
 /// over the groups stacked; each sender's message to its recipient, several to
 /// one resolved (`last`, `first`, `sum`, `mean`; `error` is R's), written into
 /// the recipients' existing columns in vctrs' common type (`replace_at()`).
-pub(super) fn exec_tell(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
+pub(super) fn exec_tell(
+    plan: &Plan,
+    st: SEXP,
+    cur_match: Option<&NativeMatch>,
+) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
     use tidyabm_core::sample::NA_INT;
     let (has_when, resolve, to_nb, has_order, efield) = plan.tell.ok_or_else(|| bad("no tell"))?;
@@ -25,7 +29,7 @@ pub(super) fn exec_tell(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             return decline("edges without from/to");
         };
         let (ec_f, ec_t) = (elt(e, fi), elt(e, ti));
-        if !all_bare(&[ec_f, ec_t])? {
+        if !st_all_bare(&[ec_f, ec_t])? {
             return decline("edges with attributes");
         }
         let (Some(ef), Some(et)) = (
@@ -72,7 +76,7 @@ pub(super) fn exec_tell(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
     let Some(more) = inputs(&xs)? else {
@@ -80,8 +84,16 @@ pub(super) fn exec_tell(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     };
     ins.extend(more);
     if !gp.mcols.is_empty() {
+        let mv_opt = if gp.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_")) {
+            match read_match_view(st, cur_match)? {
+                Some(Some(mv)) => Some(mv),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let mnames: Vec<&[u8]> = gp.mcols.iter().map(|&c| bytes(c)).collect();
-        match match_inputs_ids(st, groups, &ids, &mnames)? {
+        match match_inputs_ids(st, groups, &ids, &mnames, mv_opt.as_ref())? {
             Some(v) => ins.extend(v),
             None => return decline("match columns that cannot be built natively"),
         }
@@ -346,7 +358,7 @@ pub(super) fn exec_tell(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     return decline("collect target that is not a list column");
                 }
                 // accept bare list or `AsIs`-only list (`vctrs::vec_cast_common` sets class = "AsIs")
-                let ok_col = if all_bare(&[col])? {
+                let ok_col = if st_all_bare(&[col])? {
                     true
                 } else {
                     // SAFETY: main thread; `col` is protected by `g`; temporary empty lists
@@ -392,7 +404,7 @@ pub(super) fn exec_tell(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 cur = Some(with_elt(gs, j, g2.get(), unsafe { rapi::R_BlankString })?);
                 continue;
             }
-            if !all_bare(&[col])? {
+            if !st_all_bare(&[col])? {
                 return decline("a target column with attributes");
             }
             let Some(old) = expr::vals_of(col, false)? else {
@@ -523,7 +535,7 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             return decline("an edge column not found");
         };
         let col = elt(edges, j);
-        if !all_bare(&[col])? {
+        if !st_all_bare(&[col])? {
             return decline("an edge column with attributes");
         }
         let Some(v) = expr::vals_of(col, false)? else {
@@ -538,7 +550,7 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
     let Some(more) = inputs(&xs)? else {
@@ -609,7 +621,13 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
 /// Relation `abm_link(via = ...)` / `abm_unlink(via = ...)` natively
 /// ([run_link()] / [run_unlink()] + [relation_pairs()] + [add_relation_rows()]
 /// / [drop_relation_rows()]).
-fn exec_link_rel(plan: &Plan, lp: &LinkPlan, via: SEXP, st: SEXP) -> savvy::Result<Option<H>> {
+fn exec_link_rel(
+    plan: &Plan,
+    lp: &LinkPlan,
+    via: SEXP,
+    st: SEXP,
+    cur_match: Option<&NativeMatch>,
+) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
     use std::collections::HashSet;
     use tidyabm_core::sample::NA_INT;
@@ -644,34 +662,27 @@ fn exec_link_rel(plan: &Plan, lp: &LinkPlan, via: SEXP, st: SEXP) -> savvy::Resu
     if n == 0 {
         return Ok(Some(keep(st)?));
     }
-    if !lp.has_to {
-        let Some(mi) = find_str(st, b"match")? else {
-            return decline("no standing match (R's error)");
-        };
-        let mobj = elt(st, mi);
-        if mobj == nil {
-            return decline("no standing match (R's error)");
+    let mv_opt: Option<MatchView<'_>> = if !lp.has_to
+        || plan
+            .groups
+            .first()
+            .is_some_and(|gp| gp.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_")))
+    {
+        match read_match_view(st, cur_match)? {
+            None if !lp.has_to => return decline("no standing match (R's error)"),
+            Some(None) if !lp.has_to => return decline("malformed match"),
+            Some(Some(mv)) => Some(mv),
+            _ => None,
         }
-        let (Some(mti), Some(msi)) = (find_str(mobj, b"match")?, find_str(mobj, b"size")?) else {
-            return decline("malformed match");
-        };
-        let msz_s = elt(mobj, msi);
-        let Some(msz) = store::numbers_of::<i32>(msz_s, INTSXP)?
-            .and_then(|v| v.first().copied())
-            .or_else(|| {
-                store::numbers_of::<f64>(msz_s, rapi::REALSXP)
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.first().copied())
-                    .map(|x| x as i32)
-            })
-        else {
-            return decline("non-numeric match size");
-        };
-        if msz != 2 {
+    } else {
+        None
+    };
+    if !lp.has_to {
+        let mv = mv_opt.as_ref().ok_or_else(|| bad("missing mv"))?;
+        if mv.size != 2 {
             return decline("relation link requires match size 2 (R's error)");
         }
-        if rows(elt(mobj, mti)).unwrap_or(0) == 0 {
+        if mv.id.is_empty() {
             return Ok(Some(keep(st)?));
         }
     }
@@ -697,7 +708,7 @@ fn exec_link_rel(plan: &Plan, lp: &LinkPlan, via: SEXP, st: SEXP) -> savvy::Resu
         let Some(svals) = scope_values(plan)? else {
             return decline("a formula-environment value that cannot be read");
         };
-        if !read_scope(&svals, &gp.scope, &mut xs) {
+        if !read_scope(&svals, &gp.scope, &mut xs)? {
             return decline("a formula-environment value not found");
         }
         let Some(more) = inputs(&xs)? else {
@@ -706,7 +717,8 @@ fn exec_link_rel(plan: &Plan, lp: &LinkPlan, via: SEXP, st: SEXP) -> savvy::Resu
         ins.extend(more);
         if !gp.mcols.is_empty() {
             let mnames: Vec<&[u8]> = gp.mcols.iter().map(|&c| bytes(c)).collect();
-            match match_inputs_ids_rel(st, groups, &ids, &mnames, &lp.rels, None)? {
+            match match_inputs_ids_rel(st, groups, &ids, &mnames, &lp.rels, None, mv_opt.as_ref())?
+            {
                 Some(v) => ins.extend(v),
                 None => return decline("match or relation columns that cannot be built natively"),
             }
@@ -758,7 +770,8 @@ fn exec_link_rel(plan: &Plan, lp: &LinkPlan, via: SEXP, st: SEXP) -> savvy::Resu
     let tgt_vec: Vec<i32> = match tgt {
         Some(v) => v,
         None => {
-            let Some(mut mv) = match_inputs_ids(st, groups, &ids, &[b".partner"])? else {
+            let Some(mut mv) = match_inputs_ids(st, groups, &ids, &[b".partner"], mv_opt.as_ref())?
+            else {
                 return decline("no .partner for relation link");
             };
             match mv.pop() {
@@ -786,7 +799,7 @@ fn exec_link_rel(plan: &Plan, lp: &LinkPlan, via: SEXP, st: SEXP) -> savvy::Resu
         return decline("relation edges without from/to");
     };
     let (ec_f, ec_t) = (elt(edges, fi_col), elt(edges, ti_col));
-    if !all_bare(&[ec_f, ec_t])? {
+    if !st_all_bare(&[ec_f, ec_t])? {
         return decline("relation edges with attributes");
     }
     let (Some(ef), Some(et)) = (
@@ -856,7 +869,7 @@ fn exec_link_rel(plan: &Plan, lp: &LinkPlan, via: SEXP, st: SEXP) -> savvy::Resu
             continue;
         }
         let old_s = elt(edges, j);
-        if !all_bare(&[old_s])? {
+        if !st_all_bare(&[old_s])? {
             return decline("relation column with attributes");
         }
         let Some(old_v) = expr::vals_of(old_s, false)? else {
@@ -921,13 +934,17 @@ fn exec_link_rel(plan: &Plan, lp: &LinkPlan, via: SEXP, st: SEXP) -> savvy::Resu
 }
 
 /// Network or relation `abm_link()` / `abm_unlink()` (FR15a + `via =`).
-pub(super) fn exec_link(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
+pub(super) fn exec_link(
+    plan: &Plan,
+    st: SEXP,
+    cur_match: Option<&NativeMatch>,
+) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
     use std::collections::{BTreeMap, HashSet};
     use tidyabm_core::sample::NA_INT;
     let lp = plan.link.as_ref().ok_or_else(|| bad("no link"))?;
     if let Some(via) = lp.via {
-        return exec_link_rel(plan, lp, via, st);
+        return exec_link_rel(plan, lp, via, st, cur_match);
     }
     let (drop_edges, has_when) = (lp.drop, lp.has_when);
     let nil = rapi_nil();
@@ -941,31 +958,12 @@ pub(super) fn exec_link(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         return decline("no network (R's error)");
     }
     let ei = ei_opt.ok_or_else(|| bad("no edges slot"))?;
-    let Some(mi) = find_str(st, b"match")? else {
-        return decline("no standing match (R's error)");
+    let mv = match read_match_view(st, cur_match)? {
+        None => return decline("no standing match (R's error)"),
+        Some(None) => return decline("malformed match"),
+        Some(Some(mv)) => mv,
     };
-    let mobj = elt(st, mi);
-    if mobj == nil {
-        return decline("no standing match (R's error)");
-    }
-    let (Some(mti), Some(msi)) = (find_str(mobj, b"match")?, find_str(mobj, b"size")?) else {
-        return decline("malformed match");
-    };
-    let mtbl = elt(mobj, mti);
-    let msz_s = elt(mobj, msi);
-    let Some(msz) = store::numbers_of::<i32>(msz_s, INTSXP)?
-        .and_then(|v| v.first().copied())
-        .or_else(|| {
-            store::numbers_of::<f64>(msz_s, rapi::REALSXP)
-                .ok()
-                .flatten()
-                .and_then(|v| v.first().copied())
-                .map(|x| x as i32)
-        })
-    else {
-        return decline("non-numeric match size");
-    };
-    if rows(mtbl).unwrap_or(0) == 0 {
+    if mv.id.is_empty() {
         return Ok(Some(keep(st)?));
     }
     // validate existing edges columns (`from`/`to`; `!drop` requires no drawn/extra cols)
@@ -973,7 +971,7 @@ pub(super) fn exec_link(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         return decline("edges without from/to");
     };
     let (ec_f, ec_t) = (elt(edges, fi_col), elt(edges, ti_col));
-    if !all_bare(&[ec_f, ec_t])? {
+    if !st_all_bare(&[ec_f, ec_t])? {
         return decline("edges with attributes");
     }
     let (Some(ef), Some(et)) = (
@@ -1021,7 +1019,7 @@ pub(super) fn exec_link(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         let Some(svals) = scope_values(plan)? else {
             return decline("a formula-environment value that cannot be read");
         };
-        if !read_scope(&svals, &gp.scope, &mut xs) {
+        if !read_scope(&svals, &gp.scope, &mut xs)? {
             return decline("a formula-environment value not found");
         }
         let Some(more) = inputs(&xs)? else {
@@ -1030,7 +1028,7 @@ pub(super) fn exec_link(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         ins.extend(more);
         if !gp.mcols.is_empty() {
             let mnames: Vec<&[u8]> = gp.mcols.iter().map(|&c| bytes(c)).collect();
-            match match_inputs_ids(st, groups, &ids, &mnames)? {
+            match match_inputs_ids(st, groups, &ids, &mnames, Some(&mv))? {
                 Some(v) => ins.extend(v),
                 None => return decline("match columns that cannot be built natively"),
             }
@@ -1052,28 +1050,15 @@ pub(super) fn exec_link(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         vec![true; n]
     };
     // build canonical deduplicated pairs from the standing match
-    let Some(mid_j) = find_str(mtbl, b".id")? else {
-        return decline("match without .id");
-    };
-    let Some(mids) = store::numbers_of::<i32>(elt(mtbl, mid_j), INTSXP)? else {
-        return decline("match .id not integer");
-    };
-    let midx = IdIndex::new(mids);
     let mut seen_pair: HashSet<(i32, i32)> = HashSet::new();
     let mut pairs: Vec<(i32, i32)> = Vec::new();
-    if msz == 2 {
-        let Some(mp_j) = find_str(mtbl, b".partner")? else {
-            return decline("match without .partner");
-        };
-        let Some(mpart) = store::numbers_of::<i32>(elt(mtbl, mp_j), INTSXP)? else {
-            return decline("match .partner not integer");
-        };
+    if mv.size == 2 {
         for i in 0..n {
             if !keep_row[i] {
                 continue;
             }
-            if let Some(mr) = midx.get(ids[i]) {
-                let p = mpart[mr];
+            if let Some(mr) = mv.index.get(ids[i]) {
+                let p = mv.partner[mr];
                 if p != NA_INT {
                     let pair = (ids[i].min(p), ids[i].max(p));
                     if seen_pair.insert(pair) {
@@ -1083,19 +1068,13 @@ pub(super) fn exec_link(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
         }
     } else {
-        let Some(mg_j) = find_str(mtbl, b".group_id")? else {
-            return decline("match without .group_id");
-        };
-        let Some(mgid) = store::numbers_of::<i32>(elt(mtbl, mg_j), INTSXP)? else {
-            return decline("match .group_id not integer");
-        };
         let mut by_gid: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
         for i in 0..n {
             if !keep_row[i] {
                 continue;
             }
-            if let Some(mr) = midx.get(ids[i]) {
-                let g = mgid[mr];
+            if let Some(mr) = mv.index.get(ids[i]) {
+                let g = mv.gid[mr];
                 if g != NA_INT {
                     by_gid.entry(g).or_default().push(ids[i]);
                 }
@@ -1222,7 +1201,7 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             return decline("relation edges without from/to");
         };
         let (ecf, ect) = (elt(edges, fc), elt(edges, tc));
-        if !all_bare(&[ecf, ect])? {
+        if !st_all_bare(&[ecf, ect])? {
             return decline("relation edges with attributes");
         }
         let (Some(ef), Some(et)) = (
@@ -1254,7 +1233,7 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     return decline("relation column not found");
                 };
                 let col = elt(edges, ej);
-                if !all_bare(&[col])? {
+                if !st_all_bare(&[col])? {
                     return decline("relation column with attributes");
                 }
                 match expr::vals_of(col, false)? {
@@ -1279,7 +1258,7 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let Some(svals) = scope_values(plan)? else {
         return decline("a formula-environment value that cannot be read");
     };
-    if !read_scope(&svals, &gp.scope, &mut xs) {
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
         return decline("a formula-environment value not found");
     }
     let Some(more) = inputs(&xs)? else {
@@ -1312,7 +1291,7 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             return decline("new relation column (R updates rel$cols/defaults)");
         };
         let old_c = elt(edges, ej);
-        if !all_bare(&[old_c])? {
+        if !st_all_bare(&[old_c])? {
             return decline("relation target column with attributes");
         }
         let Some(old) = expr::vals_of(old_c, false)? else {

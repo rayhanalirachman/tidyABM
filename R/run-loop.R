@@ -11,17 +11,48 @@
 # [run_once_rust()]; this loop is checked by its results being identical to the R
 # engine's. Keep in step with [run_once()] (decision D12: R first, Rust follows).
 
+.session_tok <- new.env(parent = emptyenv())
+
+rl_go_plan <- function(go, kernels) {
+  cache <- go$.cache
+  steps_src <- go$steps
+  if (!is.null(cache) && identical(cache$kernels, kernels) &&
+      identical(cache$steps_src, steps_src)) {
+    return(cache$plan)
+  }
+  steps <- plan_steps(steps_src)
+  flat <- rl_flatten(steps)
+  fsteps <- flat$steps
+  top_at <- flat$at
+  kinds <- flat$kinds
+  leaf <- kinds == 0L
+  leaf_steps <- fsteps[leaf]
+  has <- any(vapply(leaf_steps, function(s) {
+    k <- kernels[[class(s)[[1]]]]
+    !is.null(k) && kernel_can(k, s)
+  }, NA))
+  kinds[leaf] <- vapply(leaf_steps, rl_kind, 0L, kernels = kernels)
+  native <- has && any(kinds[leaf] > 0L)
+  plan <- list(steps = fsteps, top_at = top_at, kinds = kinds, has = has, native = native)
+  if (!is.null(cache)) {
+    cache$kernels <- kernels
+    cache$steps_src <- steps_src
+    cache$plan <- plan
+    cache$loop <- NULL
+    cache$loop_key <- NULL
+    cache$r_schema <- NULL
+  }
+  plan
+}
+
 #' [run_once()] with the tick loop in Rust
 #' @noRd
 run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
                           bar = NULL, until = NULL, record = "all",
                           kernels = active_kernels("rust")) {
   if (!is.null(seed)) local_seed(seed)
-  rm(list = ls(.bound), envir = .bound)
-  rm(list = ls(.eval_env), envir = .eval_env)
-  rm(list = ls(.std_memo, all.names = TRUE), envir = .std_memo)
-  .bound$on <- n_agents(model) >= 5000L
-  .run_ctx$tick <- 0L
+  n_ag <- n_agents(model)
+  reset_run_envs(n_ag)
 
   state <- list(
     groups      = model$groups,
@@ -33,43 +64,63 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     relations   = model$relations,
     match       = NULL,
     tick        = 0L,
-    next_id     = n_agents(model) + 1L
+    next_id     = n_ag + 1L
   )
-  # recorded as run_once() records them (measured: the column store's
-  # load/snapshot/stack path was slower than R's own for recorded runs)
-  snapshots <- vector("list", ticks + 1L)
+
+  has_m <- length(measures) > 0L
+  has_c <- length(checks) > 0L
+  has_u <- !is.null(until)
 
   global_log <- vector("list", ticks + 1L)
-  measure_log <- if (length(measures)) vector("list", ticks + 1L) else NULL
-  # the no-row table, from no-row groups (stacking every row only to drop them
-  # cost more than many a short run's steps)
-  empty <- snapshot(list(groups = lapply(state$groups, vctrs::vec_slice, 0L)), 0L)[0, , drop = FALSE]
+  measure_log <- if (has_m) vector("list", ticks + 1L) else NULL
+  # built lazily only if stacking falls back to R or zero rows are recorded
+  empty_fn <- function() {
+    snapshot(list(groups = lapply(model$groups, vctrs::vec_slice, 0L)), 0L)[0, , drop = FALSE]
+  }
   # the recorded ticks' groups (zero copy), stacked once after the run (FR9b)
   slog <- vector("list", ticks + 1L)
   if (keep[[1]]) slog[[1]] <- state$groups
   global_log[[1]] <- global_cells(state, 0L)
   state0_globals <- state$globals
-  if (!is.null(measure_log)) measure_log[[1]] <- measure_row(measures, state, 0L)
-  if (length(checks)) check_row(checks, state, 0L)
+  if (has_m) measure_log[[1]] <- measure_row(measures, state, 0L)
+  if (has_c) check_row(checks, state, 0L)
 
-  # `abm_repeat()` blocks flattened: the loop runs their steps itself (FR11)
-  flat <- rl_flatten(plan_steps(go$steps))
-  steps <- flat$steps
-  top_at <- flat$at
-  kinds <- flat$kinds
-  kinds[kinds == 0L] <- vapply(steps[kinds == 0L], rl_kind, 0L, kernels = kernels)
-  measure_reads <- read_vars(measures)
-  check_reads <- read_vars(checks)
-  measure_plan <- new.env(parent = emptyenv())
+  # `abm_repeat()` blocks flattened: cached on `go$.cache` across runs with the
+  # same kernels, guarded by `in_use` so re-entrant runs get fresh plans & RunLoop
+  cache <- go$.cache
+  gp <- rl_go_plan(go, kernels)
+  steps <- gp$steps
+  top_at <- gp$top_at
+  kinds <- gp$kinds
+  use_cache <- !is.null(cache) && !isTRUE(cache$in_use)
+  if (use_cache) {
+    cache$in_use <- TRUE
+    on.exit(cache$in_use <- FALSE, add = TRUE)
+    r_schema <- list(lapply(model$groups, names), names(model$globals),
+                     model$lattice$on, length(model$relations))
+    if (!identical(cache$r_schema, r_schema)) {
+      for (s in steps) {
+        p <- .subset2(s, "plan")
+        if (!is.null(p) && length(p) > 0L) rm(list = ls(p, all.names = TRUE), envir = p)
+      }
+      cache$r_schema <- r_schema
+    }
+  } else {
+    steps <- plan_steps(steps)
+  }
+
+  measure_reads <- if (has_m) read_vars(measures)
+  check_reads <- if (has_c) read_vars(checks)
+  measure_plan <- if (has_m) new.env(parent = emptyenv())
   # the measures the native program takes; the others R evaluates at a tick the
   # loop closes natively (`mrest`), in their order (native ones neither draw,
   # warn nor fail: they decline, and R then evaluates them all)
-  mnat <- rl_measures_native(measures, checks, model, ticks)
-  mrest <- measures[!mnat]
-  mrest_reads <- read_vars(mrest)
-  mrest_plan <- new.env(parent = emptyenv())
-  mrest_log <- vector("list", ticks + 1L)
-  check_plan <- new.env(parent = emptyenv())
+  mnat <- if (has_m) rl_measures_native(measures, checks, model, ticks) else logical()
+  mrest <- if (has_m) measures[!mnat] else list()
+  mrest_reads <- if (length(mrest)) read_vars(mrest)
+  mrest_plan <- if (length(mrest)) new.env(parent = emptyenv())
+  mrest_log <- if (length(mrest)) vector("list", ticks + 1L)
+  check_plan <- if (has_c) new.env(parent = emptyenv())
   # the step running in R, and the frame whose `st` is the state it started from
   # (read only when reporting an error: a second reference to the state would
   # make every R step copy what it changes instead of changing it in place)
@@ -113,7 +164,7 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
       if (!is.null(measure_log)) {
         measure_log[[t + 1L]] <<- measure_row(measures, st, t, measure_reads, measure_plan)
       }
-      if (length(checks)) check_row(checks, st, t, check_reads, check_plan)
+      if (has_c) check_row(checks, st, t, check_reads, check_plan)
       if (!is.null(bar)) cli::cli_progress_update(id = bar)
     }
     if (nxt > 0L) {
@@ -126,8 +177,8 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   }
   prep <- function(i) rl_prep(steps[[i]], ctx$st, i)
   # a block's `until` after a pass ([repeat_until()]), or k == 0 for run-level `until`
-  until_reads <- if (!is.null(until)) read_vars(list(until))
-  until_plan <- new.env(parent = emptyenv())
+  until_reads <- if (has_u) read_vars(list(until))
+  until_plan <- if (has_u) new.env(parent = emptyenv())
   until_cb <- function(k) {
     if (k == 0L) {
       t <- as.integer(ctx$st$tick)
@@ -141,13 +192,35 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     out
   }
   # measures (1), checks (2), and run-level until (3) compiled as value-only global programs (FR9b)
-  tick_steps <- list(rl_tick_step(measures[mnat]), rl_tick_step(checks),
-                     if (!is.null(until)) rl_tick_step(list(until = until)))
-  mprep <- function(k) rl_prep_tick(tick_steps[[k]], ctx$st)
+  if (has_m || has_c || has_u) {
+    tick_steps <- list(if (has_m && any(mnat)) rl_tick_step(measures[mnat]),
+                       if (has_c) rl_tick_step(checks),
+                       if (has_u) rl_tick_step(list(until = until)))
+    mprep <- function(k) rl_prep_tick(tick_steps[[k]], ctx$st)
+  } else {
+    mprep <- function(k) FALSE
+  }
   # (no longer called: the loop binds `.Random.seed` as `ctx$saved` itself)
   rng <- function() NULL
 
-  lp <- RunLoop$new(kinds, prep, seg, tick, rng, ctx, mprep, until_cb)
+  loop_key <- list(kernels, RNGkind(), .bound$on)
+  pid <- Sys.getpid()
+  lp <- if (use_cache && !is.null(cache$loop) &&
+            rlang::is_reference(cache$tok, .session_tok) &&
+            identical(cache$loop_key, loop_key) &&
+            identical(cache$pid, pid)) {
+    cache$loop$rebind(prep, seg, tick, ctx, mprep, until_cb)
+    cache$loop
+  } else {
+    obj <- RunLoop$new(kinds, prep, seg, tick, rng, ctx, mprep, until_cb)
+    if (use_cache) {
+      cache$loop <- obj
+      cache$loop_key <- loop_key
+      cache$pid <- pid
+      cache$tok <- .session_tok
+    }
+    obj
+  }
   # the ticks whose book-keeping needs R; the loop logs the others' globals into
   # `glog` itself (FR9) and they are turned into rows below
   # (measures and checks too, when they compile; a tick whose native ones
@@ -155,10 +228,11 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   need <- rep(FALSE, ticks + 1L)
   glog <- vector("list", ticks + 1L)
   mlog <- vector("list", ticks + 1L)
-  has <- c(length(measures) > 0L, length(checks) > 0L, !is.null(until),
+  has <- c(has_m, has_c, has_u,
            identical(record, "globals"), length(mrest) > 0L || !is.null(bar))
   logs <- list(glog, mlog, slog)
-  state <- withCallingHandlers(lp$run(state, ticks, need, has, rep_len(as.logical(keep), ticks + 1L), logs), error = function(e) {
+  keep_arg <- if (is.logical(keep) && length(keep) == ticks + 1L) keep else rep_len(as.logical(keep), ticks + 1L)
+  state <- withCallingHandlers(lp$run(state, ticks, need, has, keep_arg, logs), error = function(e) {
     # a fault in the Rust loop itself: classed as rust_call() does
     if (startsWith(conditionMessage(e), "tidyABM-rust-")) rust_call(stop(e))
     if (at == 0L || inherits(e, "tidyABM_error")) return()
@@ -169,13 +243,19 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   .rl_last$stats <- lp$stats()
   if (nzchar(Sys.getenv("TIDYABM_RUST_TIMING"))) .rl_last$times <- lp$times()
   ran_ticks <- if (ticks == 0L) 0L else as.integer(state$tick %||% ticks)
-  klen <- seq_len(ran_ticks + 1L)
-  glog <- logs[[1]][klen]
-  mlog <- logs[[2]][klen]
-  slog <- logs[[3]][klen]
-  global_log <- global_log[klen]
-  if (!is.null(measure_log)) measure_log <- measure_log[klen]
-  need <- need[klen]
+  if (ran_ticks < ticks) {
+    klen <- seq_len(ran_ticks + 1L)
+    glog <- logs[[1]][klen]
+    mlog <- logs[[2]][klen]
+    slog <- logs[[3]][klen]
+    global_log <- global_log[klen]
+    if (has_m) measure_log <- measure_log[klen]
+    need <- need[klen]
+  } else {
+    glog <- logs[[1]]
+    mlog <- logs[[2]]
+    slog <- logs[[3]]
+  }
   # globals: every tick closed natively with one-value bare globals of the same
   # names is one column per global ([global_table()]'s fast path, without a row
   # per tick); anything else goes through [global_cells()] and [global_table()]
@@ -184,7 +264,7 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     # closed natively (else the R callback has filled the logs)
     if (!is.null(global_log[[i]])) next
     if (is.null(globals_tbl)) global_log[[i]] <- global_cells(list(globals = glog[[i]]), i - 1L)
-    if (!is.null(measure_log)) {
+    if (has_m) {
       vals <- vector("list", length(measures))
       vals[mnat] <- as.list(mlog[[i]])
       if (length(mrest)) vals[!mnat] <- unclass(mrest_log[[i]])[-1L]
@@ -193,7 +273,7 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   }
 
   list(
-    population = rl_stack(slog, snapshots[klen], empty),
+    population = rl_stack(slog, NULL, empty_fn),
     globals    = globals_tbl %||% global_table(global_log),
     measures   = if (is.null(measure_log)) NULL else rl_measures_table(measure_log, names(measures)),
     network    = strip_draws(state$edges),
@@ -355,14 +435,16 @@ rl_stack <- function(slog, snapshots, empty) {
   if (!length(kept)) return(rl_population(snapshots, empty))
   cols <- rs_stack_ticks(slog[kept], as.integer(kept - 1L))
   if (!is.null(cols)) return(tibble::new_tibble(cols, nrow = length(cols[[1]])))
+  snapshots <- vector("list", length(slog))
   for (i in kept) snapshots[[i]] <- snapshot(list(groups = slog[[i]]), i - 1L)
   rl_population(snapshots, empty)
 }
 
 # the recorded ticks stacked, `tick`, `.id` and `.group` first, as run_once() does
 rl_population <- function(snapshots, empty) {
-  snapshots <- Filter(Negate(is.null), snapshots)
-  population <- if (length(snapshots)) dplyr::bind_rows(snapshots) else empty
+  snapshots <- if (length(snapshots)) Filter(Negate(is.null), snapshots) else list()
+  population <- if (length(snapshots)) dplyr::bind_rows(snapshots)
+                else if (is.function(empty)) empty() else empty
   front <- c("tick", ".id", ".group")
   cols <- names(population)
   tibble::new_tibble(unclass(population)[c(front, cols[!cols %in% front])],
@@ -926,7 +1008,28 @@ rl_nb_cross_shape <- function(step) {
       pi <- pi + 1L
     }
   }
-  list(shapes = shapes, exprs = exprs, comp = comp, db = db_info, cand_only = cand_only)
+  rules_need_dist <- ".dist" %in% unlist(lapply(comp[-1], `[[`, "syms"))
+  fused <- lapply(shapes, function(s) {
+    if (s$fn == "n") return(list(kind = 0L, col = ""))
+    if (s$fn %in% c("sum", "mean", "any", "all")) {
+      e <- s$expr
+      while (is.call(e) && length(e) == 2L && identical(e[[1]], as.name("("))) e <- e[[2]]
+      if (rlang::is_symbol(e)) {
+        return(list(kind = 1L, col = rlang::as_string(e)))
+      }
+      if (is.call(e) && length(e) == 3L && is.symbol(e[[1]]) &&
+          rlang::as_string(e[[1]]) %in% c("==", "!=") &&
+          is.symbol(e[[2]]) && is.symbol(e[[3]])) {
+        a <- rlang::as_string(e[[2]]); b <- rlang::as_string(e[[3]])
+        op_code <- if (rlang::as_string(e[[1]]) == "==") 2L else 3L
+        if (b == paste0("own_", a)) return(list(kind = op_code, col = a))
+        if (a == paste0("own_", b)) return(list(kind = op_code, col = b))
+      }
+    }
+    list(kind = -1L, col = "")
+  })
+  list(shapes = shapes, exprs = exprs, comp = comp, db = db_info,
+       cand_only = cand_only, rules_need_dist = rules_need_dist, fused = fused)
 }
 rl_nb_cross_ok <- function(step) !is.null(rl_nb_cross_shape(step))
 
@@ -971,6 +1074,14 @@ rl_prep_nb_cross <- function(step, state) {
   dims <- if (!is.null(sp)) as.double(sp$dims) else double()
   torus <- if (!is.null(sp)) as.logical(rep_len(sp$torus %||% FALSE, length(dims))) else logical()
   shift <- if (!is.null(sp) && (identical(sp$type, "grid") || identical(sp$type, "line"))) 1 else 0
+  fused_ops <- vapply(sh$fused, function(f) {
+    if (f$kind == 0L) return(0L)
+    if (f$kind > 0L && f$col %in% cols && !startsWith(f$col, "own_")) return(f$kind)
+    -1L
+  }, 0L)
+  fused_cols <- vapply(seq_along(sh$fused), function(k) {
+    if (fused_ops[[k]] > 0L) sh$fused[[k]]$col else ""
+  }, "")
   rl_scope_bind(list(kind = 14L, scope_match = FALSE, nb_default = step$default,
        groups = list(list(name = "", prog = prog$.ptr, cols = names[src == 1L],
                           globs = names[src == 2L], targets = vapply(step$rules, `[[`, "", "target"),
@@ -978,6 +1089,9 @@ rl_prep_nb_cross <- function(step, state) {
        cross = list(fns = vapply(sh$shapes, `[[`, "", "fn"),
                     narm = vapply(sh$shapes, function(s) isTRUE(s$narm), NA),
                     cand_only = sh$cand_only,
+                    rules_need_dist = sh$rules_need_dist,
+                    fused_ops = fused_ops,
+                    fused_cols = fused_cols,
                     has_dist = has_dist, dims = dims, torus = torus, shift = shift,
                     dist_bucket = use_bucket,
                     dist_strict = if (use_bucket) sh$db$strict else FALSE,
@@ -1175,6 +1289,127 @@ rl_match_shape <- function(step) {
        has_weight = has_weight,
        roles = if (!is.null(roles)) names(roles))
 }
+# Subset of `gnames` (preserving order) where elementwise `.group` filter `e` can hold
+possible_groups <- function(e, gnames) {
+  if (is.call(e) && is.symbol(e[[1]])) {
+    fn <- as.character(e[[1]])
+    if (fn == "(" && length(e) == 2L) return(possible_groups(e[[2]], gnames))
+    if (fn == "|") {
+      out <- character()
+      for (a in as.list(e)[-1]) out <- union(out, possible_groups(a, gnames))
+      return(gnames[gnames %in% out])
+    }
+    if (fn == "&") {
+      out <- gnames
+      for (a in as.list(e)[-1]) out <- intersect(out, possible_groups(a, gnames))
+      return(out)
+    }
+    if (fn == "==" && length(e) == 3L) {
+      if (identical(e[[2]], quote(.group)) && is.character(e[[3]]) && length(e[[3]]) == 1L) {
+        return(gnames[gnames == e[[3]]])
+      }
+      if (identical(e[[3]], quote(.group)) && is.character(e[[2]]) && length(e[[2]]) == 1L) {
+        return(gnames[gnames == e[[2]]])
+      }
+    }
+    if (fn == "%in%" && length(e) == 3L && identical(e[[2]], quote(.group))) {
+      rhs <- e[[3]]
+      if (is.character(rhs)) return(gnames[gnames %in% rhs])
+      if (is.call(rhs) && identical(rhs[[1]], quote(c)) &&
+          all(vapply(as.list(rhs)[-1], function(x) is.character(x) && length(x) == 1L, NA))) {
+        vals <- unlist(as.list(rhs)[-1], use.names = FALSE)
+        return(gnames[gnames %in% vals])
+      }
+    }
+  }
+  gnames
+}
+
+simplify_group_elig <- function(expr, grp_name) {
+  while (is.call(expr) && length(expr) == 2L && identical(expr[[1]], as.name("("))) {
+    expr <- expr[[2]]
+  }
+  if (is.symbol(expr)) {
+    if (identical(as.character(expr), ".group")) return(grp_name)
+    return(expr)
+  }
+  if (!is.call(expr)) return(expr)
+  op <- if (is.symbol(expr[[1]])) as.character(expr[[1]]) else ""
+  if (op == "!" && length(expr) == 2L) {
+    a <- simplify_group_elig(expr[[2]], grp_name)
+    if (isTRUE(a)) return(FALSE)
+    if (isFALSE(a)) return(TRUE)
+    return(call("!", a))
+  }
+  if (op %in% c("==", "!=") && length(expr) == 3L) {
+    a <- simplify_group_elig(expr[[2]], grp_name)
+    b <- simplify_group_elig(expr[[3]], grp_name)
+    if (is.character(a) && length(a) == 1L && !is.na(a) &&
+        is.character(b) && length(b) == 1L && !is.na(b)) {
+      return(if (op == "==") identical(a, b) else !identical(a, b))
+    }
+    return(call(op, a, b))
+  }
+  if (op == "%in%" && length(expr) == 3L) {
+    a <- simplify_group_elig(expr[[2]], grp_name)
+    rhs <- expr[[3]]
+    while (is.call(rhs) && length(rhs) == 2L && identical(rhs[[1]], as.name("("))) {
+      rhs <- rhs[[2]]
+    }
+    vals <- if (is.character(rhs)) {
+      rhs
+    } else if (is.call(rhs) && identical(rhs[[1]], as.name("c")) &&
+               all(vapply(as.list(rhs)[-1L], function(x) {
+                 is.character(x) && length(x) == 1L && !is.na(x)
+               }, NA))) {
+      unlist(as.list(rhs)[-1L], use.names = FALSE)
+    } else NULL
+    if (!is.null(vals) && is.character(a) && length(a) == 1L && !is.na(a)) {
+      return(a %in% vals)
+    }
+    return(call("%in%", a, rhs))
+  }
+  if (op == "&" && length(expr) == 3L) {
+    a <- simplify_group_elig(expr[[2]], grp_name)
+    b <- simplify_group_elig(expr[[3]], grp_name)
+    if (isFALSE(a) || isFALSE(b)) return(FALSE)
+    if (isTRUE(a)) return(b)
+    if (isTRUE(b)) return(a)
+    return(call("&", a, b))
+  }
+  if (op == "|" && length(expr) == 3L) {
+    a <- simplify_group_elig(expr[[2]], grp_name)
+    b <- simplify_group_elig(expr[[3]], grp_name)
+    if (isTRUE(a) || isTRUE(b)) return(TRUE)
+    if (isFALSE(a)) return(b)
+    if (isFALSE(b)) return(a)
+    return(call("|", a, b))
+  }
+  args <- as.list(expr)
+  args[-1L] <- lapply(args[-1L], simplify_group_elig, grp_name = grp_name)
+  as.call(args)
+}
+
+is_match_ew <- function(e) {
+  if (!is.call(e)) return(TRUE)
+  if (is.symbol(e[[1L]])) {
+    fn <- as.character(e[[1L]])
+    if (fn %in% c("&", "|", "!", "(")) {
+      return(all(vapply(as.list(e)[-1L], is_match_ew, NA)))
+    }
+    if (fn == "%in%" && length(e) == 3L) {
+      rhs <- e[[3L]]
+      while (is.call(rhs) && length(rhs) == 2L && identical(rhs[[1L]], as.name("("))) {
+        rhs <- rhs[[2L]]
+      }
+      rhs_ok <- is.atomic(rhs) || (is.call(rhs) && identical(rhs[[1L]], quote(c)) &&
+        all(vapply(as.list(rhs)[-1L], is.atomic, NA)))
+      return(rhs_ok && is_match_ew(e[[2L]]))
+    }
+  }
+  is_elementwise(e)
+}
+
 rl_match_ok <- function(step) !is.null(rl_match_shape(step))
 
 rl_prep_match <- function(step, state) {
@@ -1286,6 +1521,85 @@ rl_prep_match <- function(step, state) {
                          wslot = as.integer(vkind[csrc == 1L]))
     pair_code <- 6L
   }
+  prune_groups <- FALSE
+  active_groups <- character()
+  elig_ew_ok <- is.null(step$eligible) ||
+    (is_match_ew(rlang::quo_get_expr(step$eligible)) && !"n" %in% comp[["eligible"]]$heads)
+  if (!is.null(step$eligible) && !has_among_prog && !nzchar(among_rel) &&
+      length(state$groups) > 1L && elig_ew_ok) {
+    gnames <- names(state$groups)
+    if (step$pair %in% c("random", "opposite_group")) {
+      active_groups <- possible_groups(rlang::quo_get_expr(step$eligible), gnames)
+      prune_groups <- length(active_groups) < length(gnames)
+    } else if (step$pair == "one_of" && !is.null(step$among) &&
+               is_match_ew(rlang::quo_get_expr(step$among)) &&
+               !"n" %in% comp[["among"]]$heads) {
+      ag1 <- possible_groups(rlang::quo_get_expr(step$eligible), gnames)
+      ag2 <- possible_groups(rlang::quo_get_expr(step$among), gnames)
+      active_groups <- gnames[gnames %in% union(ag1, ag2)]
+      prune_groups <- length(active_groups) < length(gnames)
+    }
+  }
+  two_group <- NULL
+  cand_gnames <- if (prune_groups) active_groups else names(state$groups)
+  if (pair_code == 3L && identical(by_cols, ".group") && length(sh$dot_by) == 1L &&
+      !has_among_prog && !nzchar(among_rel) && !length(sh$roles) && !isTRUE(sh$has_weight) &&
+      elig_ew_ok && length(cand_gnames) == 2L &&
+      all(vapply(cand_gnames, function(s) nzchar(s) && grepl("^[a-z]+$", s), NA)) &&
+      all(vapply(state$groups[cand_gnames], function(g) sh$dot_by %in% names(g), NA))) {
+    tg_ok <- TRUE
+    tg_specs <- vector("list", 2L)
+    tg_progs <- list()
+    tg_envs <- list()
+    for (gi in 1:2) {
+      gn <- cand_gnames[[gi]]
+      gcols <- names(state$groups[[gn]])
+      if (is.null(step$eligible)) {
+        tg_specs[[gi]] <- list(group = gn, kind = 1L, col = "", pslot = -1L)
+      } else {
+        se <- simplify_group_elig(rlang::quo_get_expr(step$eligible), gn)
+        if (isTRUE(se)) {
+          tg_specs[[gi]] <- list(group = gn, kind = 1L, col = "", pslot = -1L)
+        } else if (isFALSE(se)) {
+          tg_specs[[gi]] <- list(group = gn, kind = 0L, col = "", pslot = -1L)
+        } else if (rlang::is_symbol(se) && rlang::as_string(se) %in% gcols) {
+          tg_specs[[gi]] <- list(group = gn, kind = 2L, col = rlang::as_string(se), pslot = -1L)
+        } else {
+          fake_q <- rlang::new_quosure(se, env = rlang::quo_get_env(step$eligible))
+          fake_s <- rl_fake_rules(list(list(target = ".elig", quo = fake_q)))
+          cp_e <- rx_compile_memo(se)
+          if (is_rx_no(cp_e) || rx_special_sym(cp_e$syms) ||
+              !rx_heads_ok(cp_e$heads, abm_eval_env(fake_q, state$globals, n = 1L)) ||
+              !rx_rng_heads_ok(cp_e$heads)) {
+            tg_ok <- FALSE
+            break
+          }
+          pe <- rx_program(fake_s, 1L, gcols, state$globals)
+          if (is_rx_no(pe)) {
+            tg_ok <- FALSE
+            break
+          }
+          if (length(pe$scope)) tg_envs <- c(tg_envs, list(pe$env))
+          tg_progs[[length(tg_progs) + 1L]] <- list(
+            name = gn, prog = pe$prog$.ptr, cols = pe$cols, globs = pe$globs,
+            targets = character(), scope = pe$scope, ew = FALSE
+          )
+          tg_specs[[gi]] <- list(group = gn, kind = 3L, col = "",
+                                 pslot = length(groups) + length(tg_progs) - 1L)
+        }
+      }
+    }
+    if (tg_ok) {
+      groups <- c(groups, tg_progs)
+      envs <- c(envs, tg_envs)
+      two_group <- list(
+        gnames = cand_gnames,
+        kind = vapply(tg_specs, `[[`, 0L, "kind"),
+        col = vapply(tg_specs, `[[`, "", "col"),
+        pslot = vapply(tg_specs, `[[`, 0L, "pslot")
+      )
+    }
+  }
   rl_scope_bind(list(kind = 7L, scope_match = FALSE, groups = groups,
                      mt = list(pair = pair_code,
                                roles = sh$roles %||% character(),
@@ -1297,7 +1611,10 @@ rl_prep_match <- function(step, state) {
                                among_back = among_back,
                                has_weight = isTRUE(sh$has_weight),
                                use_torus = use_torus,
-                               dims = dims, torus = torus)), envs)
+                               dims = dims, torus = torus,
+                               prune_groups = prune_groups,
+                               active_groups = active_groups,
+                               two_group = two_group)), envs)
 }
 
 # FR6: `abm_death(when =)` natively: the condition compiled per group it applies

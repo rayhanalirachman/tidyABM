@@ -60,14 +60,15 @@ jobs:
         shell: bash
 
       # The job log needs a GitHub login; annotations are public, so failed tests
-      # are also put there.
+      # are also put there. Only failed test runs leave testthat.Rout.fail, so an
+      # upload failure alone prints nothing here.
       - name: Show failed tests as an annotation
         if: failure()
         shell: Rscript {0}
         run: |
-          f <- Sys.glob(file.path(Sys.getenv("RUNNER_TEMP"), "package", "*", "tests", "testthat.Rout*"))
-          f <- c(f, Sys.glob(file.path(Sys.getenv("RUNNER_TEMP"), "package", "tests", "testthat.Rout*")))
-          if (!length(f)) f <- list.files(Sys.getenv("RUNNER_TEMP"), "^testthat\\.Rout", recursive = TRUE, full.names = TRUE)
+          f <- Sys.glob(file.path(Sys.getenv("RUNNER_TEMP"), "package", "*", "tests", "testthat.Rout.fail"))
+          f <- c(f, Sys.glob(file.path(Sys.getenv("RUNNER_TEMP"), "package", "tests", "testthat.Rout.fail")))
+          if (!length(f)) f <- list.files(Sys.getenv("RUNNER_TEMP"), "^testthat\\.Rout\\.fail$", recursive = TRUE, full.names = TRUE)
           for (x in f) {
             test <- iconv(readLines(x, warn = FALSE), "UTF-8", "UTF-8", sub = "?")
             i <- grep("Failure|Error|segfault", test)

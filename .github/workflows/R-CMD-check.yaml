@@ -38,3 +38,32 @@ jobs:
       - uses: r-lib/actions/check-r-package@v2
         with:
           upload-snapshots: true
+      # The job log needs a GitHub login; annotations are public, so a failed check
+      # also puts its error there.
+      - name: Show the check error as an annotation
+        if: failure()
+        shell: Rscript {0}
+        run: |
+          rcheck <- Sys.glob("check/*.Rcheck")[1]
+          if (is.na(rcheck)) quit()
+          note <- function(title, x) {
+            x <- paste(c(paste(R.version.string, R.version$platform, parallel::detectCores(), "cores"), x), collapse = "\n")
+            x <- gsub("\n", "%0A", gsub("\r", "", gsub("%", "%25", x, fixed = TRUE)), fixed = TRUE)
+            cat("::error title=", title, "::", x, "\n", sep = "")
+          }
+          read <- function(...) {
+            f <- file.path(rcheck, ...)
+            if (file.exists(f)) iconv(readLines(f, warn = FALSE), "UTF-8", "UTF-8", sub = "?") else character()
+          }
+          from <- function(x, pattern) {
+            i <- grep(pattern, x)
+            if (length(i)) head(x[i[1]:length(x)], 60) else character()
+          }
+          note("00check.log", from(read("00check.log"), "ERROR$"))
+          if (!any(grepl("can be installed .* OK$", read("00check.log")))) note("00install.out", tail(read("00install.out"), 60))
+          test <- read("tests", "testthat.Rout.fail")
+          if (length(test)) {
+            note("failed tests", head(unique(grep("FAIL [0-9]|(Failure|Error) \\(", test, value = TRUE)), 60))
+            note("first test failure", from(test, "Failure|Error|segfault"))
+            note("end of test output", tail(test, 60))
+          }

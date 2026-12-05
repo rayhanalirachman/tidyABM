@@ -1,0 +1,73 @@
+import random
+
+import mesa
+from mesa import Model
+from mesa.discrete_space import CellAgent, OrthogonalMooreGrid
+
+class SchellingAgent(CellAgent):
+    '''
+    Schelling segregation agent
+    '''
+    def __init__(self, model, cell, agent_type):
+        '''
+         Create a new Schelling agent.
+         Args:
+            unique_id: Unique identifier for the agent.
+            x, y: Agent initial location.
+            agent_type: Indicator for the agent's type (minority=1, majority=0)
+        '''
+        super().__init__(model)
+        self.cell = cell
+        self.type = agent_type
+
+    def step(self):
+        similar = 0
+        r = self.model.radius
+        for neighbor in self.cell.get_neighborhood(radius=self.model.radius).agents:
+            if neighbor.type == self.type:
+                similar += 1
+
+        # If unhappy, move:
+        if similar < self.model.homophily:
+            self.cell = self.model.grid.select_random_empty_cell()
+
+class SchellingModel(Model):
+    '''
+    Model class for the Schelling segregation model.
+    '''
+
+    def __init__(self, seed, height, width, homophily, radius, density, minority_pc=0.5):
+        '''
+        '''
+        super().__init__(seed=seed)
+        self.height = height
+        self.width = width
+        self.density = density
+        self.minority_pc = minority_pc
+        self.homophily = homophily
+        self.radius = radius
+        self.grid = OrthogonalMooreGrid((width, height), random=self.random, capacity=1)
+
+        for cell in self.grid.all_cells:
+            if self.random.random() < self.density:
+                agent_type = 1 if self.random.random() < minority_pc else 0
+                SchellingAgent(self, cell, agent_type)
+
+    def step(self):
+        '''
+        Run one step of the model.
+        '''
+        self.agents.shuffle_do("step")
+
+
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from bench import bench
+
+def run(seed, size, homophily, radius, density):
+    m = SchellingModel(seed, size, size, homophily, radius, density)
+    for _ in range(20):
+        m.step()
+
+bench("Schelling,small,Mesa", lambda s: run(s, 40, 3, 1, 0.625))
+bench("Schelling,large,Mesa", lambda s: run(s, 100, 8, 2, 0.8))

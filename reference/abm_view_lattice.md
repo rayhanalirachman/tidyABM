@@ -38,9 +38,9 @@ abm_view_lattice(
 
   An
   [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
-  result, or any data frame carrying `.x` and `.y` (for example several
-  final frames bound together with a column saying which run each came
-  from, to facet on).
+  result (its `$agents` is drawn), or any data frame carrying `.x` and
+  `.y` (for example several final frames bound together with a column
+  saying which run each came from, to facet on).
 
 - fill:
 

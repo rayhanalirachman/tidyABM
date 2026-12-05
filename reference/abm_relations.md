@@ -32,7 +32,7 @@ A named list of tibbles, or one tibble.
 
 [`abm_relation()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relation.md),
 [`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md),
-[`abm_globals()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_globals.md).
+[`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md).
 
 ## Examples
 

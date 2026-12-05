@@ -12,8 +12,10 @@ abm_birth(
   times = NULL,
   cost = NULL,
   inherit = NULL,
+  attach = NULL,
   attach_via = NULL,
-  links = NULL
+  links = NULL,
+  group = NULL
 )
 ```
 
@@ -56,6 +58,11 @@ abm_birth(
   two-parent inheritance is written:
   `inherit = trait ~ (trait + partner_trait) / 2`.
 
+- attach:
+
+  Shorthand for `attach_via`: `"none"`, `"parent"`, `"random_edge"`, or
+  `"neighbour"`. Cannot be combined with `attach_via`.
+
 - attach_via:
 
   An
@@ -78,6 +85,12 @@ abm_birth(
   node that preferential attachment is defined with. Targets are
   distinct, and a newborn takes what there is when there are fewer than
   `links` of them.
+
+- group:
+
+  For `n =`: optional name of the agent group to add newborns to in
+  multi-group models (defaults to the single non-patch group when
+  unambiguous).
 
 ## Value
 
@@ -118,15 +131,14 @@ abm_birth(when = mature, times = rpois(n(), 2), inherit = age ~ 0)
 #> • when = `mature`
 #> • times = `rpois(n(), 2)`
 #> • inherit = `age ~ 0`
-abm_birth(n = 1, attach_via = abm_match(pair = "network", from = "random_edge"))
+abm_birth(n = 1, attach = "random_edge")
 #> <abm_birth>
 #> • n = 1
 #> • attach_via = network ("random_edge")
 
 # the offspring takes a place beside its parent, with a neighbourhood of its
 # own rather than a single edge back to the parent
-abm_birth(when = runif(n()) < ptr, links = 4,
-          attach_via = abm_match(pair = "network", from = "parent"))
+abm_birth(when = runif(n()) < ptr, links = 4, attach = "parent")
 #> <abm_birth>
 #> • when = `runif(n()) < ptr`
 #> • attach_via = network ("parent")

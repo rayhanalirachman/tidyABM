@@ -1,6 +1,6 @@
 # Draw the state of a lattice
 
-A frame of a lattice model is a filter on the result tibble plus
+A frame of a lattice model is a filter on the result's `$agents` plus
 `geom_raster(aes(.x, .y, fill = ...))`, and every spatial model's figure
 starts the same way: pick the tick, keep the cells, fix the aspect
 ratio, drop the axes a grid of cells does not need. `abm_plot_lattice()`
@@ -28,9 +28,9 @@ abm_plot_lattice(
 
   An
   [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
-  result, or any data frame carrying `.x` and `.y` (for example several
-  final frames bound together with a column saying which run each came
-  from, to facet on).
+  result (its `$agents` is drawn), or any data frame carrying `.x` and
+  `.y` (for example several final frames bound together with a column
+  saying which run each came from, to facet on).
 
 - fill:
 

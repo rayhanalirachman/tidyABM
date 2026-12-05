@@ -57,14 +57,18 @@ rules apply:
 
 - it cannot be empty;
 
-- no two
+- no two bare
   [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
   steps may sit next to each other, since the first would be discarded
-  unused;
+  unused (scoped `abm_match(..., <steps>)` blocks may sit anywhere);
 
-- it cannot end on an
+- it cannot end on a bare
   [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md),
   for the same reason.
+
+Plain lists of steps passed into `...` are spliced recursively, so
+reusable step helpers can be included directly without
+[`do.call()`](https://rdrr.io/r/base/do.call.html).
 
 Everything else is allowed. In particular a model may use no matching at
 all (El Farol, or a pure redistribution model), and several update steps
@@ -84,7 +88,9 @@ go <- abm_go(
 )
 
 abm_run(rumour, go, ticks = 10, seed = 1)
-#> <abm_result> 10 ticks, 200 distinct agents, 2200 rows
+#> <abm_result> 10 ticks, 200 distinct agents
+#> 
+#> $agents
 #> # A tibble: 2,200 × 4
 #>     tick   .id .group state   
 #>    <int> <int> <chr>  <chr>   
@@ -99,4 +105,20 @@ abm_run(rumour, go, ticks = 10, seed = 1)
 #>  9     0     9 agents ignorant
 #> 10     0    10 agents ignorant
 #> # ℹ 2,190 more rows
+#> 
+#> $model
+#> # A tibble: 11 × 1
+#>     tick
+#>    <int>
+#>  1     0
+#>  2     1
+#>  3     2
+#>  4     3
+#>  5     4
+#>  6     5
+#>  7     6
+#>  8     7
+#>  9     8
+#> 10     9
+#> 11    10
 ```

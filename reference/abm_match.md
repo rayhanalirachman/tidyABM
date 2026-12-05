@@ -11,8 +11,11 @@ steps that follow it then use.
 ``` r
 abm_match(
   pair = c("random", "one_of", "opposite_group", "nearest", "network"),
+  ...,
   size = NULL,
   by = NULL,
+  sides = NULL,
+  coords = NULL,
   role = NULL,
   eligible = NULL,
   from = NULL,
@@ -30,10 +33,17 @@ abm_match(
   The pairing mode. `"random"` shuffles agents into groups of `size`;
   `"one_of"` gives each agent one partner drawn uniformly from the whole
   population; `"opposite_group"` pairs each agent with one from the
-  other group named by `by`; `"nearest"` gives each agent its closest
-  other agent in the space defined by `by`; `"network"` draws the
-  partner from the agent's neighbours in the model's
+  other group named by `sides` (or `by`); `"nearest"` gives each agent
+  its closest other agent in the space defined by `coords` (or `by`);
+  `"network"` draws the partner from the agent's neighbours in the
+  model's
   [`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md).
+
+- ...:
+
+  Optional child steps scoped to this match. When supplied, the match is
+  active for those steps and any outer standing match is restored
+  afterwards.
 
 - size:
 
@@ -42,10 +52,18 @@ abm_match(
 
 - by:
 
-  Column(s) defining the space or the split. For `"opposite_group"` a
-  single column that takes exactly two values (use `.group` for a
-  multi-group model); for `"nearest"` one or more numeric columns,
-  compared by Euclidean distance.
+  Deprecated alias for `sides` (in `"opposite_group"`) or `coords` (in
+  `"nearest"`).
+
+- sides:
+
+  For `"opposite_group"`, a single column that takes at most two values
+  defining the two sides (use `.group` for a multi-group model).
+
+- coords:
+
+  For `"nearest"`, one or more numeric columns compared by Euclidean
+  distance (defaults to `.x` or `c(.x, .y)` on a continuous space).
 
 - role:
 
@@ -131,9 +149,9 @@ abm_match(
   `.by` grouping applied to matching, and on a lattice `.by = .cell` is
   what makes every co-located interaction – predation, mating, combat –
   expressible:
-  `abm_match(pair = "opposite_group", by = .group, .by = .cell)` gives
-  each wolf one sheep from *its own cell*, and never pairs one sheep
-  with two wolves. `NA` sits an agent out.
+  `abm_match(pair = "opposite_group", sides = .group, .by = .cell)`
+  gives each wolf one sheep from *its own cell*, and never pairs one
+  sheep with two wolves. `NA` sits an agent out.
 
 ## Value
 
@@ -153,30 +171,32 @@ After a match, every rule can see:
   [`n()`](https://dplyr.tidyverse.org/reference/context.html) is its
   size;
 
-- `.role`, when `role` is supplied (`NA` otherwise).
+- `.role`, when `role` is supplied (`NA` otherwise);
+
+- `.cost`, after `pair = "nearest"` with `size = 2`: the winning
+  `cost =` value or Euclidean distance (`NA_real_` when unmatched).
 
 Who an
 [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+or
+[`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md)
 step that follows is *written for* is decided by the match too: an agent
-it left out keeps its values, unless the match paired nobody at all, in
-which case every agent is written with `NA` partner columns
-([`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md)
-then writes nobody). See
-[`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
-for the two cases and how to write a rule that is right in both.
+it left out keeps its values, and if the match paired nobody at all,
+`.scope = "match"` writes nobody. Pass child steps directly in `...` to
+scope the match to those steps only and restore any outer match on exit.
 
 Each `pair` mode uses a fixed set of the other arguments, and passing
 one that the chosen mode does not use is an error rather than being
 ignored:
 
-|                    |                                               |
-|--------------------|-----------------------------------------------|
-| mode               | uses                                          |
-| `"random"`         | `size`, `role`, `eligible`                    |
-| `"one_of"`         | `role`, `eligible`, `among`, `weight`         |
-| `"opposite_group"` | `by`, `role`, `eligible`                      |
-| `"nearest"`        | `by` *or* `cost`, `size`, `eligible`, `among` |
-| `"network"`        | `from`, `eligible`                            |
+|  |  |
+|----|----|
+| mode | uses |
+| `"random"` | `size`, `role`, `eligible` |
+| `"one_of"` | `role`, `eligible`, `among`, `weight` |
+| `"opposite_group"` | `sides` (or `by`), `role`, `eligible` |
+| `"nearest"` | `coords` (or `by`) *or* `cost`, `size`, `eligible`, `among` |
+| `"network"` | `from`, `eligible` |
 
 `eligible` and `among` ask different questions, and the difference only
 has teeth in the directional modes. `eligible` says who *takes part*;
@@ -214,10 +234,10 @@ abm_match(pair = "one_of")
 abm_match(pair = "random", size = 4)
 #> <abm_match> pair = "random"
 #> • size = 4
-abm_match(pair = "nearest", by = opinion)
+abm_match(pair = "nearest", coords = opinion)
 #> <abm_match> pair = "nearest"
 #> • by = `opinion`
-abm_match(pair = "nearest", by = position, among = .group == "shops")
+abm_match(pair = "nearest", coords = position, among = .group == "shops")
 #> <abm_match> pair = "nearest"
 #> • by = `position`
 #> • among = `.group == "shops"`
@@ -237,9 +257,10 @@ abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE))
 #> <abm_match> pair = "random"
 #> • role = "giver" and "receiver"
 
-# one prey per predator, per cell
-abm_match(pair = "opposite_group", by = .group, .by = .cell,
-          eligible = .group %in% c("wolves", "sheep"))
+# one prey per predator, per cell (scoped to its child steps)
+abm_match(pair = "opposite_group", sides = .group, .by = .cell,
+          eligible = .group %in% c("wolves", "sheep"),
+          abm_rules(energy ~ energy + 20, when = .group == "wolves"))
 #> <abm_match> pair = "opposite_group"
 #> • by = `.group`
 #> • .by = `.cell`

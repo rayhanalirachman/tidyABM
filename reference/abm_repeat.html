@@ -31,6 +31,7 @@ it until until is true, or max times, whichever comes first."><meta property="og
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -116,8 +117,26 @@ tick.</p></div>
 <span class="r-in"><span>  until <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">state</span> <span class="op">==</span> <span class="st">"I"</span><span class="op">)</span> <span class="op">==</span> <span class="fl">0</span>,</span></span>
 <span class="r-in"><span>  max <span class="op">=</span> <span class="fl">500</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_repeat&gt;</span> 2 steps, at most 500 passes</span>
-<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> until = `sum(state == "I") == 0`</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $steps</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $steps[[1]]</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_neighbours&gt;</span> 1 rule</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> `exposure ~ sum(state == "I")`</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $steps[[2]]</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_rules&gt;</span> 1 rule</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> `state ~ ifelse(state == "I", "R", state)`</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $until</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="font-weight: bold;">&lt;quosure&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> expr: <span style="color: #0000BB;">^sum(state == "I") == 0</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> env:  <span style="color: #0000BB;">0x573311387a68</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $max</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> [1] 500</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> attr(,"class")</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> [1] "abm_repeat" "abm_step"  </span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="co"># a bargaining phase, which stops when every pair has met or given up</span></span></span>
 <span class="r-in"><span><span class="fu">abm_repeat</span><span class="op">(</span></span></span>
@@ -125,8 +144,22 @@ tick.</p></div>
 <span class="r-in"><span>  until <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/all.html" class="external-link">all</a></span><span class="op">(</span><span class="va">bid</span> <span class="op">&gt;=</span> <span class="va">partner_ask</span> <span class="op">|</span> <span class="va">bid</span> <span class="op">&gt;=</span> <span class="va">reservation</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  max <span class="op">=</span> <span class="fl">20</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_repeat&gt;</span> 1 step, at most 20 passes</span>
-<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> until = `all(bid &gt;= partner_ask | bid &gt;= reservation)`</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $steps</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $steps[[1]]</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_rules&gt;</span> 1 rule</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> `bid ~ pmin(bid + step, reservation)`</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $until</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="font-weight: bold;">&lt;quosure&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> expr: <span style="color: #0000BB;">^all(bid &gt;= partner_ask | bid &gt;= reservation)</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> env:  <span style="color: #0000BB;">0x573311387a68</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $max</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> [1] 20</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> attr(,"class")</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> [1] "abm_repeat" "abm_step"  </span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

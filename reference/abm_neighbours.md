@@ -9,7 +9,7 @@ over the agents around it.
 ## Usage
 
 ``` r
-abm_neighbours(..., within = NULL, .where = NULL)
+abm_neighbours(..., within = NULL, .where = NULL, .default = NULL, via = NULL)
 ```
 
 ## Arguments
@@ -50,6 +50,19 @@ abm_neighbours(..., within = NULL, .where = NULL)
   neighbour: `"north"`, `"south"`, `"east"` or `"west"` on a grid;
   `"left"` / `"right"` (or `"west"` / `"east"`) on a line. Needs a
   lattice, and cannot be combined with `within`.
+
+- .default:
+
+  Optional atomic scalar value to use for agents with zero neighbours
+  instead of `NA` (other than bare
+  [`n()`](https://dplyr.tidyverse.org/reference/context.html), which
+  already returns `0L`).
+
+- via:
+
+  Optional `"space"` or `"network"` when a model has both a spatial
+  lattice and a social network, selecting which topology defines
+  neighbours.
 
 ## Value
 

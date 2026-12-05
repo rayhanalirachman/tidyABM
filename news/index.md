@@ -2,6 +2,576 @@
 
 ## tidyABM (development version)
 
+### Fused rules, threaded neighbours, faster draws
+
+- Elementwise rules are evaluated in chunks of 256 rows by one compiled
+  program instead of one vector per expression node, and a rule of the
+  form `x ~ if_else(cond, new, x)` writes only the rows that change.
+
+- Grid neighbour sums (as in Schelling) run on several threads above a
+  work threshold; results are identical for any thread count.
+  `options(tidyABM.threads = 1)` turns this off; the default is the
+  number of cores, at most 8.
+
+- The fast generator draws in four lanes for bulk draws, and shuffles,
+  role coin flips and `one_of` partner draws use it; random pairings
+  write their output and each agent’s partner row in one pass. Under
+  `options(tidyABM.rng = "r")` every draw is the same as before; under
+  the default generator the stream differs from the previous version.
+
+- Less R work per run before and after the loop
+  ([`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md),
+  [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)).
+
+  | Model (large) | before  | after  |
+  |---------------|---------|--------|
+  | SIR           | 22 ms   | 14 ms  |
+  | Wealth        | 13 ms   | 9.4 ms |
+  | Deffuant      | 8.3 ms  | 6.4 ms |
+  | Schelling     | 12.5 ms | 7.3 ms |
+  | Flocking      | 31 ms   | 27 ms  |
+  | WolfSheep     | 42 ms   | 38 ms  |
+
+### Faster matching models
+
+- A native
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
+  now records each agent’s match row and partner once, so the rules that
+  follow read `partner_*`, `.role` and `.group_id` without looking ids
+  up again. Shuffles run in place, role assignment and
+  [`if_else()`](https://dplyr.tidyverse.org/reference/if_else.html)
+  avoid unpredictable branches, `one_of` matches skip grouping when
+  every group is one agent, and string columns are compared without a
+  call into R per element. Same draws as before.
+
+  | Model (large) | before  | after  |
+  |---------------|---------|--------|
+  | Wealth        | 27 ms   | 13 ms  |
+  | Deffuant      | 17.5 ms | 8.3 ms |
+  | SIR           | 49 ms   | 22 ms  |
+
+### Own random number generator
+
+- The Rust tick loop now draws from tidyABM’s own generator
+  (xoshiro256++, no new dependency) instead of R’s. It is seeded from
+  R’s stream at the start of each run, so
+  [`set.seed()`](https://rdrr.io/r/base/Random.html) and
+  `abm_run(seed =)` reproduce a run exactly, but the draws are no longer
+  the R engine’s. [`runif()`](https://rdrr.io/r/stats/Uniform.html),
+  [`rnorm()`](https://rdrr.io/r/stats/Normal.html),
+  [`rlnorm()`](https://rdrr.io/r/stats/Lognormal.html),
+  [`rexp()`](https://rdrr.io/r/stats/Exponential.html),
+  [`sample()`](https://rdrr.io/r/base/sample.html) and
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)’s
+  shuffles and partner draws use it; the other Rmath variates and steps
+  the loop hands to R still use R’s generator. Benchmarks against the
+  previous release:
+
+  | Model (large) | before | after |
+  |---------------|--------|-------|
+  | WolfSheep     | 63 ms  | 42 ms |
+  | Wealth        | 50 ms  | 27 ms |
+  | Deffuant      | 39 ms  | 17 ms |
+  | SIR           | 83 ms  | 49 ms |
+
+  Flocking and Schelling draw nothing inside the loop and are unchanged.
+
+- `options(tidyABM.rng = "r")` restores R’s generator, draw for draw, so
+  results are [`identical()`](https://rdrr.io/r/base/identical.html) to
+  the R engine’s again; the test suite runs this way. See
+  [`vignette("engines")`](https://rayhanalirachman.github.io/tidyABM/articles/engines.md).
+
+### Faster spatial and multi-group models
+
+- Grid `abm_neighbours(within = .dist <= r)` indexes cells directly in a
+  CSR table and scans integer stencil rows without square roots, sorting
+  or pair materialisation for
+  [`n()`](https://dplyr.tidyverse.org/reference/context.html), column
+  summaries and `col == own_<col>` / `!=` (Schelling-large: 192 to 13.6
+  ms, faster than Agents.jl).
+- Continuous `abm_neighbours(within = .dist <= r)` pre-filters pairs by
+  squared distance, sorts only kept hits when floating-point summation
+  order requires it, evaluates pair chunks in a single pass, and shares
+  pure duplicate subtrees across rules via common subexpression
+  elimination (Flocking-large: 68 to 31.6 ms).
+- `abm_match(.by =)` prunes ineligible groups statically, partitions
+  bounded integer keys in linear time, fast-paths two-group
+  `sides = .group` matches without stacking (now also when one side’s
+  eligibility is a bare logical column, which fell back to the stacked
+  match before), and keeps scoped matches in Rust (`NativeMatch`)
+  without building an R tibble unless an R step reads it.
+- Grid
+  [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
+  flattens cell adjacency into a CSR table (handling bounded non-torus
+  grids without per-mover allocations), tracks `random_empty` free cells
+  in a two-level bitmap, syncs `.x`/`.y` only on groups that moved, and
+  commits changed columns and
+  [`abm_birth()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_birth.md)
+  frames in a single protected call (WolfSheep-large: 273 to 77 ms).
+- An
+  [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+  rule after an
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
+  whose only grouped part is `runif(n())` is evaluated once over all
+  agents, the draws laid out as the per-pair evaluation takes them,
+  instead of once per pair; other grouped rules that draw load the
+  random number generator once per step instead of once per pair (a
+  well-mixed SIR model with `pair = "one_of"`, 10,000 agents: 1.65 s to
+  87 ms).
+- Steps nested in
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
+  no longer stop the steps after them from writing columns in place
+  (every rule write of WolfSheep allocated a new column before),
+  character columns are written in place too,
+  [`case_when()`](https://dplyr.tidyverse.org/reference/case-and-replace-when.html)
+  selects column by column, and deaths skip the scan of a lattice’s
+  edges when the dead cannot be on them (WolfSheep-large: 81 to 63 ms).
+- [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+  caches built lattices, lattice edge tables and
+  [`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
+  objects, and
+  [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
+  reuses its `RunLoop` and two-slot compiled plans across runs while
+  pre-interning standard symbols and tracking bare state columns.
+
+### Faster small models
+
+- `abm_neighbours(within =)` whose rules are all
+  [`sum()`](https://rdrr.io/r/base/sum.html),
+  [`mean()`](https://rdrr.io/r/base/mean.html),
+  [`any()`](https://rdrr.io/r/base/any.html),
+  [`all()`](https://rdrr.io/r/base/all.html) of an elementwise argument
+  or [`n()`](https://dplyr.tidyverse.org/reference/context.html)
+  evaluates each argument once over every (agent, neighbour) pair
+  instead of once per agent, then summarises per agent in the same
+  order: same values, many times faster when each agent has few
+  neighbours (the comparison benchmark’s Flocking: 95 to 20 ms).
+- `round(x)` without digits runs in Rust (half to even, as `?Round`
+  says) instead of calling R once per agent and neighbour.
+- `abm_move(to = "random_empty")` keeps its list of free cells up to
+  date move by move instead of rebuilding it for every mover; same draws
+  and cells.
+- Grids are built without a loop over cells (40 x 40: 7 to 1 ms per
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)).
+- The Rust side’s protection around calls into R no longer saves the
+  signal mask, two system calls per call on macOS.
+- `abm_match(.by =)` partitions by sorting instead of hashing and reuses
+  its buffers; agents’ setup builds plain lists and one tibble per group
+  (no
+  [`dplyr::relocate()`](https://dplyr.tidyverse.org/reference/relocate.html));
+  the Rust loop saves `.Random.seed` itself before a native step that
+  draws, instead of calling R.
+- Fixed: a continuous-space `abm_move(to = offset()/forward())` declined
+  to R in every run after the first one with the same
+  [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
+  (sweeps and replicates); it now stays native.
+- Fixed: the Rust engine reused a step’s compiled plan from an earlier
+  run in a world of other dims, so `abm_neighbours(within = .dist <= r)`
+  on a torus measured `.dist` across the edge with the old dims and gave
+  wrong values (seen with the same
+  [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
+  run on a 12 x 12 and then a 5 x 5 torus). The plan cache now keys on
+  the world’s geometry.
+
+### More base functions compile to Rust
+
+- [`rev()`](https://rdrr.io/r/base/rev.html),
+  [`head()`](https://rdrr.io/r/utils/head.html)/[`tail()`](https://rdrr.io/r/utils/head.html)
+  (any whole `n`, negative included),
+  [`diff()`](https://rdrr.io/r/base/diff.html) (`lag`, `differences`),
+  [`sort()`](https://rdrr.io/r/base/sort.html) (`decreasing`; values
+  without `NA`), [`order()`](https://rdrr.io/r/base/order.html) (one
+  vector, `decreasing`, `na.last`),
+  [`prod()`](https://rdrr.io/r/base/prod.html) (`na.rm`) and
+  [`min()`](https://rdrr.io/r/base/Extremes.html)/[`max()`](https://rdrr.io/r/base/Extremes.html)
+  with `na.rm` now run natively in the Rust evaluator.
+  [`var()`](https://rdrr.io/r/stats/cor.html) (`na.rm`, or `var(x, y)`),
+  [`quantile()`](https://rdrr.io/r/stats/quantile.html) (`probs`,
+  `na.rm`, `names`) and `log(x, base)` compile too.
+- No compiled formula calls back into R functions any more: `^`, `%%`,
+  `%/%`, [`sign()`](https://rdrr.io/r/base/sign.html),
+  [`floor()`](https://rdrr.io/r/base/Round.html),
+  [`ceiling()`](https://rdrr.io/r/base/Round.html),
+  [`trunc()`](https://rdrr.io/r/base/Round.html),
+  [`round()`](https://rdrr.io/r/base/Round.html),
+  [`signif()`](https://rdrr.io/r/base/Round.html), the cumulative
+  functions, [`log2()`](https://rdrr.io/r/base/Log.html),
+  [`log10()`](https://rdrr.io/r/base/Log.html),
+  [`median()`](https://rdrr.io/r/stats/median.html),
+  [`sd()`](https://rdrr.io/r/stats/sd.html),
+  [`var()`](https://rdrr.io/r/stats/cor.html),
+  [`quantile()`](https://rdrr.io/r/stats/quantile.html),
+  [`which()`](https://rdrr.io/r/base/which.html),
+  [`which.min()`](https://rdrr.io/r/base/which.min.html),
+  [`which.max()`](https://rdrr.io/r/base/which.min.html),
+  [`unique()`](https://rdrr.io/r/base/unique.html),
+  [`isTRUE()`](https://rdrr.io/r/base/Logic.html),
+  [`bitwAnd()`](https://rdrr.io/r/base/bitwise.html),
+  [`rank()`](https://rdrr.io/r/base/rank.html) and `max(table(x))` are
+  computed natively, with R’s result bit for bit (`^`,
+  [`round()`](https://rdrr.io/r/base/Round.html) and
+  [`signif()`](https://rdrr.io/r/base/Round.html) by R’s Rmath code).
+- [`match()`](https://rdrr.io/r/base/match.html) (`nomatch`),
+  [`duplicated()`](https://rdrr.io/r/base/duplicated.html) (`fromLast`),
+  [`union()`](https://generics.r-lib.org/reference/setops.html),
+  [`intersect()`](https://generics.r-lib.org/reference/setops.html) and
+  [`setdiff()`](https://generics.r-lib.org/reference/setops.html)
+  (base’s, or the ones dplyr exports),
+  [`tabulate()`](https://rdrr.io/r/base/tabulate.html) (`nbins`),
+  [`as.logical()`](https://rdrr.io/r/base/logical.html),
+  [`rep()`](https://rdrr.io/r/base/rep.html) (`times`, `each`,
+  `length.out`),
+  [`numeric()`](https://rdrr.io/r/base/numeric.html)/[`integer()`](https://rdrr.io/r/base/integer.html)
+  and
+  [`pnorm()`](https://rdrr.io/r/stats/Normal.html)/[`qnorm()`](https://rdrr.io/r/stats/Normal.html)/[`plogis()`](https://rdrr.io/r/stats/Logistic.html)
+  (`mean`/`sd`, `location`/`scale`, `lower.tail`, `log.p`; R’s Rmath
+  code) run natively too, for numbers
+  ([`rep()`](https://rdrr.io/r/base/rep.html) also for strings).
+- [`exp()`](https://rdrr.io/r/base/Log.html),
+  [`log()`](https://rdrr.io/r/base/Log.html),
+  [`sqrt()`](https://rdrr.io/r/base/MathFun.html),
+  [`log1p()`](https://rdrr.io/r/base/Log.html),
+  [`expm1()`](https://rdrr.io/r/base/Log.html),
+  [`sin()`](https://rdrr.io/r/base/Trig.html),
+  [`cos()`](https://rdrr.io/r/base/Trig.html),
+  [`tan()`](https://rdrr.io/r/base/Trig.html) and
+  [`tanh()`](https://rdrr.io/r/base/Hyperbolic.html) are computed
+  natively with the platform’s math library.
+  [`exp()`](https://rdrr.io/r/base/Log.html),
+  [`log1p()`](https://rdrr.io/r/base/Log.html),
+  [`expm1()`](https://rdrr.io/r/base/Log.html),
+  [`sin()`](https://rdrr.io/r/base/Trig.html),
+  [`cos()`](https://rdrr.io/r/base/Trig.html) and
+  [`tan()`](https://rdrr.io/r/base/Trig.html) can differ from the R
+  engine’s in the last bit for some arguments (seen on macOS near zero),
+  which `options(tidyABM.engine = "both")` reports as a difference.
+- More common functions compile:
+  [`asin()`](https://rdrr.io/r/base/Trig.html),
+  [`acos()`](https://rdrr.io/r/base/Trig.html),
+  [`atan()`](https://rdrr.io/r/base/Trig.html),
+  [`atan2()`](https://rdrr.io/r/base/Trig.html) and the hyperbolic ones;
+  [`gamma()`](https://rdrr.io/r/base/Special.html),
+  [`lgamma()`](https://rdrr.io/r/base/Special.html),
+  [`digamma()`](https://rdrr.io/r/base/Special.html),
+  [`factorial()`](https://rdrr.io/r/base/Special.html),
+  [`lfactorial()`](https://rdrr.io/r/base/Special.html),
+  [`beta()`](https://rdrr.io/r/base/Special.html),
+  [`lbeta()`](https://rdrr.io/r/base/Special.html),
+  [`choose()`](https://rdrr.io/r/base/Special.html),
+  [`lchoose()`](https://rdrr.io/r/base/Special.html); the density,
+  distribution and quantile functions of the normal, logistic, uniform,
+  exponential, binomial, Poisson, geometric, log-normal and gamma
+  distributions, with [`dbeta()`](https://rdrr.io/r/stats/Beta.html) and
+  [`pbeta()`](https://rdrr.io/r/stats/Beta.html) (not
+  [`qbeta()`](https://rdrr.io/r/stats/Beta.html)); `:`,
+  [`seq()`](https://rdrr.io/r/base/seq.html),
+  [`range()`](https://rdrr.io/r/base/range.html),
+  [`cor()`](https://rdrr.io/r/stats/cor.html),
+  [`cov()`](https://rdrr.io/r/stats/cor.html),
+  [`weighted.mean()`](https://rdrr.io/r/stats/weighted.mean.html),
+  [`IQR()`](https://rdrr.io/r/stats/IQR.html),
+  [`mad()`](https://rdrr.io/r/stats/mad.html),
+  [`anyNA()`](https://rdrr.io/r/base/NA.html),
+  [`anyDuplicated()`](https://rdrr.io/r/base/duplicated.html),
+  [`findInterval()`](https://rdrr.io/r/base/findInterval.html),
+  [`xor()`](https://rdrr.io/r/base/Logic.html), `round(digits =)`,
+  `signif(digits =)`; and dplyr’s
+  [`lag()`](https://dplyr.tidyverse.org/reference/lead-lag.html),
+  [`lead()`](https://dplyr.tidyverse.org/reference/lead-lag.html),
+  [`first()`](https://dplyr.tidyverse.org/reference/nth.html),
+  [`last()`](https://dplyr.tidyverse.org/reference/nth.html),
+  [`nth()`](https://dplyr.tidyverse.org/reference/nth.html),
+  [`na_if()`](https://dplyr.tidyverse.org/reference/na_if.html),
+  [`n_distinct()`](https://dplyr.tidyverse.org/reference/n_distinct.html),
+  [`cumany()`](https://dplyr.tidyverse.org/reference/cumall.html),
+  [`cumall()`](https://dplyr.tidyverse.org/reference/cumall.html),
+  [`cummean()`](https://dplyr.tidyverse.org/reference/cumall.html),
+  [`row_number()`](https://dplyr.tidyverse.org/reference/row_number.html),
+  [`min_rank()`](https://dplyr.tidyverse.org/reference/row_number.html),
+  [`dense_rank()`](https://dplyr.tidyverse.org/reference/row_number.html),
+  [`percent_rank()`](https://dplyr.tidyverse.org/reference/percent_rank.html)
+  and
+  [`cume_dist()`](https://dplyr.tidyverse.org/reference/percent_rank.html).
+  Results are R’s bit for bit, except that the inverse and hyperbolic
+  functions, [`atan2()`](https://rdrr.io/r/base/Trig.html), and
+  [`cor()`](https://rdrr.io/r/stats/cor.html) (on x86_64) may differ in
+  the last bit (seen for [`atan()`](https://rdrr.io/r/base/Trig.html)
+  and [`cor()`](https://rdrr.io/r/stats/cor.html)). Where R would warn
+  or error, R computes the step.
+- [`rbeta()`](https://rdrr.io/r/stats/Beta.html),
+  [`rgamma()`](https://rdrr.io/r/stats/GammaDist.html) (`rate` or
+  `scale`) and [`rgeom()`](https://rdrr.io/r/stats/Geometric.html) draw
+  natively, with R’s Rmath code and R’s generator, parameters recycled
+  as R recycles them
+  ([`rgeom()`](https://rdrr.io/r/stats/Geometric.html) integer while
+  every value fits). [`rbeta()`](https://rdrr.io/r/stats/Beta.html) with
+  `ncp`, [`rgamma()`](https://rdrr.io/r/stats/GammaDist.html) with both
+  `rate` and `scale`, a first argument other than
+  [`n()`](https://dplyr.tidyverse.org/reference/context.html) or 1, and
+  parameters where R warns stay with R.
+- Under the “Box-Muller” normal kind no compiled formula draws natively:
+  it keeps a second normal outside `.Random.seed`, so a native step that
+  drew normals and was then handed back to R replayed a different stream
+  (seen with [`rnorm()`](https://rdrr.io/r/stats/Normal.html) followed
+  by a rule that warns; now R’s own result).
+- [`numeric()`](https://rdrr.io/r/base/numeric.html),
+  [`integer()`](https://rdrr.io/r/base/integer.html),
+  [`rep()`](https://rdrr.io/r/base/rep.html),
+  [`tabulate()`](https://rdrr.io/r/base/tabulate.html) and
+  [`seq_len()`](https://rdrr.io/r/base/seq.html) lengths too large to
+  allocate are handed to R, which raises its error, instead of ending
+  the session.
+- Faster in the Rust evaluator: `x[i]`, writing a result to its column,
+  [`max()`](https://rdrr.io/r/base/Extremes.html)/[`min()`](https://rdrr.io/r/base/Extremes.html),
+  [`length()`](https://rdrr.io/r/base/length.html) (no longer copied
+  into R) and the checks before
+  [`log()`](https://rdrr.io/r/base/Log.html) and the draws. In a run of
+  one or two ticks that mixes measures that compile with measures that
+  do not, R takes them all (quicker).
+- Other results are R’s bit for bit; any other form or data (strings,
+  `NA`s in [`sort()`](https://rdrr.io/r/base/sort.html), a fractional
+  `n`, [`quantile()`](https://rdrr.io/r/stats/quantile.html) with
+  `type =`, `sort(na.last = TRUE)`, a
+  [`quantile()`](https://rdrr.io/r/stats/quantile.html) whose names R
+  would keep in a global or a measure,
+  [`match()`](https://rdrr.io/r/base/match.html) of strings or with
+  `incomparables`, a fractional
+  [`rep()`](https://rdrr.io/r/base/rep.html) count, a `nomatch` or flag
+  that is not a literal, `sin(Inf)` and other values where R warns)
+  stays with R.
+
+### `abm_run()` returns two tables
+
+- A result holds `$agents` (one row per agent per recorded tick, what
+  the result itself used to be) and `$model` (one row per tick: every
+  global and every measure, with the same run columns).
+- `abm_globals()` and `abm_measures()` are removed; read `$model`.
+- A measure may no longer share a name with a global or a parameter.
+- [`abm_plot_lattice()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_plot_lattice.md)
+  and
+  [`abm_view_lattice()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_view_lattice.md)
+  take a result or its `$agents`.
+  [`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md),
+  [`abm_relations()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relations.md)
+  and
+  [`n_agents()`](https://rayhanalirachman.github.io/tidyABM/reference/n_agents.md)
+  are unchanged.
+- Asking a result for anything else, such as `result$money`, is an error
+  rather than a silent `NULL`.
+
+### Sweeps and replicates rebuild the world
+
+- A sweep (`params =`, even one value) or `reps > 1` on a model from
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+  now builds every run’s world again from
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)’s
+  arguments, with the run’s parameters already in the globals, as
+  NetLogo’s BehaviorSpace reruns `setup`. Setup formulas and formula
+  globals follow a swept global; before, only the rules saw it.
+- `n`, `degree`, `dims` and the other arguments written inside the
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+  call can read a plain global (`abm_agents(n = N)`), so they can be
+  swept without a function model. An R variable of the same name still
+  wins there, and sweeping such a name is an error
+  (`tidyABM_shadowed_param`).
+- A rebuild uses the values of the R variables and functions setup read
+  as they were when
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+  was called, so changing or removing one afterwards does not change it.
+- With `abm_setup(seed =)` every rebuild uses that seed, and results are
+  unchanged unless a swept global is read by setup. Without it, each run
+  now draws its own population and random network from the run’s seed,
+  as a function model does, so those replicates and sweeps give new
+  numbers.
+- A world changed by hand after
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+  is an error (`tidyABM_edited_model`) where it would be rebuilt, rather
+  than silently lost. Under a setup seed, a world swept only on globals
+  its setup never reads is not rebuilt, as it would come out the same.
+
+### Sweeps use two cores by default
+
+- `abm_run(cores =)` now defaults to `NULL`: a sweep (`params =` or
+  `reps =`) uses the option `tidyABM.cores`, else `mc.cores`, else two
+  cores, the most CRAN allows. It stays at one core on Windows and in an
+  R GUI such as RStudio. Results are unchanged, but what a rule assigns
+  outside the model stays in the worker. Use `cores = 1` for the old
+  behaviour.
+- A parallel sweep now shows the progress bar too, moving after each
+  batch of runs.
+- Parallel sweeps now raise the runs’ warnings and messages, which were
+  lost, and report the same failing run as `cores = 1`.
+
+### Grammar refinements: spaces, `cell_<col>`, `when =`, `.tick`, and scoped matches
+
+Twenty targeted grammar refinements informed by the model corpus, all
+synced with the Rust engine and verified bit-for-bit against the R
+reference engine:
+
+- **Spatial geometry separated from networks:** New
+  `abm_space(type = "grid" | "continuous", dims, diagonals, torus, on)`
+  passed via `abm_setup(space = ...)` separates spatial geometry from
+  undirected graphs in
+  `abm_network(type = "regular" | "random" | ..., on = ...)`. Supports
+  patchless grids, 1-D/2-D continuous spaces with
+  `abm_move(to = offset(...) | forward(...))`, simultaneous `space` +
+  `network` models disambiguated with `via = "space" | "network"` on
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md),
+  [`abm_tell()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_tell.md),
+  and
+  [`abm_draw()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_draw.md),
+  `at = "unique"` on grids and `at = list(x = ~..., y = ~...)` in 2-D
+  continuous space, torus-aware `.dist` across pair views and
+  `uphill()`/`downhill()`, and AST cell bucketing for `.dist <= r` /
+  `.dist < r`. `abm_network(type = "grid" | "line")` remains supported
+  as a backward-compatible alias.
+- **Read-only `cell_<col>` patch access &
+  [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
+  ergonomics:** Mobile agents read their current patch’s columns
+  directly as `cell_<col>` (replacing 1-to-1
+  `abm_neighbours(within = .group == "patches" & .id == own_.cell)`
+  boilerplate while keeping writes explicit via
+  `abm_tell(..., to = .cell)`).
+  [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
+  now defaults `along =` to the model’s space/lattice when unambiguous
+  and adds `when =`, per-agent `range = <col/expr>`, and global
+  relocation `to = "random_empty"` / `"random_cell"`.
+- **Row-level `when =` and built-in `.tick`:**
+  [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+  and
+  [`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md)
+  gain `when =` (narrowing rows before evaluation so
+  [`n()`](https://dplyr.tidyverse.org/reference/context.html) and
+  `runif(n())` match the filtered subset) and
+  [`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md)
+  gains `.scope = c("match", "population")`. Every step, measure, check,
+  and `until` formula now sees read-only `.tick` (`0L` at tick 0,
+  `1L..ticks` during ticks, fixed inside
+  [`abm_repeat()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_repeat.md)).
+- **Matching & relation cleanups:**
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
+  splits `by =` into `sides =` (`"opposite_group"`) and `coords =`
+  (`"nearest"`, defaulting to `.x`/`c(.x, .y)` on continuous space;
+  `by =` kept as a deprecated alias), exposes read-only `.cost` for
+  `pair = "nearest"` (`size = 2`), accepts optional child steps
+  `abm_match(..., <steps>)` that automatically restore outer match state
+  on exit, and narrows empty standing matches in
+  [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+  so `.scope = "match"` writes nobody (consistent with
+  [`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md)).
+  [`abm_pairs()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_pairs.md)
+  renames `.when` to `when` (`.when` kept as a deprecated alias).
+- **Demography, messages, setup, and run ergonomics:**
+  [`abm_birth()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_birth.md)
+  adds `attach = c("none", "parent", "random_edge", "neighbour")`
+  shorthand, `group =` for `n =` in multi-group models, and patch-group
+  guards on
+  [`abm_birth()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_birth.md)
+  /
+  [`abm_death()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_death.md).
+  [`abm_tell()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_tell.md)
+  adds `.resolve = "add"` (`+=`),
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md)
+  adds `.default =`, setup formulas accept both `n` and
+  [`n()`](https://dplyr.tidyverse.org/reference/context.html),
+  `abm_setup(globals =)` supports tick-0 `~expr` formulas,
+  [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
+  adds early-stopping `until = ~expr` and a once-per-session hint when
+  `reps > 1` reuses a stochastic built model, and
+  [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
+  /
+  [`abm_repeat()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_repeat.md)
+  / scoped
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
+  recursively splice plain step lists.
+
+### Setup formulas read globals
+
+- Column formulas and `at =` in
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+  now see the plain values in `globals`, so a model’s constants can be
+  declared there instead of as R variables outside it. A global takes
+  precedence over an R variable of the same name; formula globals are
+  still computed after the agents are built, and `abm_run(params =)`
+  does not rebuild the starting population.
+
+### Rust engine (now the default)
+
+The simulation engine now runs in compiled Rust under the unchanged R
+grammar, producing bit-for-bit identical results (`.Random.seed`, column
+attributes, `NA` payloads, warnings and errors) to the pure-R reference
+engine.
+
+- `options(tidyABM.engine = )` chooses the engine: `"auto"` (now the
+  default), `"r"` (the pure-R reference engine), `"rust"`, or `"both"`
+  (developer differential mode comparing both engines after every step).
+  Under `"auto"`, any run with native steps executes inside the Rust
+  tick loop and expression evaluator, seamlessly handing unsupported
+  steps, user R functions, or warning/error edge cases back to the R
+  engine.
+- Native Rust coverage includes
+  [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+  (including `when =`, `.by`, match scope, `cell_<col>`, `.cost`,
+  `.tick`, relation reads/writes, and mixed native/R rules),
+  [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md)
+  (including `.by`),
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md)
+  (network fast folds, pair views with `own_`, edge draws, and double
+  `sum`/`mean`, `within =` equijoins, cross products with `.dist` and
+  torus-aware spatial cell bucketing, `within = .R` / `.R_back`, lattice
+  `.where =`, `.default =`, and `via = "space" | "network"`),
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
+  (`"random"`, `"one_of"` with `among = .R` / `.R_back` and candidate
+  `weight =`, `"opposite_group"` with `sides`/`.by`, `"network"`,
+  `"nearest"` with 1-D/multi-coordinate `coords`, continuous torus
+  defaults, or `cost` with `.dist` emitting `.cost`, `role`, and scoped
+  `abm_match(..., <steps>)`),
+  [`abm_birth()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_birth.md)
+  (with `group =` and
+  `attach = "parent" | "random_edge" | "neighbour"`),
+  [`abm_death()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_death.md)
+  (including edge and relation pruning),
+  [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
+  (`"stay"`, random/empty neighbour, `"random_empty"`, `"random_cell"`,
+  `direction`, scalar and per-agent `range =`, `axes_only`, `when =`,
+  wired and patchless `uphill`/`downhill` with `.dist`, and continuous
+  [`offset()`](https://rdrr.io/r/stats/offset.html)/`forward()`),
+  [`abm_tell()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_tell.md)
+  (including `partner_<col>`, `"add"`/`"collect"`, `.order =`, and
+  `via =`),
+  [`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md)
+  (including `when =`, `.scope = "population"`, `cell_<col>`, `.cost`,
+  and relations),
+  [`abm_draw()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_draw.md)
+  (including `via =`), network and relation
+  [`abm_link()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_link.md)/[`abm_unlink()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_unlink.md)
+  (`via =`),
+  [`abm_pairs()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_pairs.md),
+  [`abm_repeat()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_repeat.md),
+  and native tick logging, measures, checks, and `abm_run(until =)`,
+  with `Ctrl-C` interruption honoured inside the loop.
+- A measure the Rust loop cannot take (a user function such as `gini()`,
+  or one that draws) is evaluated by R on its own; the other measures of
+  the tick stay native, where before one such measure sent them all
+  to R. A progress bar no longer sends every tick’s measures to R, and
+  the measures table is built column by column when every value is a
+  plain scalar.
+- Parallel sweeps (`abm_run(cores = k)`) now also work on Windows via a
+  PSOCK worker pool (Unix continues to use forks), giving results
+  identical to `cores = 1`.
+- Random draws and powers call R’s own C API (keeping the package MIT
+  licenced); sums and means match R’s platform accumulator width
+  (`long double` on x86_64).
+- tidyABM requires R \>= 4.2, and installing from source requires Rust’s
+  `cargo` and `rustc >= 1.81` (`SystemRequirements`). Dependency crates
+  are vendored in the source tarball for offline builds and listed with
+  their licences (MIT / Apache-2.0 / Unicode-3.0) in `inst/AUTHORS`.
+- See
+  [`vignette("engines")`](https://rayhanalirachman.github.io/tidyABM/articles/engines.md)
+  for engine selection and measured speedups, and
+  `dev/CONTRIBUTING-rust.md` / `src/rust/ARCHITECTURE.md` for
+  contributor internals.
+
 ### Checks: an accounting identity that stops the run
 
 `abm_run(checks = list(bank = ~abs(bL - bDEP - bNW) < 1e-9 * max(1, bL)))`
@@ -407,9 +977,7 @@ the same columns, the same numbers, the same seed used the same way.
 - `abm_run(params =)` takes a named list overriding the model’s
   `globals`, one run per value and every combination of several. Their
   results come back stacked into one `abm_result` with `.run`, `.rep`
-  and a column per parameter in front of the ordinary columns;
-  [`abm_globals()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_globals.md),
-  [`abm_measures()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_measures.md)
+  and a column per parameter in front of the ordinary columns; `$model`
   and
   [`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md)
   carry the same identifying columns. A parameter is a global and only a
@@ -426,9 +994,8 @@ the same columns, the same numbers, the same seed used the same way.
   What varies across replicates is what the run draws — who is matched
   with whom, which agent acts first, what a rule samples.
 - `abm_run(measures =)` records a named summary of the population once
-  per tick, read back with
-  [`abm_measures()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_measures.md).
-  A measure is evaluated the way an
+  per tick, read back as a column of `$model`. A measure is evaluated
+  the way an
   [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md)
   right-hand side is and must collapse to one value, but it is written
   to the log and nowhere else: no step can read it. That is the point of
@@ -978,12 +1545,11 @@ Two fixes came with them:
   with-replacement draw in the package now goes through helpers that do
   not have this behaviour. Found by model 56, where the populations
   routinely cross.
-- **A global need not be a scalar.**
-  [`abm_globals()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_globals.md)
-  assumed every global was a single value and wrote one row per tick. A
-  matrix-valued global, whether an NK landscape or a payoff table,
-  produced one row per matrix row and a tick column that repeated.
-  Non-scalar globals are now stored in a list column (model 50).
+- **A global need not be a scalar.** The globals log assumed every
+  global was a single value and wrote one row per tick. A matrix-valued
+  global, whether an NK landscape or a payoff table, produced one row
+  per matrix row and a tick column that repeated. Non-scalar globals are
+  now stored in a list column (model 50).
 
 [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
 on an empty population is now a quiet no-op rather than an error, so a

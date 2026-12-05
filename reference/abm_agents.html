@@ -27,6 +27,7 @@ a model's first part is declared."><meta property="og:image" content="https://ra
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -62,25 +63,24 @@ a model's first part is declared.</p>
 
 
 <dl><dt id="arg-n">n<a class="anchor" aria-label="anchor" href="#arg-n"></a></dt>
-<dd><p>Number of agents in this group. A single positive integer. Optional,
-and ignored, for the group a grid or line <code><a href="abm_network.html">abm_network()</a></code> is wired to,
-which inherits <code>prod(dims)</code> instead.</p></dd>
+<dd><p>Number of agents in this group. A single positive integer, or a
+global named inside the <code><a href="abm_setup.html">abm_setup()</a></code> call (when no R variable has that
+name). Optional, and ignored, for the
+group a grid <code><a href="abm_space.html">abm_space()</a></code> is wired to, which inherits <code>prod(dims)</code> instead.</p></dd>
 
 
 <dt id="arg--">...<a class="anchor" aria-label="anchor" href="#arg--"></a></dt>
 <dd><p>Named column specifications. Each is either a plain value (which
 is recycled) or a one-sided formula (which is evaluated once, per group).
-Names beginning with <code>.</code> are reserved for the package.</p></dd>
+Names beginning with <code>.</code> or <code>cell_</code> are reserved for the package.</p></dd>
 
 
 <dt id="arg-at">at<a class="anchor" aria-label="anchor" href="#arg-at"></a></dt>
-<dd><p>Where on the lattice this group starts, as a one-sided formula
-evaluated once, like a column. It must yield a cell id (a wired-group
-<code>.id</code>), either one to recycle or one per agent. The expression sees this
-group's own columns, <code>n</code>, <code>dims</code>, and the wired group's columns, so both
-<code>at = ~sample(prod(dims), n, replace = TRUE)</code> and <code>at = ~which(nest)[1]</code>
-work. Only meaningful in a model with a lattice; the default is a uniform
-random placement.</p></dd>
+<dd><p>Where in space this group starts. On a grid: <code>"unique"</code> for random
+distinct cells, or a one-sided formula returning cell ids (sees <code>n</code>, <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code>,
+<code>dims</code>, this group's columns, and wired patch columns). On a continuous
+space: a one-sided formula returning <code>.x</code> (1-D) or <code>list(x = ~..., y = ~...)</code>
+(2-D). Defaults to uniform random placement.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -92,16 +92,26 @@ random placement.</p></dd>
     <p>Column values follow one rule:</p><ul><li><p>a plain value (<code>money = 100</code>) is recycled across every agent;</p></li>
 <li><p>a one-sided formula (<code>money = ~runif(n, 0, 50)</code>) is evaluated <strong>once</strong> and
 must return either a length-<code>n</code> vector or a length-1 value to recycle.</p></li>
-</ul><p>Formulas are evaluated in order, and each one can see <code>n</code> as well as any
-column defined before it, so <code>abm_agents(n = 200, wtp = ~rnorm(n, 50, 10), offer = ~wtp * 0.8)</code> works as written.</p>
+</ul><p>Formulas are evaluated in order, and each one can see <code>n</code> (or <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code>) as well
+as any column defined before it, so <code>abm_agents(n = 200, wtp = ~rnorm(n, 50, 10), offer = ~wtp * 0.8)</code> works as written.</p>
+<p>Formulas, <code>at</code> included, can also read the plain values in <code><a href="abm_setup.html">abm_setup()</a></code>'s
+<code>globals</code>: <code>money = ~runif(n, 0, max_money)</code> with
+<code>globals = list(max_money = 50)</code>. A column of the same name wins over a
+global, and a global wins over an R variable of the same name. A global that is
+itself a formula is computed from the finished population, so no column can
+read it. Written inside the <code><a href="abm_setup.html">abm_setup()</a></code> call, the plain values and <code>n</code>
+can read a global too (<code>abm_agents(n = N, money = max_money)</code>), which is what
+lets <code><a href="abm_run.html">abm_run()</a></code>'s <code>params</code> sweep them. There an R variable of the same name
+wins, as it always has, and a global is read only when there is none. A spec
+built ahead of <code><a href="abm_setup.html">abm_setup()</a></code> cannot read one, since R evaluates it before
+the model exists.</p>
     </div>
     <div class="section level2">
-    <h2 id="on-a-lattice">On a lattice<a class="anchor" aria-label="anchor" href="#on-a-lattice"></a></h2>
-    <p>Two things change when the model has a grid or line network (see
-<code><a href="abm_network.html">abm_network()</a></code>). The group that network is wired to <strong>omits <code>n</code></strong>: its count
-is <code>prod(dims)</code>, and passing a matching <code>n</code> is allowed while a mismatch is an
-error. Every other group gets a <code>.cell</code> saying which cell it is standing on,
-drawn uniformly at random unless <code>at</code> says otherwise.</p>
+    <h2 id="in-space">In space<a class="anchor" aria-label="anchor" href="#in-space"></a></h2>
+    <p>When the model has a spatial geometry (see <code><a href="abm_space.html">abm_space()</a></code>), a grid-wired
+patch group <strong>omits <code>n</code></strong> and inherits <code>prod(dims)</code>. Mobile groups get <code>.cell</code>
+(and <code>.x</code> / <code>.y</code>) on grids, or float <code>.x</code> / <code>.y</code> on continuous spaces, placed
+uniformly at random unless <code>at</code> says otherwise.</p>
     </div>
 
     <div class="section level2">
@@ -120,7 +130,9 @@ drawn uniformly at random unless <code>at</code> says otherwise.</p>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="fu"><a href="abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">10</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></span>
-<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_result&gt;</span> 10 ticks, 500 distinct agents, 5500 rows</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_result&gt;</span> 10 ticks, 500 distinct agents</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $agents</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 5,500 × 4</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     tick   .id .group money</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
@@ -135,6 +147,22 @@ drawn uniformly at random unless <code>at</code> says otherwise.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>     0     9 agents   100</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>     0    10 agents   100</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 5,490 more rows</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $model</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 11 × 1</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     tick</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>     0</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>     1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>     2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>     3</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>     4</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>     5</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>     6</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>     7</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>     8</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>     9</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">11</span>    10</span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="co"># on a lattice: the wired group inherits its count, the mobile one is placed</span></span></span>
 <span class="r-in"><span><span class="fu">abm_agents</span><span class="op">(</span>alive <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="va">n</span><span class="op">)</span> <span class="op">&lt;</span> <span class="fl">0.1</span><span class="op">)</span></span></span>

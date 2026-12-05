@@ -21,6 +21,7 @@
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -83,6 +84,13 @@
 
         </dt>
         <dd>Declare a group of agents</dd>
+
+        <dt>
+
+          <code><a href="abm_space.html">abm_space()</a></code>
+
+        </dt>
+        <dd>Declare a spatial geometry for a model</dd>
 
         <dt>
 
@@ -160,7 +168,7 @@
       </dl></div><div class="section level2">
       <h2 id="steps-movement">Steps: movement<a class="anchor" aria-label="anchor" href="#steps-movement"></a></h2>
 
-      <div class="section-desc"><p>Where an agent is. A lattice is a network, an agent’s location is a patch id in <code>.cell</code>, and moving is writing that column.</p></div>
+      <div class="section-desc"><p>Where an agent is. Spatial geometry lives in <code><a href="../reference/abm_space.html">abm_space()</a></code> (discrete grids or continuous boxes), and <code><a href="../reference/abm_move.html">abm_move()</a></code> updates <code>.cell</code> or <code>.x</code> / <code>.y</code>.</p></div>
 
       <dl></dl></div><div class="section level2">
 
@@ -306,20 +314,6 @@
 
 
       <dl><dt>
-
-          <code><a href="abm_globals.html">abm_globals()</a></code>
-
-        </dt>
-        <dd>Global values recorded during a run</dd>
-
-        <dt>
-
-          <code><a href="abm_measures.html">abm_measures()</a></code>
-
-        </dt>
-        <dd>Measures recorded during a run</dd>
-
-        <dt>
 
           <code><a href="abm_edges.html">abm_edges()</a></code>
 

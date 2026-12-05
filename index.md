@@ -22,9 +22,9 @@ statements:
 
 | part | function | what it holds |
 |----|----|----|
-| 1\. the world | [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md) | the agents, the network, the globals |
+| 1\. the world | [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md) | the agents, space, network, relations, and globals |
 | 2\. the tick | [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md) | the ordered steps replayed once per tick |
-| 3\. the run | [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md) | the two above, plus `ticks`, `seed` and `record` |
+| 3\. the run | [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md) | the two above, plus `ticks`, `until`, `seed` and `record` |
 
 ``` r
 
@@ -73,17 +73,32 @@ go <- abm_go(
 # 3. the run
 result <- abm_run(economy, go, ticks = 1000, seed = 1)
 result
-#> <abm_result> 1000 ticks, 500 agents seen, 500500 rows
+#> <abm_result> 1000 ticks, 500 distinct agents
+#> 
+#> $agents
 #> # A tibble: 500,500 x 4
 #>     tick   .id .group money
 #>    <int> <int> <chr>  <dbl>
 #>  1     0     1 agents   100
 #>  2     0     2 agents   100
 #>  ...
+#> 
+#> $model
+#> # A tibble: 1,001 x 1
+#>     tick
+#>    <int>
+#>  1     0
+#>  2     1
+#>  ...
 ```
 
-`result` is a plain long tibble, so the analysis is ordinary dplyr and
-ggplot2.
+A result holds two plain tibbles, so the analysis is ordinary dplyr and
+ggplot2: `result$agents` has one row per agent per tick, and
+`result$model` one row per tick with every global and measure. The
+network and relations at the end of the run are read with
+[`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md)
+and
+[`abm_relations()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relations.md).
 
 The rest of this page is the map.
 [`vignette("tidyABM")`](https://rayhanalirachman.github.io/tidyABM/articles/tidyABM.html)
@@ -95,26 +110,31 @@ the five things that trip people up, on one page.
 ## The grammar
 
 [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
-declares the world, out of two other specifications and a list:
+declares the world, out of specifications and a list:
 
 | argument | built with | what it declares |
 |----|----|----|
-| `agents =` | [`abm_agents()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_agents.md) | how many agents, and what columns they start with |
-| `network =` | [`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md) | a persistent set of connections between them |
+| `agents =` | [`abm_agents()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_agents.md) / [`abm_grid()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_grid.md) | how many agents, and what columns they start with |
+| `space =` | [`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md) | spatial geometry: discrete 1-D/2-D grids or continuous boxes |
+| `network =` | [`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md) | a persistent undirected graph between agents |
 | `relations =` | [`abm_relation()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relation.md) | directed, valued tables of agent pairs: state that belongs to two agents together |
-| `globals =` | a plain [`list()`](https://rdrr.io/r/base/list.html) | values the whole population can read |
+| `globals =` | a plain [`list()`](https://rdrr.io/r/base/list.html) | values (or tick-0 `~expr` formulas) the whole population can read |
 
 [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
 declares what happens each tick, as a sequence of steps dispatched by
-type and position rather than by argument name. There are thirteen of
-them, in six groups. The [reference
+type and position rather than by argument name. Plain lists of steps
+passed into
+[`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
+are spliced automatically. There are fourteen steps, in seven groups.
+The [reference
 index](https://rayhanalirachman.github.io/tidyABM/reference/index.html)
-uses the same six, in the same order, which is the order a tick works
+uses the same groups, in the same order, which is the order a tick works
 through them.
 
 **1. Interaction and matching.** Who interacts with whom this tick. It
 comes first, because everything below reads the pairing it leaves
-standing.
+standing — or pass child steps directly inside `abm_match(..., <steps>)`
+to scope the match to those steps alone.
 
 | step | what it does |
 |----|----|
@@ -127,37 +147,43 @@ neighbourhood, one other agent, everybody.
 
 | step | what it does |
 |----|----|
-| [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md) | updates agent columns, all agents simultaneously |
-| [`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md) | updates them one at a time, in shuffled order or an order you name |
-| [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md) | summarises each agent’s neighbourhood, either the network or everyone `within` a condition |
-| [`abm_tell()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_tell.md) | writes a value into *another* agent’s row |
+| [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md) | updates agent columns, all agents simultaneously (with optional `when =`) |
+| [`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md) | updates them one at a time, in shuffled order or `.order` (with `when =`, `.scope =`) |
+| [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md) | summarises each agent’s neighbourhood, over `space`/`network` (`via =`) or `within =` (with `.default =`) |
+| [`abm_tell()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_tell.md) | writes a value into *another* agent’s row (with `.resolve = "add"`, `"sum"`, etc.) |
 | [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md) | updates a value shared by the whole population, or a table of them indexed by a category |
 
-**3. Network topology.** What is connected to what.
+**3. Movement.** Where agents sit in space.
+
+| step | what it does |
+|----|----|
+| [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md) | moves mobile agents across a grid (`random_neighbour`, `random_empty`, `uphill()`, `range =`) or continuous space ([`offset()`](https://rdrr.io/r/stats/offset.html), `forward()`), with optional `when =` |
+
+**4. Network topology.** What is connected to what.
 
 | step | what it does |
 |----|----|
 | [`abm_link()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_link.md) | adds an edge between matched agents, or with `via =` a pair of a relation |
 | [`abm_unlink()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_unlink.md) | removes one |
 
-**4. Edge data.** A value carried by edges that already exist. The
+**5. Edge data.** A value carried by edges that already exist. The
 topology is left alone, which is why this is not part of the group
 above.
 
 | step | what it does |
 |----|----|
 | [`abm_draw()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_draw.md) | attaches a value to every edge, readable from both ends |
-| [`abm_pairs()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_pairs.md) | updates the values on every pair of a relation at once; a rule under a match writes one pair as `R_v ~ expr` |
+| [`abm_pairs()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_pairs.md) | updates the values on every pair of a relation at once (with `when =`); a rule under a match writes one pair as `R_v ~ expr` |
 
-**5. Demographics.** The only steps that change how many agents there
+**6. Demographics.** The only steps that change how many agents there
 are.
 
 | step | what it does |
 |----|----|
-| [`abm_birth()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_birth.md) | adds agents, one or `times` many |
+| [`abm_birth()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_birth.md) | adds agents, one or `times` many (with `attach = "parent" | "random_edge" | "neighbour"` and `group =`) |
 | [`abm_death()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_death.md) | removes them |
 
-**6. Control flow.** Replaying a block of the steps above inside a
+**7. Control flow.** Replaying a block of the steps above inside a
 single tick.
 
 | step | what it does |
@@ -237,21 +263,19 @@ result <- abm_run(economy, go, ticks = 500, seed = 1,
 ```
 
 Sixty runs, stacked into one result with `.run`, `.rep` and a `step`
-column in front of the ordinary ones. A single run is untouched: no
-`.run`, no `.rep`, the same columns it always returned. One seed covers
-the whole thing, a seed per run being derived from it, so an experiment
-reproduces at once rather than run by run.
+column in front of the ordinary ones in both tables. A single run has no
+`.run` or `.rep`. One seed covers the whole thing, a seed per run being
+derived from it, so an experiment reproduces at once rather than run by
+run.
 
-A parameter is a global and only a global. `n`,
-[`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)’s
-`degree` and a lattice’s `dims` are fixed when
+A parameter is a global, and every run builds its world again with it.
+To sweep `n`, `degree` or `dims`, make it a global and name it in the
 [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
-builds the world, so sweeping one of those still means one world per
-value. `reps` replicates the run, not the population: a starting column
-drawn with `~runif(n)` was drawn before
+call (`abm_agents(n = N)`). Without `abm_setup(seed =)` each run draws
+its own starting columns and random network.
 [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
-ever saw it, and what varies across replicates is what the run itself
-draws.
+also accepts `until = ~expr` to stop early once a population/global
+condition is reached.
 
 `measures` is how you get numbers out of sixty runs without keeping
 sixty populations. Each one is a one-sided formula evaluated over the
@@ -263,7 +287,7 @@ result <- abm_run(economy, go, ticks = 500, seed = 1, reps = 20,
                   record   = "globals",
                   measures = list(gini = ~gini(money), broke = ~mean(money == 0)))
 
-abm_measures(result)
+result$model
 #> # A tibble: 10,020 x 5
 #>    .run  .rep  tick   gini broke
 ```
@@ -272,9 +296,7 @@ A measure is an observation, not model state, and that is not a cosmetic
 distinction: writing the same summary with
 [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md)
 would put it where every rule in the model can read it. A measure goes
-to
-[`abm_measures()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_measures.md)
-and nowhere else.
+to its column of `result$model` and nowhere else.
 
 ## Status
 

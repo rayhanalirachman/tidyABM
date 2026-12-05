@@ -19,10 +19,11 @@ abm_run(
   reps = 1,
   measures = NULL,
   checks = NULL,
+  until = NULL,
   seed = NULL,
   record = "all",
   progress = NULL,
-  cores = 1
+  cores = NULL
 )
 ```
 
@@ -32,8 +33,9 @@ abm_run(
 
   An `abm_model` from
   [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md),
-  or a function that builds one from a run's `params` and is called once
-  per run. See *A world per run*.
+  built again for every run of a sweep or replicates, or a function that
+  builds one from a run's `params` and is called once per run. See *A
+  world per run*.
 
 - go:
 
@@ -53,21 +55,30 @@ abm_run(
 
 - reps:
 
-  Number of replicates of each parameter combination. Replicates differ
-  in what the run draws, not in the population they start from.
+  Number of replicates of each parameter combination. Each builds its
+  world again: with
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)'s
+  `seed` they start from the same population and differ in what the run
+  draws; without it they draw their own.
 
 - measures:
 
   Optional named list of one-sided formulas, each evaluated over the
-  whole population once per tick and recorded with
-  [`abm_measures()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_measures.md).
-  A measure cannot be read by any step. See *Measures* below.
+  whole population once per tick and recorded as a column of `$model`. A
+  measure cannot be read by any step. See *Measures* below.
 
 - checks:
 
   Optional named list of one-sided formulas, evaluated like `measures`
   at tick 0 and after every tick, each of which must return a single
   `TRUE`. The first that does not stops the run. See *Checks* below.
+
+- until:
+
+  Optional one-sided formula evaluated after each tick over the whole
+  population (with globals and `.tick` in scope). When it evaluates to
+  `TRUE`, the run stops early at that tick, keeping the stopping tick in
+  the recorded output.
 
 - seed:
 
@@ -83,12 +94,12 @@ abm_run(
 
   Which ticks' populations to keep. `"all"` (the default) keeps every
   one; a positive whole number keeps every `record`-th tick, plus tick 0
-  and the last; `"final"` keeps only the last; `"globals"` keeps none.
-  Globals are recorded every tick whatever this says, since they are one
-  row each. A model whose population grows needs this: recording every
-  agent of every tick is what makes such a run die of memory rather than
-  merely take a while. It applies to each run, so its cost multiplies by
-  how many there are.
+  and the last; `"final"` keeps only the last; `"globals"` keeps none,
+  leaving `$agents` without rows. `$model` is recorded every tick
+  whatever this says, since it is one row each. A model whose population
+  grows needs this: recording every agent of every tick is what makes
+  such a run die of memory rather than merely take a while. It applies
+  to each run, so its cost multiplies by how many there are.
 
 - progress:
 
@@ -102,29 +113,49 @@ abm_run(
 
 - cores:
 
-  How many CPU cores share the runs: a whole number, or `"max"` for all
-  of them. Each run is forked into its own process with
-  [`parallel::mclapply()`](https://rdrr.io/r/parallel/mclapply.html),
-  and the result is identical to `cores = 1` (the default). Windows
-  cannot fork, so there it always runs on one core, and a parallel sweep
-  shows no progress bar.
+  How many CPU cores share the runs of a sweep (`params =` or `reps =`):
+  `NULL` (the default), a whole number, or `"max"` for all of them. One
+  run always uses one core. The result is identical whatever the number,
+  and the runs' warnings, messages and first error arrive in run order,
+  once the workers are done. Anything else a rule does outside the
+  model, such as assigning to a variable of yours, stays in the worker
+  process. With a progress bar the runs go out in batches of about half
+  a second, and the bar moves after each.
+
+  `NULL` takes the option `tidyABM.cores`, else `mc.cores`, else two.
+  Without either option it is one core on Windows and in an R GUI such
+  as RStudio (where forking is unsafe). Use `cores = 1` inside workers
+  of your own.
+
+  Each worker is forked with
+  [`parallel::mclapply()`](https://rdrr.io/r/parallel/mclapply.html) and
+  holds its own memory. Windows cannot fork: there the runs go to a pool
+  of R sessions started for the sweep
+  ([`parallel::makePSOCKcluster()`](https://rdrr.io/r/parallel/makeCluster.html)),
+  each with the caller's attached packages, `tidyABM` options and global
+  workspace, which costs a second or two to start.
 
 ## Value
 
-An `abm_result`: a tibble of one row per agent per tick, carrying the
-run's globals, measures and final network as attributes. With several
-agent groups the tibble holds the union of their columns, so a column
-one group does not have is `NA` on the other group's rows.
+An `abm_result` holding two tibbles. `$agents` has one row per agent per
+recorded tick; with several agent groups it holds the union of their
+columns, so a column one group does not have is `NA` on the other
+group's rows. `$model` has one row per tick and one column per global
+and measure; a global that is not a single value is a list column. The
+final network and relations are read with
+[`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md)
+and
+[`abm_relations()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relations.md).
 
 ## Details
 
-The result is one long tibble, `tick`, `.id`, `.group`, then every agent
-column, which is what you want for plotting and summarising. Tick 0 is
-the state produced by
+The result holds two tables, which is what you want for plotting and
+summarising. `$agents` is one long tibble, `tick`, `.id`, `.group`, then
+every agent column. `$model` is one row per tick: every global and every
+measure. Tick 0 is the state produced by
 [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md),
 before any step has run, so a run of `n` ticks returns `n + 1`
-snapshots. Global values are recorded alongside and are available with
-[`abm_globals()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_globals.md).
+snapshots.
 
 Agent-based models are stochastic, so `seed` is a first-class argument
 rather than something to arrange yourself: it makes the run reproducible
@@ -157,54 +188,74 @@ those combinations.
 
 is sixty runs. Their results come back stacked into one `abm_result`,
 with `.run`, `.rep` and one column per parameter in front of the
-ordinary columns, and
-[`abm_globals()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_globals.md),
-[`abm_measures()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_measures.md)
-and
+ordinary columns of `$agents` and `$model`, and
 [`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md)
-carry the same identifying columns. A single run is left exactly as it
-was: no `.run`, no `.rep`, and the same columns the function has always
-returned.
+and
+[`abm_relations()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relations.md)
+carry the same identifying columns. A single run has no `.run` or
+`.rep`.
 
-A parameter is a global, and only a global. `n`,
+A parameter is a global, and only a global. To sweep `n`,
 [`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)'s
-`degree` and a lattice's `dims` are fixed when
+`degree` or a space's `dims`, make it a global and name it where
 [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
-builds the world, so sweeping one of those still means one world per
-value.
+is called: `abm_agents(n = N)` with `globals = list(N = 500)`. Such an
+argument reads an R variable of the same name if there is one, so
+sweeping a name it read that way is an error rather than a sweep that
+changes nothing in setup.A world per run
 
-`reps` replicates the *run*, not the population. `abm_run()` is handed a
-world that has already been built, so a starting column drawn with
-`~runif(n)` was drawn once, before this function saw it, and every
-replicate begins from that same population. What varies across
-replicates is everything the run itself draws – who is matched with
-whom, which agent acts first, what a rule samples. That includes a
-random network: a `"poisson"`, `"random"` or `"scale_free"` graph is
-built once, by
-[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md),
-and shared by every replicate.A world per run
+A sweep or replicates build every run's world again from what
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+was given, as NetLogo's BehaviorSpace reruns `setup`, Mesa's `batch_run`
+constructs a new model and Agents.jl's `paramscan` calls the initializer
+again. The run's parameters are already in the globals while the world
+is built, so a starting column such as `sick = ~seq_len(n) <= p0 * n`, a
+formula global, `n`, `degree` and `dims` all follow a swept value. Every
+other value setup read, an R variable or a function it called, is the
+one it had when
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+was called, so a world rebuilt here is the world a single run starts
+from even if those variables changed since.
 
-To vary the starting population and the network too, hand `abm_run()` a
-*function* that builds the world instead of the world itself. It is
-called once per run, with that run's `params` as its arguments, under
-the run's seed, so `seed` reproduces the worlds as well as the runs.
-Because the parameters are arguments, `n`, `degree` and `dims` can be
-swept here, which they cannot when `model` is a built world.
+If
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+was given a `seed`, every world is built with it, so every run starts
+from the same population except for what the parameters change, and
+replicates differ only in what the run draws. Without one, each run
+draws its own world, starting columns and random network included, from
+the run's seed, so `seed` here reproduces the worlds as well as the
+runs. A single run (no `params`, `reps = 1`) is handed the world as it
+was built, and so is a sweep under a setup seed of globals the setup
+never reads, since rebuilding it would give the same world. A world
+changed by hand after
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+(`m$globals$x <- 1`) is an error where it would be rebuilt, since
+rebuilding it would lose the change.
 
-    world <- function(net, qo) abm_setup(
-      agents  = abm_agents(n = 441, income = ~runif(n, 0, 100)),
-      network = abm_network(net, degree = 4),
-      globals = list(qo = qo))
+`model` can also be a *function* that builds the world. It is called
+once per run, with that run's `params` as its arguments, under the run's
+seed, which is the way to build or change a world in steps
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)'s
+arguments cannot express.
+
+    world <- function(net, qo) {
+      m <- abm_setup(agents  = abm_agents(n = 441, income = ~runif(n, 0, 100)),
+                     network = abm_network(net, degree = 4),
+                     globals = list(qo = qo))
+      m$groups$agents$income[1] <- 1000  # one rich agent, placed by hand
+      m
+    }
     abm_run(world, go, ticks = 40, reps = 25, seed = 1, record = "globals",
             params = list(net = c("random", "ring", "scale_free"),
                           qo = c(0.02, 0.1)))
 
-The run draws from a stream that continues after the world's, not from
-the same seed again, so a rule's random numbers are independent of the
-setup's. A function given a single run gets `seed` for the world, and
-the run uses a seed derived from it, which is not `seed`: a model pinned
-to a number with a built world will not return that number if it is
-rebuilt as a function.
+A world drawn from the run's seed, by a function or by a rebuild without
+a setup seed, leaves the run a stream that continues after the world's,
+not the same seed again, so a rule's random numbers are independent of
+the setup's. A function given a single run gets `seed` for the world,
+and the run uses a seed derived from it, which is not `seed`: a model
+pinned to a number with a built world will not return that number if it
+is rebuilt as a function, nor as a one-value sweep without a setup seed.
 
 ## Measures
 
@@ -223,10 +274,9 @@ A measure is an observation, not model state, and the difference is not
 cosmetic: writing the same summary with
 [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md)
 would put it where every rule in the model can read it. A measure is
-written to the table
-[`abm_measures()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_measures.md)
-returns and to nowhere else, so nothing in the model can see it.
-Together with `record = "globals"` this is what makes a sweep
+written to its column of `$model` and to nowhere else, so nothing in the
+model can see it. A measure cannot share a name with a global or a
+parameter. Together with `record = "globals"` this is what makes a sweep
 affordable: the whole trajectory of every run, at a few thousand rows
 rather than a few million.
 
@@ -262,7 +312,9 @@ go <- abm_go(
 )
 result <- abm_run(economy, go, ticks = 10, seed = 1)
 result
-#> <abm_result> 10 ticks, 50 distinct agents, 550 rows
+#> <abm_result> 10 ticks, 50 distinct agents
+#> 
+#> $agents
 #> # A tibble: 550 × 4
 #>     tick   .id .group money
 #>    <int> <int> <chr>  <dbl>
@@ -277,12 +329,28 @@ result
 #>  9     0     9 agents   100
 #> 10     0    10 agents   100
 #> # ℹ 540 more rows
+#> 
+#> $model
+#> # A tibble: 11 × 1
+#>     tick
+#>    <int>
+#>  1     0
+#>  2     1
+#>  3     2
+#>  4     3
+#>  5     4
+#>  6     5
+#>  7     6
+#>  8     7
+#>  9     8
+#> 10     9
+#> 11    10
 
 # ten replicates, summarised as they go and keeping no populations
 many <- abm_run(economy, go, ticks = 10, reps = 10, seed = 1,
                 record = "globals",
                 measures = list(richest = ~max(money)))
-abm_measures(many)
+many$model
 #> # A tibble: 110 × 4
 #>     .run  .rep  tick richest
 #>    <int> <int> <int>   <dbl>
@@ -292,8 +360,8 @@ abm_measures(many)
 #>  4     1     1     3     103
 #>  5     1     1     4     104
 #>  6     1     1     5     105
-#>  7     1     1     6     106
-#>  8     1     1     7     107
+#>  7     1     1     6     104
+#>  8     1     1     7     105
 #>  9     1     1     8     106
 #> 10     1     1     9     107
 #> # ℹ 100 more rows

@@ -31,6 +31,7 @@ home); .x / .y follow that too, and are themselves read-only."><meta property="o
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -61,9 +62,10 @@ home); <code>.x</code> / <code>.y</code> follow that too, and are themselves rea
     <div class="section level2">
     <h2 id="ref-usage">Usage<a class="anchor" aria-label="anchor" href="#ref-usage"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">abm_move</span><span class="op">(</span></span>
-<span>  <span class="va">along</span>,</span>
+<span>  along <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  to <span class="op">=</span> <span class="st">"random_neighbour"</span>,</span>
 <span>  who <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  when <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  direction <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  range <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  axes_only <span class="op">=</span> <span class="cn">FALSE</span>,</span>
@@ -76,21 +78,28 @@ home); <code>.x</code> / <code>.y</code> follow that too, and are themselves rea
 
 
 <dl><dt id="arg-along">along<a class="anchor" aria-label="anchor" href="#arg-along"></a></dt>
-<dd><p>Which lattice to move on: the name of the grid-wired group (for
-example <code>"patches"</code>), or <code>"network"</code> to use the model's edge list as the
-adjacency directly.</p></dd>
+<dd><p>Optional lattice to move on: the name of the grid-wired group
+(for example <code>"patches"</code>), <code>"space"</code>, or <code>"network"</code> to use the model's
+edge list directly. Defaults to the model's space/lattice when omitted.</p></dd>
 
 
 <dt id="arg-to">to<a class="anchor" aria-label="anchor" href="#arg-to"></a></dt>
 <dd><p>How the destination is chosen. <code>"random_neighbour"</code>,
-<code>"random_empty_neighbour"</code>, <code>"stay"</code>, or <code>uphill(&lt;expr&gt;)</code> /
-<code>downhill(&lt;expr&gt;)</code>. Ignored when <code>direction</code> is given.</p></dd>
+<code>"random_empty_neighbour"</code>, <code>"random_empty"</code>, <code>"random_cell"</code>, <code>"stay"</code>,
+<code>uphill(&lt;expr&gt;)</code> / <code>downhill(&lt;expr&gt;)</code>, or on continuous spaces
+<code>offset(...)</code> / <code>forward(...)</code>. Ignored when <code>direction</code> is given.</p></dd>
 
 
 <dt id="arg-who">who<a class="anchor" aria-label="anchor" href="#arg-who"></a></dt>
 <dd><p>Character vector of the agent groups that move this step; the
 rest of the population is untouched. Defaults to every group that has a
-<code>.cell</code>.</p></dd>
+<code>.cell</code> (or continuous coordinates).</p></dd>
+
+
+<dt id="arg-when">when<a class="anchor" aria-label="anchor" href="#arg-when"></a></dt>
+<dd><p>Optional condition selecting which agents move this step. Agents
+where <code>when</code> is <code>FALSE</code> stay put and still occupy their cells for
+<code>avoid_occupied</code>.</p></dd>
 
 
 <dt id="arg-direction">direction<a class="anchor" aria-label="anchor" href="#arg-direction"></a></dt>

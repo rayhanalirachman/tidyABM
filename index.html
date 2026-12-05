@@ -43,6 +43,7 @@
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="articles/corrections.html">Corrections</a></li>
   </ul>
 </li>
@@ -96,7 +97,7 @@
 <tr>
 <td>1. the world</td>
 <td><code><a href="reference/abm_setup.html">abm_setup()</a></code></td>
-<td>the agents, the network, the globals</td>
+<td>the agents, space, network, relations, and globals</td>
 </tr>
 <tr>
 <td>2. the tick</td>
@@ -106,7 +107,7 @@
 <tr>
 <td>3. the run</td>
 <td><code><a href="reference/abm_run.html">abm_run()</a></code></td>
-<td>the two above, plus <code>ticks</code>, <code>seed</code> and <code>record</code>
+<td>the two above, plus <code>ticks</code>, <code>until</code>, <code>seed</code> and <code>record</code>
 </td>
 </tr>
 </tbody>
@@ -137,20 +138,30 @@
 <span><span class="co"># 3. the run</span></span>
 <span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">1000</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span><span class="va">result</span></span>
-<span><span class="co">#&gt; &lt;abm_result&gt; 1000 ticks, 500 agents seen, 500500 rows</span></span>
+<span><span class="co">#&gt; &lt;abm_result&gt; 1000 ticks, 500 distinct agents</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; $agents</span></span>
 <span><span class="co">#&gt; # A tibble: 500,500 x 4</span></span>
 <span><span class="co">#&gt;     tick   .id .group money</span></span>
 <span><span class="co">#&gt;    &lt;int&gt; &lt;int&gt; &lt;chr&gt;  &lt;dbl&gt;</span></span>
 <span><span class="co">#&gt;  1     0     1 agents   100</span></span>
 <span><span class="co">#&gt;  2     0     2 agents   100</span></span>
+<span><span class="co">#&gt;  ...</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; $model</span></span>
+<span><span class="co">#&gt; # A tibble: 1,001 x 1</span></span>
+<span><span class="co">#&gt;     tick</span></span>
+<span><span class="co">#&gt;    &lt;int&gt;</span></span>
+<span><span class="co">#&gt;  1     0</span></span>
+<span><span class="co">#&gt;  2     1</span></span>
 <span><span class="co">#&gt;  ...</span></span></code></pre></div>
-<p><code>result</code> is a plain long tibble, so the analysis is ordinary dplyr and ggplot2.</p>
+<p>A result holds two plain tibbles, so the analysis is ordinary dplyr and ggplot2: <code>result$agents</code> has one row per agent per tick, and <code>result$model</code> one row per tick with every global and measure. The network and relations at the end of the run are read with <code><a href="reference/abm_edges.html">abm_edges()</a></code> and <code><a href="reference/abm_relations.html">abm_relations()</a></code>.</p>
 <p>The rest of this page is the map. <a href="https://rayhanalirachman.github.io/tidyABM/articles/tidyABM.html"><code>vignette("tidyABM")</code></a> is the walkthrough, and works the same example line by line. <a href="https://rayhanalirachman.github.io/tidyABM/articles/grammar.html"><code>vignette("grammar")</code></a> is the cheat sheet: every step, every special name a rule can use, and the five things that trip people up, on one page.</p>
 </div>
 <div class="section level2">
 <h2 id="the-grammar">The grammar<a class="anchor" aria-label="anchor" href="#the-grammar"></a>
 </h2>
-<p><code><a href="reference/abm_setup.html">abm_setup()</a></code> declares the world, out of two other specifications and a list:</p>
+<p><code><a href="reference/abm_setup.html">abm_setup()</a></code> declares the world, out of specifications and a list:</p>
 <table class="table">
 <colgroup>
 <col width="16%">
@@ -165,13 +176,20 @@
 <tbody>
 <tr>
 <td><code>agents =</code></td>
-<td><code><a href="reference/abm_agents.html">abm_agents()</a></code></td>
+<td>
+<code><a href="reference/abm_agents.html">abm_agents()</a></code> / <code><a href="reference/abm_grid.html">abm_grid()</a></code>
+</td>
 <td>how many agents, and what columns they start with</td>
+</tr>
+<tr>
+<td><code>space =</code></td>
+<td><code><a href="reference/abm_space.html">abm_space()</a></code></td>
+<td>spatial geometry: discrete 1-D/2-D grids or continuous boxes</td>
 </tr>
 <tr>
 <td><code>network =</code></td>
 <td><code><a href="reference/abm_network.html">abm_network()</a></code></td>
-<td>a persistent set of connections between them</td>
+<td>a persistent undirected graph between agents</td>
 </tr>
 <tr>
 <td><code>relations =</code></td>
@@ -182,12 +200,12 @@
 <td><code>globals =</code></td>
 <td>a plain <code><a href="https://rdrr.io/r/base/list.html" class="external-link">list()</a></code>
 </td>
-<td>values the whole population can read</td>
+<td>values (or tick-0 <code>~expr</code> formulas) the whole population can read</td>
 </tr>
 </tbody>
 </table>
-<p><code><a href="reference/abm_go.html">abm_go()</a></code> declares what happens each tick, as a sequence of steps dispatched by type and position rather than by argument name. There are thirteen of them, in six groups. The <a href="https://rayhanalirachman.github.io/tidyABM/reference/index.html">reference index</a> uses the same six, in the same order, which is the order a tick works through them.</p>
-<p><strong>1. Interaction and matching.</strong> Who interacts with whom this tick. It comes first, because everything below reads the pairing it leaves standing.</p>
+<p><code><a href="reference/abm_go.html">abm_go()</a></code> declares what happens each tick, as a sequence of steps dispatched by type and position rather than by argument name. Plain lists of steps passed into <code><a href="reference/abm_go.html">abm_go()</a></code> are spliced automatically. There are fourteen steps, in seven groups. The <a href="https://rayhanalirachman.github.io/tidyABM/reference/index.html">reference index</a> uses the same groups, in the same order, which is the order a tick works through them.</p>
+<p><strong>1. Interaction and matching.</strong> Who interacts with whom this tick. It comes first, because everything below reads the pairing it leaves standing — or pass child steps directly inside <code>abm_match(..., &lt;steps&gt;)</code> to scope the match to those steps alone.</p>
 <table class="table">
 <colgroup>
 <col width="27%">
@@ -215,19 +233,19 @@
 <tbody>
 <tr>
 <td><code><a href="reference/abm_rules.html">abm_rules()</a></code></td>
-<td>updates agent columns, all agents simultaneously</td>
+<td>updates agent columns, all agents simultaneously (with optional <code>when =</code>)</td>
 </tr>
 <tr>
 <td><code><a href="reference/abm_sequential.html">abm_sequential()</a></code></td>
-<td>updates them one at a time, in shuffled order or an order you name</td>
+<td>updates them one at a time, in shuffled order or <code>.order</code> (with <code>when =</code>, <code>.scope =</code>)</td>
 </tr>
 <tr>
 <td><code><a href="reference/abm_neighbours.html">abm_neighbours()</a></code></td>
-<td>summarises each agent’s neighbourhood, either the network or everyone <code>within</code> a condition</td>
+<td>summarises each agent’s neighbourhood, over <code>space</code>/<code>network</code> (<code>via =</code>) or <code>within =</code> (with <code>.default =</code>)</td>
 </tr>
 <tr>
 <td><code><a href="reference/abm_tell.html">abm_tell()</a></code></td>
-<td>writes a value into <em>another</em> agent’s row</td>
+<td>writes a value into <em>another</em> agent’s row (with <code>.resolve = "add"</code>, <code>"sum"</code>, etc.)</td>
 </tr>
 <tr>
 <td><code><a href="reference/abm_global.html">abm_global()</a></code></td>
@@ -235,7 +253,23 @@
 </tr>
 </tbody>
 </table>
-<p><strong>3. Network topology.</strong> What is connected to what.</p>
+<p><strong>3. Movement.</strong> Where agents sit in space.</p>
+<table class="table">
+<colgroup>
+<col width="27%">
+<col width="72%">
+</colgroup>
+<thead><tr>
+<th>step</th>
+<th>what it does</th>
+</tr></thead>
+<tbody><tr>
+<td><code><a href="reference/abm_move.html">abm_move()</a></code></td>
+<td>moves mobile agents across a grid (<code>random_neighbour</code>, <code>random_empty</code>, <code>uphill()</code>, <code>range =</code>) or continuous space (<code><a href="https://rdrr.io/r/stats/offset.html" class="external-link">offset()</a></code>, <code>forward()</code>), with optional <code>when =</code>
+</td>
+</tr></tbody>
+</table>
+<p><strong>4. Network topology.</strong> What is connected to what.</p>
 <table class="table">
 <colgroup>
 <col width="27%">
@@ -256,7 +290,7 @@
 </tr>
 </tbody>
 </table>
-<p><strong>4. Edge data.</strong> A value carried by edges that already exist. The topology is left alone, which is why this is not part of the group above.</p>
+<p><strong>5. Edge data.</strong> A value carried by edges that already exist. The topology is left alone, which is why this is not part of the group above.</p>
 <table class="table">
 <colgroup>
 <col width="27%">
@@ -273,12 +307,12 @@
 </tr>
 <tr>
 <td><code><a href="reference/abm_pairs.html">abm_pairs()</a></code></td>
-<td>updates the values on every pair of a relation at once; a rule under a match writes one pair as <code>R_v ~ expr</code>
+<td>updates the values on every pair of a relation at once (with <code>when =</code>); a rule under a match writes one pair as <code>R_v ~ expr</code>
 </td>
 </tr>
 </tbody>
 </table>
-<p><strong>5. Demographics.</strong> The only steps that change how many agents there are.</p>
+<p><strong>6. Demographics.</strong> The only steps that change how many agents there are.</p>
 <table class="table">
 <colgroup>
 <col width="27%">
@@ -291,7 +325,7 @@
 <tbody>
 <tr>
 <td><code><a href="reference/abm_birth.html">abm_birth()</a></code></td>
-<td>adds agents, one or <code>times</code> many</td>
+<td>adds agents, one or <code>times</code> many (with <code>attach = "parent" | "random_edge" | "neighbour"</code> and <code>group =</code>)</td>
 </tr>
 <tr>
 <td><code><a href="reference/abm_death.html">abm_death()</a></code></td>
@@ -299,7 +333,7 @@
 </tr>
 </tbody>
 </table>
-<p><strong>6. Control flow.</strong> Replaying a block of the steps above inside a single tick.</p>
+<p><strong>7. Control flow.</strong> Replaying a block of the steps above inside a single tick.</p>
 <table class="table">
 <colgroup>
 <col width="27%">
@@ -384,18 +418,18 @@
 <code class="sourceCode R"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">500</span>, seed <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>                  params <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>step <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">5</span>, <span class="fl">10</span><span class="op">)</span><span class="op">)</span>,</span>
 <span>                  reps   <span class="op">=</span> <span class="fl">20</span><span class="op">)</span></span></code></pre></div>
-<p>Sixty runs, stacked into one result with <code>.run</code>, <code>.rep</code> and a <code>step</code> column in front of the ordinary ones. A single run is untouched: no <code>.run</code>, no <code>.rep</code>, the same columns it always returned. One seed covers the whole thing, a seed per run being derived from it, so an experiment reproduces at once rather than run by run.</p>
-<p>A parameter is a global and only a global. <code>n</code>, <code><a href="reference/abm_network.html">abm_network()</a></code>’s <code>degree</code> and a lattice’s <code>dims</code> are fixed when <code><a href="reference/abm_setup.html">abm_setup()</a></code> builds the world, so sweeping one of those still means one world per value. <code>reps</code> replicates the run, not the population: a starting column drawn with <code>~runif(n)</code> was drawn before <code><a href="reference/abm_run.html">abm_run()</a></code> ever saw it, and what varies across replicates is what the run itself draws.</p>
+<p>Sixty runs, stacked into one result with <code>.run</code>, <code>.rep</code> and a <code>step</code> column in front of the ordinary ones in both tables. A single run has no <code>.run</code> or <code>.rep</code>. One seed covers the whole thing, a seed per run being derived from it, so an experiment reproduces at once rather than run by run.</p>
+<p>A parameter is a global, and every run builds its world again with it. To sweep <code>n</code>, <code>degree</code> or <code>dims</code>, make it a global and name it in the <code><a href="reference/abm_setup.html">abm_setup()</a></code> call (<code>abm_agents(n = N)</code>). Without <code>abm_setup(seed =)</code> each run draws its own starting columns and random network. <code><a href="reference/abm_run.html">abm_run()</a></code> also accepts <code>until = ~expr</code> to stop early once a population/global condition is reached.</p>
 <p><code>measures</code> is how you get numbers out of sixty runs without keeping sixty populations. Each one is a one-sided formula evaluated over the whole population once per tick:</p>
 <div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">500</span>, seed <span class="op">=</span> <span class="fl">1</span>, reps <span class="op">=</span> <span class="fl">20</span>,</span>
 <span>                  record   <span class="op">=</span> <span class="st">"globals"</span>,</span>
 <span>                  measures <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>gini <span class="op">=</span> <span class="op">~</span><span class="fu">gini</span><span class="op">(</span><span class="va">money</span><span class="op">)</span>, broke <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">money</span> <span class="op">==</span> <span class="fl">0</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu"><a href="reference/abm_measures.html">abm_measures</a></span><span class="op">(</span><span class="va">result</span><span class="op">)</span></span>
+<span><span class="va">result</span><span class="op">$</span><span class="va">model</span></span>
 <span><span class="co">#&gt; # A tibble: 10,020 x 5</span></span>
 <span><span class="co">#&gt;    .run  .rep  tick   gini broke</span></span></code></pre></div>
-<p>A measure is an observation, not model state, and that is not a cosmetic distinction: writing the same summary with <code><a href="reference/abm_global.html">abm_global()</a></code> would put it where every rule in the model can read it. A measure goes to <code><a href="reference/abm_measures.html">abm_measures()</a></code> and nowhere else.</p>
+<p>A measure is an observation, not model state, and that is not a cosmetic distinction: writing the same summary with <code><a href="reference/abm_global.html">abm_global()</a></code> would put it where every rule in the model can read it. A measure goes to its column of <code>result$model</code> and nowhere else.</p>
 </div>
 <div class="section level2">
 <h2 id="status">Status<a class="anchor" aria-label="anchor" href="#status"></a>
@@ -449,6 +483,7 @@
 <h2 data-toc-skip>Developers</h2>
 <ul class="list-unstyled">
 <li>Rayhan Ali Rachman <br><small class="roles"> Author, maintainer </small>   </li>
+<li><a href="authors.html">More about authors...</a></li>
 </ul>
 </div>
 

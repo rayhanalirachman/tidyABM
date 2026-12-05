@@ -35,6 +35,7 @@ has to mark the counterparty, cannot be written without it."><meta property="og:
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -70,8 +71,9 @@ has to mark the counterparty, cannot be written without it.</p>
 <span>  <span class="va">...</span>,</span>
 <span>  <span class="va">to</span>,</span>
 <span>  when <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  .resolve <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"last"</span>, <span class="st">"first"</span>, <span class="st">"sum"</span>, <span class="st">"mean"</span>, <span class="st">"max"</span>, <span class="st">"min"</span>, <span class="st">"collect"</span>, <span class="st">"error"</span><span class="op">)</span>,</span>
-<span>  .order <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  .resolve <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"last"</span>, <span class="st">"first"</span>, <span class="st">"sum"</span>, <span class="st">"add"</span>, <span class="st">"mean"</span>, <span class="st">"max"</span>, <span class="st">"min"</span>, <span class="st">"collect"</span>, <span class="st">"error"</span><span class="op">)</span>,</span>
+<span>  .order <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  via <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -98,10 +100,12 @@ send anything.</p></dd>
 
 <dt id="arg--resolve">.resolve<a class="anchor" aria-label="anchor" href="#arg--resolve"></a></dt>
 <dd><p>What to do when several senders write to the same recipient
-in one step: <code>"last"</code> (an arbitrary one wins), <code>"first"</code>, <code>"sum"</code>, <code>"mean"</code>,
-<code>"max"</code>, <code>"min"</code>, <code>"collect"</code>, which hands the recipient a list of
-everything it was told, so the recipient's own rule decides what to make of
-them, or <code>"error"</code> to stop.</p></dd>
+in one step: <code>"last"</code> (an arbitrary one wins), <code>"first"</code>, <code>"sum"</code> (replaces
+the column with the sum of incoming messages), <code>"add"</code> (adds the sum of
+incoming messages to the recipient's existing value), <code>"mean"</code>, <code>"max"</code>,
+<code>"min"</code>, <code>"collect"</code>, which hands the recipient a list of everything it was
+told, so the recipient's own rule decides what to make of them, or <code>"error"</code>
+to stop.</p></dd>
 
 
 <dt id="arg--order">.order<a class="anchor" aria-label="anchor" href="#arg--order"></a></dt>
@@ -113,6 +117,11 @@ over arbitrary. With it they are determinate: <code>.order = arrival</code> with
 <code>.resolve = "first"</code> is <em>the first person to reach the counter</em>, and
 <code>"collect"</code> hands the recipient its messages already in that order. <code>NA</code>
 sits the sender out of the step.</p></dd>
+
+
+<dt id="arg-via">via<a class="anchor" aria-label="anchor" href="#arg-via"></a></dt>
+<dd><p>For <code>to = "neighbours"</code>, optional <code>"space"</code> or <code>"network"</code> when a
+model has both a spatial lattice and a social network.</p></dd>
 
 </dl></div>
     <div class="section level2">

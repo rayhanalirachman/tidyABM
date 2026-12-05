@@ -74,8 +74,26 @@ abm_repeat(
   until = sum(state == "I") == 0,
   max = 500
 )
-#> <abm_repeat> 2 steps, at most 500 passes
-#> • until = `sum(state == "I") == 0`
+#> $steps
+#> $steps[[1]]
+#> <abm_neighbours> 1 rule
+#> • `exposure ~ sum(state == "I")`
+#> 
+#> $steps[[2]]
+#> <abm_rules> 1 rule
+#> • `state ~ ifelse(state == "I", "R", state)`
+#> 
+#> 
+#> $until
+#> <quosure>
+#> expr: ^sum(state == "I") == 0
+#> env:  0x573311387a68
+#> 
+#> $max
+#> [1] 500
+#> 
+#> attr(,"class")
+#> [1] "abm_repeat" "abm_step"  
 
 # a bargaining phase, which stops when every pair has met or given up
 abm_repeat(
@@ -83,6 +101,20 @@ abm_repeat(
   until = all(bid >= partner_ask | bid >= reservation),
   max = 20
 )
-#> <abm_repeat> 1 step, at most 20 passes
-#> • until = `all(bid >= partner_ask | bid >= reservation)`
+#> $steps
+#> $steps[[1]]
+#> <abm_rules> 1 rule
+#> • `bid ~ pmin(bid + step, reservation)`
+#> 
+#> 
+#> $until
+#> <quosure>
+#> expr: ^all(bid >= partner_ask | bid >= reservation)
+#> env:  0x573311387a68
+#> 
+#> $max
+#> [1] 20
+#> 
+#> attr(,"class")
+#> [1] "abm_repeat" "abm_step"  
 ```

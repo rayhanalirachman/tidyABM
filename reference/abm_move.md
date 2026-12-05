@@ -12,9 +12,10 @@ read-only.
 
 ``` r
 abm_move(
-  along,
+  along = NULL,
   to = "random_neighbour",
   who = NULL,
+  when = NULL,
   direction = NULL,
   range = NULL,
   axes_only = FALSE,
@@ -26,21 +27,30 @@ abm_move(
 
 - along:
 
-  Which lattice to move on: the name of the grid-wired group (for
-  example `"patches"`), or `"network"` to use the model's edge list as
-  the adjacency directly.
+  Optional lattice to move on: the name of the grid-wired group (for
+  example `"patches"`), `"space"`, or `"network"` to use the model's
+  edge list directly. Defaults to the model's space/lattice when
+  omitted.
 
 - to:
 
   How the destination is chosen. `"random_neighbour"`,
-  `"random_empty_neighbour"`, `"stay"`, or `uphill(<expr>)` /
-  `downhill(<expr>)`. Ignored when `direction` is given.
+  `"random_empty_neighbour"`, `"random_empty"`, `"random_cell"`,
+  `"stay"`, `uphill(<expr>)` / `downhill(<expr>)`, or on continuous
+  spaces `offset(...)` / `forward(...)`. Ignored when `direction` is
+  given.
 
 - who:
 
   Character vector of the agent groups that move this step; the rest of
   the population is untouched. Defaults to every group that has a
-  `.cell`.
+  `.cell` (or continuous coordinates).
+
+- when:
+
+  Optional condition selecting which agents move this step. Agents where
+  `when` is `FALSE` stay put and still occupy their cells for
+  `avoid_occupied`.
 
 - direction:
 

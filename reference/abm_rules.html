@@ -27,6 +27,7 @@ inside dplyr::mutate()."><meta property="og:image" content="https://rayhanalirac
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -54,7 +55,7 @@ inside <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="
 
     <div class="section level2">
     <h2 id="ref-usage">Usage<a class="anchor" aria-label="anchor" href="#ref-usage"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">abm_rules</span><span class="op">(</span><span class="va">...</span>, .scope <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"match"</span>, <span class="st">"population"</span><span class="op">)</span>, .by <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span></span></code></pre></div>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">abm_rules</span><span class="op">(</span><span class="va">...</span>, when <span class="op">=</span> <span class="cn">NULL</span>, .scope <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"match"</span>, <span class="st">"population"</span><span class="op">)</span>, .by <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span></span></code></pre></div>
     </div>
 
     <div class="section level2">
@@ -66,6 +67,12 @@ inside <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="
 any column of the agent tibble, any global, any <code>partner_&lt;col&gt;</code> produced by
 a preceding <code><a href="abm_match.html">abm_match()</a></code>, <code>.role</code>, and anything visible where the rule was
 written.</p></dd>
+
+
+<dt id="arg-when">when<a class="anchor" aria-label="anchor" href="#arg-when"></a></dt>
+<dd><p>Optional row-level filter condition evaluated before the rules.
+Rows where <code>when</code> is <code>FALSE</code> or <code>NA</code> are left unchanged, and <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code> reflects
+the filtered subset.</p></dd>
 
 
 <dt id="arg--scope">.scope<a class="anchor" aria-label="anchor" href="#arg--scope"></a></dt>
@@ -111,25 +118,17 @@ drawing the next generation from this one, say, and <code>.scope = "population"<
 evaluates it against every agent at once, ignoring the standing match.</p>
 <p>A match stands until the next one or until the tick ends, and it decides
 <em>who is written</em> as well as how the rules are grouped: an agent the match
-left out keeps the value it had, silently. That is the intended reading of
-"only the agents who met do this", and it is the wrong one for a rule that
-happens to sit after a match and is meant for everybody. When the pairing
-is partial or directional – <code>"one_of"</code>, <code>"network"</code>, <code>"nearest"</code>, or any
-mode under an <code>eligible</code> – say <code>.scope = "population"</code> on such a rule
-rather than relying on position.</p>
-<p>One case is different, and worth knowing before a population can go
-extinct or a tick can pass with nobody eligible. A match that ran and
-paired <em>nobody</em> does not narrow the step: every agent is written, and
-every <code>partner_&lt;col&gt;</code> and <code>.partner</code> is <code>NA</code>. So <code>fed ~ TRUE</code> after a
-match that found no prey feeds everyone, and <code>x ~ partner_x</code> sets every
-<code>x</code> to <code>NA</code>. Write such a rule so that it is correct with a missing
-partner – <code>fed ~ !is.na(.partner)</code>, or a <code><a href="https://dplyr.tidyverse.org/reference/case-and-replace-when.html" class="external-link">case_when()</a></code> whose last branch
-keeps the old value – and it is correct on every tick. (<code><a href="abm_sequential.html">abm_sequential()</a></code>
-differs here: after a match that paired nobody it writes nobody.)</p>
+left out keeps the value it had, silently. If a standing match paired
+<em>nobody</em>, an <code>abm_rules()</code> step with <code>.scope = "match"</code> (the default) writes
+nobody either, consistent with partial matches and <code><a href="abm_sequential.html">abm_sequential()</a></code>. When a
+rule sits after a match and is meant for everybody, pass <code>.scope = "population"</code> (or scope the match to its own child steps with
+<code>abm_match(..., &lt;steps&gt;)</code>).</p>
 <p>Inside a rule, <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code> is the number of agents the rule is being evaluated
-over: the pair, the group, the <code>.by</code> partition or the whole population. It
-is a function here, where in an <code><a href="abm_agents.html">abm_agents()</a></code> setup formula <code>n</code> is a
-number. The bare <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code> and <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">dplyr::n()</a></code> mean the same thing.</p>
+over: the pair, the group, the <code>.by</code> partition, the <code>when =</code> subset, or the
+whole population. The bare <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code> and <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">dplyr::n()</a></code> mean the same thing. Every
+rule also sees <code>.tick</code> (read-only integer tick number), <code>cell_&lt;col&gt;</code> (read-only
+columns of the patch a mobile agent stands on), and <code>.cost</code> after
+<code>abm_match(pair = "nearest", size = 2)</code>.</p>
 <p>Under a pairing of two, a rule also sees the pair's <code><a href="abm_relation.html">abm_relation()</a></code> values,
 <code>R_&lt;col&gt;</code> for <code>(me -&gt; .partner)</code> and <code>R_&lt;col&gt;_back</code> for the reverse row, and
 a rule whose <em>target</em> is one of those writes the pair rather than an agent

@@ -40,6 +40,7 @@
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul>
 </li>
@@ -150,7 +151,9 @@ dollar.</p>
 <code class="sourceCode R"><span><span class="co"># 3. the run</span></span>
 <span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">500</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span><span class="va">result</span></span>
-<span><span class="co">#&gt; <span style="color: #0000BB;">&lt;abm_result&gt;</span> 500 ticks, 500 distinct agents, 250500 rows</span></span>
+<span><span class="co">#&gt; <span style="color: #0000BB;">&lt;abm_result&gt;</span> 500 ticks, 500 distinct agents</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; $agents</span></span>
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 250,500 × 4</span></span></span>
 <span><span class="co">#&gt;     tick   .id .group money</span></span>
 <span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
@@ -164,19 +167,37 @@ dollar.</p>
 <span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     0     8 agents   100</span></span>
 <span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     0     9 agents   100</span></span>
 <span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     0    10 agents   100</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 250,490 more rows</span></span></span></code></pre></div>
-<p>The result is one row per agent per tick. Tick 0 is the state
-<code><a href="../reference/abm_setup.html">abm_setup()</a></code> produced, before anything has run.</p>
+<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 250,490 more rows</span></span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; $model</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 501 × 1</span></span></span>
+<span><span class="co">#&gt;     tick</span></span>
+<span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>     0</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>     1</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>     2</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     3</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     4</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     5</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     6</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     7</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     8</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     9</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 491 more rows</span></span></span></code></pre></div>
+<p><code>result$agents</code> is one row per agent per tick, and
+<code>result$model</code> one row per tick with every global and
+measure. Tick 0 is the state <code><a href="../reference/abm_setup.html">abm_setup()</a></code> produced, before
+anything has run.</p>
 <div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">start</span> <span class="op">&lt;-</span> <span class="va">result</span><span class="op">$</span><span class="va">money</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">0</span><span class="op">]</span></span>
-<span><span class="va">end</span>   <span class="op">&lt;-</span> <span class="va">result</span><span class="op">$</span><span class="va">money</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">500</span><span class="op">]</span></span>
+<code class="sourceCode R"><span><span class="va">start</span> <span class="op">&lt;-</span> <span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">money</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">0</span><span class="op">]</span></span>
+<span><span class="va">end</span>   <span class="op">&lt;-</span> <span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">money</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">500</span><span class="op">]</span></span>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span>total_start <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">start</span><span class="op">)</span>, total_end <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">end</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt; total_start   total_end </span></span>
 <span><span class="co">#&gt;       50000       50000</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/summary.html" class="external-link">summary</a></span><span class="op">(</span><span class="va">end</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt;    Min. 1st Qu.  Median    Mean 3rd Qu.    Max. </span></span>
-<span><span class="co">#&gt;      42      86     100     100     114     160</span></span></code></pre></div>
+<span><span class="co">#&gt;      32      86     100     100     114     164</span></span></code></pre></div>
 <p>Money is conserved, because no rule creates or destroys any. The
 spike at $100 is gone, though, and a summary is a poor way to look at a
 distribution:</p>
@@ -290,7 +311,7 @@ no <code><a href="../reference/abm_match.html">abm_match()</a></code> at all:</p
 <span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">go_today</span> <span class="op">~</span> <span class="va">last_attendance</span> <span class="op">&lt;</span> <span class="va">threshold</span><span class="op">)</span>,</span>
 <span>  <span class="fu"><a href="../reference/abm_global.html">abm_global</a></span><span class="op">(</span><span class="va">last_attendance</span> <span class="op">~</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">go_today</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">elfarol</span>, <span class="va">farol_go</span>, ticks <span class="op">=</span> <span class="fl">5</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span> <span class="op">|&gt;</span> <span class="fu"><a href="../reference/abm_globals.html">abm_globals</a></span><span class="op">(</span><span class="op">)</span></span>
+<span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">elfarol</span>, <span class="va">farol_go</span>, ticks <span class="op">=</span> <span class="fl">5</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span><span class="op">$</span><span class="va">model</span></span>
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 6 × 2</span></span></span>
 <span><span class="co">#&gt;    tick last_attendance</span></span>
 <span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
@@ -323,10 +344,10 @@ no <code><a href="../reference/abm_match.html">abm_match()</a></code> at all:</p
 <span></span>
 <span><span class="va">r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">rumour</span>, <span class="va">rumour_go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">state</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">100</span><span class="op">]</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">state</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">100</span><span class="op">]</span><span class="op">)</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; ignorant  stifler </span></span>
-<span><span class="co">#&gt;        8       92</span></span></code></pre></div>
+<span><span class="co">#&gt;       11       89</span></span></code></pre></div>
 <p>For a group, rules are evaluated group by group, so an aggregate
 inside a rule means “across this agent’s group”. The public goods game
 is one line because of it:</p>
@@ -342,10 +363,10 @@ is one line because of it:</p>
 <span></span>
 <span><span class="va">r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">pgg</span>, <span class="va">pgg_go</span>, ticks <span class="op">=</span> <span class="fl">10</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">payoff</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">10</span><span class="op">]</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">payoff</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">10</span><span class="op">]</span><span class="op">)</span></span>
 <span><span class="co">#&gt; </span></span>
-<span><span class="co">#&gt; 0.5   1 1.5   2 </span></span>
-<span><span class="co">#&gt;  48  20  28   4</span></span></code></pre></div>
+<span><span class="co">#&gt;   0 0.5   1 1.5 </span></span>
+<span><span class="co">#&gt;   4  24  52  20</span></span></code></pre></div>
 <p>Grouping is also what makes randomness inside a rule behave: with a
 match standing, <code>sample(x, 1)</code> is drawn once per pair, not
 once for everybody.</p>
@@ -362,7 +383,9 @@ deliberately differs from <code><a href="https://dplyr.tidyverse.org/reference/m
 <span><span class="va">swap_go</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">a</span> <span class="op">~</span> <span class="va">b</span>, <span class="va">b</span> <span class="op">~</span> <span class="va">a</span><span class="op">)</span><span class="op">)</span></span>
 <span></span>
 <span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">swap</span>, <span class="va">swap_go</span>, ticks <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #0000BB;">&lt;abm_result&gt;</span> 1 tick, 3 distinct agents, 6 rows</span></span>
+<span><span class="co">#&gt; <span style="color: #0000BB;">&lt;abm_result&gt;</span> 1 tick, 3 distinct agents</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; $agents</span></span>
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 6 × 5</span></span></span>
 <span><span class="co">#&gt;    tick   .id .group     a     b</span></span>
 <span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
@@ -371,7 +394,14 @@ deliberately differs from <code><a href="https://dplyr.tidyverse.org/reference/m
 <span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>     0     3 agents     1     2</span></span>
 <span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span>     1     1 agents     2     1</span></span>
 <span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span>     1     2 agents     2     1</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">6</span>     1     3 agents     2     1</span></span></code></pre></div>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">6</span>     1     3 agents     2     1</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; $model</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 2 × 1</span></span></span>
+<span><span class="co">#&gt;    tick</span></span>
+<span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>     0</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>     1</span></span></code></pre></div>
 <p>Sometimes that is wrong. If agents compete for a pool that gets
 <em>used up</em>, the first agent to act has to change what the next one
 sees. <code><a href="../reference/abm_sequential.html">abm_sequential()</a></code> processes agents one at a time in
@@ -387,7 +417,7 @@ after it:</p>
 <span></span>
 <span><span class="va">seq_run</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">pot</span>, <span class="va">pot_go</span>, ticks <span class="op">=</span> <span class="fl">1</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">seq_run</span><span class="op">$</span><span class="va">got</span><span class="op">[</span><span class="va">seq_run</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span><span class="op">]</span><span class="op">)</span>  <span class="co"># exactly the 10 units that existed</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">seq_run</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">got</span><span class="op">[</span><span class="va">seq_run</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span><span class="op">]</span><span class="op">)</span>  <span class="co"># exactly the 10 units that existed</span></span>
 <span><span class="co">#&gt; [1] 10</span></span></code></pre></div>
 <p>With <code><a href="../reference/abm_rules.html">abm_rules()</a></code> instead, all twenty agents would see a
 full pot and all twenty would be served. Use
@@ -408,7 +438,7 @@ go through in its ascending order instead:</p>
 <span><span class="op">)</span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">q</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">queue</span>, <span class="va">queue_go</span>, ticks <span class="op">=</span> <span class="fl">1</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">q</span><span class="op">$</span><span class="va">got</span><span class="op">[</span><span class="va">q</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span> <span class="op">&amp;</span> <span class="va">q</span><span class="op">$</span><span class="va">place</span> <span class="op">&lt;=</span> <span class="fl">10</span><span class="op">]</span><span class="op">)</span>   <span class="co"># the front of the queue, every time</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">q</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">got</span><span class="op">[</span><span class="va">q</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span> <span class="op">&amp;</span> <span class="va">q</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">place</span> <span class="op">&lt;=</span> <span class="fl">10</span><span class="op">]</span><span class="op">)</span>   <span class="co"># the front of the queue, every time</span></span>
 <span><span class="co">#&gt; [1] 10</span></span></code></pre></div>
 </div>
 <div class="section level2">
@@ -426,7 +456,7 @@ replays a block until a condition holds:</p>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">grow</span>, <span class="va">grow_go</span>, ticks <span class="op">=</span> <span class="fl">1</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/unique.html" class="external-link">unique</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">x</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span><span class="op">]</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/unique.html" class="external-link">unique</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">x</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span><span class="op">]</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] 4</span></span></code></pre></div>
 <p><code>until</code> is checked after each pass, so the block always
 runs at least once, and <code>max</code> is required, because a
@@ -452,7 +482,7 @@ over the neighbours’ rows, with the focal agent’s own columns visible as
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">town</span>, <span class="va">town_go</span>, ticks <span class="op">=</span> <span class="fl">1</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">richer</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span><span class="op">]</span>, useNA <span class="op">=</span> <span class="st">"ifany"</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">richer</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span><span class="op">]</span>, useNA <span class="op">=</span> <span class="st">"ifany"</span><span class="op">)</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt;    0    1    2    3    4    5    6 &lt;NA&gt; </span></span>
 <span><span class="co">#&gt;    9    9    8    5    2    4    2    1</span></span></code></pre></div>
@@ -469,7 +499,7 @@ Hegselmann and Krause’s bounded confidence model is one step:</p>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">hk</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">crowd</span>, <span class="va">crowd_go</span>, ticks <span class="op">=</span> <span class="fl">30</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/sort.html" class="external-link">sort</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/unique.html" class="external-link">unique</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="va">hk</span><span class="op">$</span><span class="va">opinion</span><span class="op">[</span><span class="va">hk</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">30</span><span class="op">]</span>, <span class="fl">4</span><span class="op">)</span><span class="op">)</span><span class="op">)</span>, <span class="fl">3</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/sort.html" class="external-link">sort</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/unique.html" class="external-link">unique</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="va">hk</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">opinion</span><span class="op">[</span><span class="va">hk</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">30</span><span class="op">]</span>, <span class="fl">4</span><span class="op">)</span><span class="op">)</span><span class="op">)</span>, <span class="fl">3</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] 0.190 0.478 0.752</span></span></code></pre></div>
 <p>One difference is worth knowing: an agent is inside its own
 <em>attribute</em> neighbourhood whenever the condition holds of it,
@@ -492,8 +522,8 @@ number:</p>
 <span></span>
 <span><span class="va">r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">pairs</span>, <span class="va">pairs_go</span>, ticks <span class="op">=</span> <span class="fl">1</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span><span class="co"># every meeting is counted by both of the agents in it, so the total is even</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">met</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span><span class="op">]</span>, na.rm <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
-<span><span class="co">#&gt; [1] 58</span></span></code></pre></div>
+<span><span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">met</span><span class="op">[</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span><span class="op">]</span>, na.rm <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span><span class="co">#&gt; [1] 54</span></span></code></pre></div>
 <p><code>.each = "endpoint"</code> gives the two ends one draw each
 instead, read as <code>name</code> from an agent’s own side and
 <code>name_back</code> from the other, which is what an asymmetric
@@ -526,10 +556,10 @@ steps that add or remove agents.</p>
 <span></span>
 <span><span class="va">r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">ethno</span>, <span class="va">ethno_go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">tick</span><span class="op">)</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">11</span>, <span class="fl">21</span><span class="op">)</span><span class="op">]</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span><span class="op">)</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">11</span>, <span class="fl">21</span><span class="op">)</span><span class="op">]</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt;   0  10  20 </span></span>
-<span><span class="co">#&gt; 100 106  73</span></span></code></pre></div>
+<span><span class="co">#&gt; 100 105  74</span></span></code></pre></div>
 <p><code>cost</code> says what reproduction costs, as ordinary
 <code>column ~ expression</code> formulas applied to the parent and the
 newborn alike, so halving a resource splits it between them.</p>
@@ -543,45 +573,46 @@ be a column, a number, or a draw:</p>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">seeds</span>, <span class="va">seeds_go</span>, ticks <span class="op">=</span> <span class="fl">1</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">tick</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span><span class="op">)</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt;  0  1 </span></span>
-<span><span class="co">#&gt; 10 31</span></span></code></pre></div>
+<span><span class="co">#&gt; 10 29</span></span></code></pre></div>
 <p>Each offspring is a row of its own before <code>inherit</code> is
 evaluated, so a mutation drawn there differs from sibling to sibling
 rather than being drawn once and copied.</p>
 <p>In a model with a network, a newborn is nowhere until
-<code>attach_via</code> puts it somewhere: an
-<code>abm_match(pair = "network")</code> spec that names who it attaches
-to, where <code>from = "parent"</code> is next to the agent it was
-cloned from and <code>from = "random_edge"</code> is
-degree-proportional. <code>links</code> says how many edges it arrives
-with, one by default. That default is worth thinking about whenever
-agents also die, because a death prunes a full degree’s worth of edges
-and a one-edge birth puts back a single link, which erodes the network
-over a long run. With <code>from = "parent"</code>, <code>links</code>
-takes the parent and a sample of the parent’s own neighbours, so the
-newborn arrives in a neighbourhood rather than on the end of a single
-thread.</p>
+<code>attach</code> (or <code>attach_via</code> for custom
+<code>eligible</code> filters) puts it somewhere:
+<code>attach = "parent"</code> places it next to the agent it was cloned
+from, <code>attach = "random_edge"</code> is degree-proportional, and
+<code>attach = "neighbour"</code> attaches to a random existing node.
+<code>links</code> says how many edges it arrives with, one by default.
+That default is worth thinking about whenever agents also die, because a
+death prunes a full degree’s worth of edges and a one-edge birth puts
+back a single link, which erodes the network over a long run. With
+<code>attach = "parent"</code>, <code>links</code> takes the parent and
+a sample of the parent’s own neighbours, so the newborn arrives in a
+neighbourhood rather than on the end of a single thread.</p>
 </div>
 <div class="section level2">
 <h2 id="space">Space<a class="anchor" aria-label="anchor" href="#space"></a>
 </h2>
-<p>A lattice <strong>is a network</strong>.
-<code>abm_network(type = "grid")</code> produces the same edge list
-every other network type produces, so patches are ordinary agents and
-everything that already reads a network — <code><a href="../reference/abm_neighbours.html">abm_neighbours()</a></code>,
-<code>abm_match(pair = "network")</code>, <code><a href="../reference/abm_link.html">abm_link()</a></code>,
-<code><a href="../reference/abm_edges.html">abm_edges()</a></code> — works on a grid with no change. Nothing about
-the grammar is spatial; you just get coordinates to pivot on.</p>
-<p>The group the grid is wired to gains <code>.x</code> and
-<code>.y</code>, and <strong>inherits its count</strong> from
-<code>dims</code>, so it does not say <code>n</code>. That is a whole
-cellular automaton:</p>
+<p>Spatial geometry lives in <code><a href="../reference/abm_space.html">abm_space()</a></code>, separate from
+undirected social graphs in <code><a href="../reference/abm_network.html">abm_network()</a></code>, so a model can
+have a discrete 1-D or 2-D grid, a continuous coordinate box
+(<code>type = "continuous"</code>), or both a space and a network at the
+same time (disambiguated with <code>via = "space"</code> or
+<code>via = "network"</code>).</p>
+<p>On a grid, the wired patch group gains <code>.x</code> and
+<code>.y</code> and <strong>inherits its count</strong> from
+<code>dims</code>, so it omits <code>n</code>. Every step that reads a
+topology — <code><a href="../reference/abm_neighbours.html">abm_neighbours()</a></code>,
+<code>abm_match(pair = "network")</code>, <code><a href="../reference/abm_edges.html">abm_edges()</a></code> —
+works on the grid directly. That is a whole cellular automaton:</p>
 <div class="sourceCode" id="cb26"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">life</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span></span>
-<span>  agents  <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>alive <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/seq.html" class="external-link">seq_len</a></span><span class="op">(</span><span class="va">n</span><span class="op">)</span> <span class="op"><a href="https://rdrr.io/r/base/match.html" class="external-link">%in%</a></span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">5</span>, <span class="fl">6</span>, <span class="fl">7</span><span class="op">)</span> <span class="op">+</span> <span class="fl">5</span> <span class="op">*</span> <span class="fl">12</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  network <span class="op">=</span> <span class="fu"><a href="../reference/abm_network.html">abm_network</a></span><span class="op">(</span>type <span class="op">=</span> <span class="st">"grid"</span>, dims <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">12</span>, <span class="fl">12</span><span class="op">)</span><span class="op">)</span></span>
+<span>  agents <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>alive <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/seq.html" class="external-link">seq_len</a></span><span class="op">(</span><span class="va">n</span><span class="op">)</span> <span class="op"><a href="https://rdrr.io/r/base/match.html" class="external-link">%in%</a></span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">5</span>, <span class="fl">6</span>, <span class="fl">7</span><span class="op">)</span> <span class="op">+</span> <span class="fl">5</span> <span class="op">*</span> <span class="fl">12</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>  space  <span class="op">=</span> <span class="fu"><a href="../reference/abm_space.html">abm_space</a></span><span class="op">(</span>type <span class="op">=</span> <span class="st">"grid"</span>, dims <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">12</span>, <span class="fl">12</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">life_go</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span></span>
@@ -590,8 +621,7 @@ cellular automaton:</p>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">blinker</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">life</span>, <span class="va">life_go</span>, ticks <span class="op">=</span> <span class="fl">2</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/subset.html" class="external-link">subset</a></span><span class="op">(</span><span class="va">blinker</span>, <span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span> <span class="op">&amp;</span> <span class="va">alive</span>, select <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="va">.x</span>, <span class="va">.y</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #0000BB;">&lt;abm_result&gt;</span> 2 ticks, 3 rows</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/subset.html" class="external-link">subset</a></span><span class="op">(</span><span class="va">blinker</span><span class="op">$</span><span class="va">agents</span>, <span class="va">tick</span> <span class="op">==</span> <span class="fl">1</span> <span class="op">&amp;</span> <span class="va">alive</span>, select <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="va">.x</span>, <span class="va">.y</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 3 × 2</span></span></span>
 <span><span class="co">#&gt;      .x    .y</span></span>
 <span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span></span>
@@ -607,63 +637,65 @@ boundary handling either: a border cell simply has fewer neighbour rows,
 and <code><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum()</a></code> and <code><a href="https://rdrr.io/r/base/any.html" class="external-link">any()</a></code> see that directly.</p>
 <p><code>diagonals = FALSE</code> gives the 4-neighbour von Neumann
 lattice instead of the default 8-neighbour Moore one, and
-<code><a href="../reference/abm_grid.html">abm_grid()</a></code> is sugar for the group plus its network in one
-call. For a rule that needs an <em>ordered</em> neighbour — a 1-D
+<code><a href="../reference/abm_grid.html">abm_grid()</a></code> is sugar for the patch group plus its grid space
+in one call. For a rule that needs an <em>ordered</em> neighbour — a 1-D
 cellular automaton reads (left, self, right) —
 <code>abm_neighbours(.where = )</code> picks out the single neighbour in
 a named direction.</p>
 <div class="section level3">
 <h3 id="agents-that-are-not-patches">Agents that are not patches<a class="anchor" aria-label="anchor" href="#agents-that-are-not-patches"></a>
 </h3>
-<p><code>on =</code> wires one named group, and every other group is
-then standing <em>on</em> the lattice rather than being part of it: each
-gets a <code>.cell</code> holding a patch <code>.id</code>, with
-<code>.x</code> / <code>.y</code> kept in sync with it. Moving is
-writing that column, which is what <code><a href="../reference/abm_move.html">abm_move()</a></code> does.</p>
+<p><code>on =</code> wires one named patch group (or omit
+<code>on</code> with explicit <code>n</code> on all groups for a
+patchless grid), and every other group stands <em>on</em> the grid: each
+gets a <code>.cell</code> holding its cell id, with <code>.x</code> /
+<code>.y</code> kept in sync. Mobile agents read their current patch’s
+columns directly as read-only <code>cell_&lt;col&gt;</code> and write
+back explicitly with <code>abm_tell(..., to = .cell)</code>. Moving
+updates <code>.cell</code> via <code><a href="../reference/abm_move.html">abm_move()</a></code>.</p>
 <div class="sourceCode" id="cb27"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">world</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span></span>
 <span>  agents <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span>
 <span>    patches <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>grass <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="va">n</span><span class="op">)</span> <span class="op">&lt;</span> <span class="fl">0.5</span><span class="op">)</span>,</span>
 <span>    sheep   <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">20</span>, energy <span class="op">=</span> <span class="fl">10</span><span class="op">)</span></span>
 <span>  <span class="op">)</span>,</span>
-<span>  network <span class="op">=</span> <span class="fu"><a href="../reference/abm_network.html">abm_network</a></span><span class="op">(</span>type <span class="op">=</span> <span class="st">"grid"</span>, dims <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">10</span>, <span class="fl">10</span><span class="op">)</span>, on <span class="op">=</span> <span class="st">"patches"</span><span class="op">)</span>,</span>
+<span>  space <span class="op">=</span> <span class="fu"><a href="../reference/abm_space.html">abm_space</a></span><span class="op">(</span>type <span class="op">=</span> <span class="st">"grid"</span>, dims <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">10</span>, <span class="fl">10</span><span class="op">)</span>, on <span class="op">=</span> <span class="st">"patches"</span><span class="op">)</span>,</span>
 <span>  seed <span class="op">=</span> <span class="fl">1</span></span>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">graze_go</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span></span>
-<span>  <span class="fu"><a href="../reference/abm_move.html">abm_move</a></span><span class="op">(</span>along <span class="op">=</span> <span class="st">"patches"</span>, to <span class="op">=</span> <span class="st">"random_neighbour"</span>, who <span class="op">=</span> <span class="st">"sheep"</span><span class="op">)</span>,</span>
-<span>  <span class="co"># what is on the cell I am standing on</span></span>
-<span>  <span class="fu"><a href="../reference/abm_neighbours.html">abm_neighbours</a></span><span class="op">(</span><span class="va">grass_here</span> <span class="op">~</span> <span class="fu"><a href="https://rdrr.io/r/base/any.html" class="external-link">any</a></span><span class="op">(</span><span class="va">grass</span><span class="op">)</span>,</span>
-<span>                 within <span class="op">=</span> <span class="va">.group</span> <span class="op">==</span> <span class="st">"patches"</span> <span class="op">&amp;</span> <span class="va">.id</span> <span class="op">==</span> <span class="va">own_.cell</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">energy</span> <span class="op">~</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/if_else.html" class="external-link">if_else</a></span><span class="op">(</span><span class="va">grass_here</span>, <span class="va">energy</span> <span class="op">+</span> <span class="fl">1</span>, <span class="va">energy</span> <span class="op">-</span> <span class="fl">1</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>  <span class="fu"><a href="../reference/abm_move.html">abm_move</a></span><span class="op">(</span>to <span class="op">=</span> <span class="st">"random_neighbour"</span>, who <span class="op">=</span> <span class="st">"sheep"</span><span class="op">)</span>,</span>
+<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">energy</span> <span class="op">~</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/if_else.html" class="external-link">if_else</a></span><span class="op">(</span><span class="va">cell_grass</span>, <span class="va">energy</span> <span class="op">+</span> <span class="fl">1</span>, <span class="va">energy</span> <span class="op">-</span> <span class="fl">1</span><span class="op">)</span>,</span>
+<span>            when <span class="op">=</span> <span class="va">.group</span> <span class="op">==</span> <span class="st">"sheep"</span><span class="op">)</span>,</span>
 <span>  <span class="co"># eat it</span></span>
-<span>  <span class="fu"><a href="../reference/abm_tell.html">abm_tell</a></span><span class="op">(</span><span class="va">grass</span> <span class="op">~</span> <span class="cn">FALSE</span>, to <span class="op">=</span> <span class="va">.cell</span>, when <span class="op">=</span> <span class="va">.group</span> <span class="op">==</span> <span class="st">"sheep"</span> <span class="op">&amp;</span> <span class="va">grass_here</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="../reference/abm_tell.html">abm_tell</a></span><span class="op">(</span><span class="va">grass</span> <span class="op">~</span> <span class="cn">FALSE</span>, to <span class="op">=</span> <span class="va">.cell</span>, when <span class="op">=</span> <span class="va">.group</span> <span class="op">==</span> <span class="st">"sheep"</span> <span class="op">&amp;</span> <span class="va">cell_grass</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">grazed</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">world</span>, <span class="va">graze_go</span>, ticks <span class="op">=</span> <span class="fl">10</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/subset.html" class="external-link">subset</a></span><span class="op">(</span><span class="va">grazed</span>, <span class="va">tick</span> <span class="op">==</span> <span class="fl">10</span> <span class="op">&amp;</span> <span class="va">.group</span> <span class="op">==</span> <span class="st">"sheep"</span>, select <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="va">.id</span>, <span class="va">.cell</span>, <span class="va">energy</span><span class="op">)</span><span class="op">)</span><span class="op">[</span><span class="fl">1</span><span class="op">:</span><span class="fl">5</span>, <span class="op">]</span></span>
-<span><span class="co">#&gt; <span style="color: #0000BB;">&lt;abm_result&gt;</span> 10 ticks, 5 distinct agents, 5 rows</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/subset.html" class="external-link">subset</a></span><span class="op">(</span><span class="va">grazed</span><span class="op">$</span><span class="va">agents</span>, <span class="va">tick</span> <span class="op">==</span> <span class="fl">10</span> <span class="op">&amp;</span> <span class="va">.group</span> <span class="op">==</span> <span class="st">"sheep"</span>, select <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="va">.id</span>, <span class="va">.cell</span>, <span class="va">energy</span><span class="op">)</span><span class="op">)</span><span class="op">[</span><span class="fl">1</span><span class="op">:</span><span class="fl">5</span>, <span class="op">]</span></span>
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 5 × 3</span></span></span>
 <span><span class="co">#&gt;     .id .cell energy</span></span>
 <span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>   101    49      6</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>   102    58      2</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>   103    87      0</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span>   104    48      8</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span>   105    57      2</span></span></code></pre></div>
-<p>Three things there are worth naming.
-<code>within = .id == own_.cell</code> is the co-location join, and an
-equality against an <code>own_</code> column is recognised and resolved
-as a hash join rather than by building every pair.
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>   101    41      8</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>   102    53      2</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>   103    23      4</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span>   104    46      6</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span>   105    90      6</span></span></code></pre></div>
+<p>Three things there are worth naming. <code>cell_&lt;col&gt;</code>
+reads the patch each mobile agent is standing on without a separate
+<code><a href="../reference/abm_neighbours.html">abm_neighbours()</a></code> lookup, and <code>when =</code> narrows
+<code><a href="../reference/abm_rules.html">abm_rules()</a></code> to just the rows that should change.
 <code>abm_tell(to = .cell)</code> writes into the patch the sheep is
-standing on — note that the right-hand side is evaluated in the
-<strong>sender’s</strong> row, so an additive deposit wants a mailbox
-column and <code>.resolve = "sum"</code> rather than reading the
-recipient’s value. And <code>abm_move(to = )</code> also takes
+standing on — use <code>.resolve = "add"</code> for additive deposits
+(<code>+=</code>) or <code>.resolve = "sum"</code> to replace with the
+sum of incoming messages. And <code>abm_move(to = )</code> also takes
+<code>"random_empty"</code>, <code>"random_cell"</code>,
 <code>uphill(&lt;expr&gt;)</code> / <code>downhill(&lt;expr&gt;)</code>
-to follow a gradient, plus <code>direction</code>, <code>range</code>,
-<code>axes_only</code> and <code>avoid_occupied</code> for the models
-that need them.</p>
+(with torus-aware <code>.dist</code> and scalar or per-agent
+<code>range</code>), <code>direction</code>, <code>when</code>,
+<code>axes_only</code>, <code>avoid_occupied</code>, and on continuous
+spaces <code>offset(dx, dy)</code> /
+<code>forward(by, heading)</code>.</p>
 <p>Results need no special handling: <code>.x</code>, <code>.y</code>
 and <code>.cell</code> are ordinary columns in the output tibble, so
 <code>filter(tick == t)</code> with
@@ -688,7 +720,7 @@ untouched:</p>
 <div class="sourceCode" id="cb29"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">a</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, seed <span class="op">=</span> <span class="fl">42</span><span class="op">)</span></span>
 <span><span class="va">b</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, seed <span class="op">=</span> <span class="fl">42</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/as.data.frame.html" class="external-link">as.data.frame</a></span><span class="op">(</span><span class="va">a</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.data.frame.html" class="external-link">as.data.frame</a></span><span class="op">(</span><span class="va">b</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/as.data.frame.html" class="external-link">as.data.frame</a></span><span class="op">(</span><span class="va">a</span><span class="op">$</span><span class="va">agents</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.data.frame.html" class="external-link">as.data.frame</a></span><span class="op">(</span><span class="va">b</span><span class="op">$</span><span class="va">agents</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
 <p>There is a sharp edge here worth knowing about.
 <code><a href="../reference/abm_run.html">abm_run()</a></code>‘s seed fixes the <em>run</em>, not the
@@ -702,7 +734,7 @@ built the same way can start from different populations:</p>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Random.html" class="external-link">set.seed</a></span><span class="op">(</span><span class="fl">1</span><span class="op">)</span>; <span class="va">one</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="fu">random_pop</span><span class="op">(</span><span class="op">)</span>, <span class="va">noop_go</span>, ticks <span class="op">=</span> <span class="fl">1</span>, seed <span class="op">=</span> <span class="fl">5</span><span class="op">)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Random.html" class="external-link">set.seed</a></span><span class="op">(</span><span class="fl">2</span><span class="op">)</span>; <span class="va">two</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="fu">random_pop</span><span class="op">(</span><span class="op">)</span>, <span class="va">noop_go</span>, ticks <span class="op">=</span> <span class="fl">1</span>, seed <span class="op">=</span> <span class="fl">5</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="va">one</span><span class="op">$</span><span class="va">x</span>, <span class="va">two</span><span class="op">$</span><span class="va">x</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="va">one</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">x</span>, <span class="va">two</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">x</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] FALSE</span></span></code></pre></div>
 <p>Seed both, and the whole experiment reproduces:</p>
 <div class="sourceCode" id="cb31"><pre class="downlit sourceCode r">
@@ -713,7 +745,7 @@ built the same way can start from different populations:</p>
 <span><span class="op">}</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Random.html" class="external-link">set.seed</a></span><span class="op">(</span><span class="fl">1</span><span class="op">)</span>; <span class="va">one</span> <span class="op">&lt;-</span> <span class="fu">experiment</span><span class="op">(</span><span class="op">)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Random.html" class="external-link">set.seed</a></span><span class="op">(</span><span class="fl">2</span><span class="op">)</span>; <span class="va">two</span> <span class="op">&lt;-</span> <span class="fu">experiment</span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="va">one</span><span class="op">$</span><span class="va">x</span>, <span class="va">two</span><span class="op">$</span><span class="va">x</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="va">one</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">x</span>, <span class="va">two</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">x</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
 <p>One further caveat: a seed fixes a run given a version of the
 package, not across versions. Reordering an internal random draw changes
@@ -730,10 +762,10 @@ that ends with fifty thousand agents has been keeping every one of them
 since the start. <code>record</code> says how much to keep:</p>
 <div class="sourceCode" id="cb32"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">sizes</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span></span>
-<span>  all      <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, record <span class="op">=</span> <span class="st">"all"</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  every_5  <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, record <span class="op">=</span> <span class="fl">5</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  final    <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, record <span class="op">=</span> <span class="st">"final"</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  globals  <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, record <span class="op">=</span> <span class="st">"globals"</span><span class="op">)</span><span class="op">)</span></span>
+<span>  all      <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, record <span class="op">=</span> <span class="st">"all"</span><span class="op">)</span><span class="op">$</span><span class="va">agents</span><span class="op">)</span>,</span>
+<span>  every_5  <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, record <span class="op">=</span> <span class="fl">5</span><span class="op">)</span><span class="op">$</span><span class="va">agents</span><span class="op">)</span>,</span>
+<span>  final    <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, record <span class="op">=</span> <span class="st">"final"</span><span class="op">)</span><span class="op">$</span><span class="va">agents</span><span class="op">)</span>,</span>
+<span>  globals  <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, record <span class="op">=</span> <span class="st">"globals"</span><span class="op">)</span><span class="op">$</span><span class="va">agents</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span><span class="va">sizes</span></span>
 <span><span class="co">#&gt;     all every_5   final globals </span></span>
@@ -767,22 +799,39 @@ of the transfer a global and it becomes something to sweep:</p>
 <span><span class="va">many</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy2</span>, <span class="va">go2</span>, ticks <span class="op">=</span> <span class="fl">200</span>, seed <span class="op">=</span> <span class="fl">1</span>, record <span class="op">=</span> <span class="st">"final"</span>,</span>
 <span>                params <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>step <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">5</span>, <span class="fl">10</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="va">many</span></span>
-<span><span class="co">#&gt; <span style="color: #0000BB;">&lt;abm_result&gt;</span> 3 runs, 200 ticks, 200 distinct agents, 600 rows, recording</span></span>
-<span><span class="co">#&gt; <span style="color: #0000BB;">"final"</span></span></span>
+<span><span class="co">#&gt; <span style="color: #0000BB;">&lt;abm_result&gt;</span> 3 runs, 200 ticks, 200 distinct agents, recording <span style="color: #0000BB;">"final"</span></span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; $agents</span></span>
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 600 × 7</span></span></span>
 <span><span class="co">#&gt;     .run  .rep  step  tick   .id .group money</span></span>
 <span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>     1     1     1   200     1 agents   108</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>     1     1     1   200     2 agents    76</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>     1     1     1   200     3 agents   108</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     1     1     1   200     4 agents   104</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     1     1     1   200     5 agents   116</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     1     1     1   200     6 agents    80</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     1     1     1   200     7 agents   128</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     1     1     1   200     8 agents    92</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     1     1     1   200     9 agents   100</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     1     1     1   200    10 agents    82</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 590 more rows</span></span></span></code></pre></div>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>     1     1     1   200     1 agents   102</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>     1     1     1   200     2 agents    78</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>     1     1     1   200     3 agents    78</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     1     1     1   200     4 agents    94</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     1     1     1   200     5 agents    94</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     1     1     1   200     6 agents   110</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     1     1     1   200     7 agents    90</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     1     1     1   200     8 agents   108</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     1     1     1   200     9 agents    92</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     1     1     1   200    10 agents    86</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 590 more rows</span></span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; $model</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 603 × 4</span></span></span>
+<span><span class="co">#&gt;     .run  .rep  step  tick</span></span>
+<span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>     1     1     1     0</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>     1     1     1     1</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>     1     1     1     2</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     1     1     1     3</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     1     1     1     4</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     1     1     1     5</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     1     1     1     6</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     1     1     1     7</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     1     1     1     8</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     1     1     1     9</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 593 more rows</span></span></span></code></pre></div>
 <p><code>measures</code> is how you get numbers out without keeping
 populations at all. Each one is a one-sided formula evaluated over the
 whole population once per tick, the way an <code><a href="../reference/abm_global.html">abm_global()</a></code>
@@ -794,26 +843,32 @@ right-hand side is:</p>
 <span>                 record   <span class="op">=</span> <span class="st">"globals"</span>,</span>
 <span>                 measures <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>spread <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/stats/sd.html" class="external-link">sd</a></span><span class="op">(</span><span class="va">money</span><span class="op">)</span>, broke <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">money</span> <span class="op">==</span> <span class="fl">0</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">final</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/subset.html" class="external-link">subset</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_measures.html">abm_measures</a></span><span class="op">(</span><span class="va">swept</span><span class="op">)</span>, <span class="va">tick</span> <span class="op">==</span> <span class="fl">200</span><span class="op">)</span></span>
+<span><span class="va">final</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/subset.html" class="external-link">subset</a></span><span class="op">(</span><span class="va">swept</span><span class="op">$</span><span class="va">model</span>, <span class="va">tick</span> <span class="op">==</span> <span class="fl">200</span><span class="op">)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/stats/aggregate.html" class="external-link">aggregate</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/cbind.html" class="external-link">cbind</a></span><span class="op">(</span><span class="va">spread</span>, <span class="va">broke</span><span class="op">)</span> <span class="op">~</span> <span class="va">step</span>, data <span class="op">=</span> <span class="va">final</span>, FUN <span class="op">=</span> <span class="va">mean</span><span class="op">)</span></span>
 <span><span class="co">#&gt;   step   spread broke</span></span>
-<span><span class="co">#&gt; 1    1 13.98040 0.000</span></span>
-<span><span class="co">#&gt; 2    5 62.03751 0.028</span></span>
-<span><span class="co">#&gt; 3   10 87.86888 0.040</span></span></code></pre></div>
+<span><span class="co">#&gt; 1    1 14.26208 0.000</span></span>
+<span><span class="co">#&gt; 2    5 61.70152 0.017</span></span>
+<span><span class="co">#&gt; 3   10 85.34154 0.055</span></span></code></pre></div>
 <p>Fifteen runs, and nothing kept but two numbers a tick. Writing those
 two summaries as <code><a href="../reference/abm_global.html">abm_global()</a></code> steps would have worked too,
 and would have been wrong in a way that is easy to miss: a global is
 model state, so every rule in the model could then read the spread of
-the wealth distribution. A measure goes to <code><a href="../reference/abm_measures.html">abm_measures()</a></code>
-and nowhere else.</p>
-<p>Two limits are worth knowing before you reach for this. A parameter
-is a global, so <code>n</code>, <code><a href="../reference/abm_network.html">abm_network()</a></code>’s
-<code>degree</code> and a lattice’s <code>dims</code> are out of reach —
-they are fixed when <code><a href="../reference/abm_setup.html">abm_setup()</a></code> builds the world, and
-sweeping one still means a world per value. And <code>reps</code>
-replicates the <em>run</em>, not the population: the starting columns
-were drawn when the world was built, so every replicate begins from the
-same agents and what differs is what the run itself draws.</p>
+the wealth distribution. A measure goes to its column of
+<code>swept$model</code> and nowhere else.</p>
+<p>Every run of a sweep or of <code>reps</code> builds its world again
+from what <code><a href="../reference/abm_setup.html">abm_setup()</a></code> was given, with that run’s parameters
+already in the globals, the way NetLogo’s BehaviorSpace reruns
+<code>setup</code>. So a starting column that reads a global follows the
+swept value, and <code>n</code>, <code><a href="../reference/abm_network.html">abm_network()</a></code>’s
+<code>degree</code> and <code><a href="../reference/abm_space.html">abm_space()</a></code>’s <code>dims</code> can
+be swept by naming a global in the <code><a href="../reference/abm_setup.html">abm_setup()</a></code> call
+(<code>abm_agents(n = N)</code> with
+<code>globals = list(N = 200)</code>). With
+<code>abm_setup(seed =)</code> every run starts from the same
+population, apart from what the parameters change; without it each run
+draws its own starting columns and random network. You can also pass
+<code>until = ~expr</code> to <code><a href="../reference/abm_run.html">abm_run()</a></code> to stop early as
+soon as a population/global condition holds.</p>
 </div>
 <div class="section level2">
 <h2 id="where-to-go-next">Where to go next<a class="anchor" aria-label="anchor" href="#where-to-go-next"></a>

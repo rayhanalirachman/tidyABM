@@ -103,7 +103,9 @@ moves the dollar.
 # 3. the run
 result <- abm_run(economy, go, ticks = 500, seed = 1)
 result
-#> <abm_result> 500 ticks, 500 distinct agents, 250500 rows
+#> <abm_result> 500 ticks, 500 distinct agents
+#> 
+#> $agents
 #> # A tibble: 250,500 × 4
 #>     tick   .id .group money
 #>    <int> <int> <chr>  <dbl>
@@ -118,23 +120,40 @@ result
 #>  9     0     9 agents   100
 #> 10     0    10 agents   100
 #> # ℹ 250,490 more rows
+#> 
+#> $model
+#> # A tibble: 501 × 1
+#>     tick
+#>    <int>
+#>  1     0
+#>  2     1
+#>  3     2
+#>  4     3
+#>  5     4
+#>  6     5
+#>  7     6
+#>  8     7
+#>  9     8
+#> 10     9
+#> # ℹ 491 more rows
 ```
 
-The result is one row per agent per tick. Tick 0 is the state
+`result$agents` is one row per agent per tick, and `result$model` one
+row per tick with every global and measure. Tick 0 is the state
 [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
 produced, before anything has run.
 
 ``` r
 
-start <- result$money[result$tick == 0]
-end   <- result$money[result$tick == 500]
+start <- result$agents$money[result$agents$tick == 0]
+end   <- result$agents$money[result$agents$tick == 500]
 
 c(total_start = sum(start), total_end = sum(end))
 #> total_start   total_end 
 #>       50000       50000
 round(summary(end))
 #>    Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
-#>      42      86     100     100     114     160
+#>      32      86     100     100     114     164
 ```
 
 Money is conserved, because no rule creates or destroys any. The spike
@@ -282,7 +301,7 @@ farol_go <- abm_go(
   abm_rules(go_today ~ last_attendance < threshold),
   abm_global(last_attendance ~ sum(go_today))
 )
-abm_run(elfarol, farol_go, ticks = 5, seed = 1) |> abm_globals()
+abm_run(elfarol, farol_go, ticks = 5, seed = 1)$model
 #> # A tibble: 6 × 2
 #>    tick last_attendance
 #>   <int>           <dbl>
@@ -317,10 +336,10 @@ rumour_go <- abm_go(
 
 r <- abm_run(rumour, rumour_go, ticks = 100, seed = 1)
 
-table(r$state[r$tick == 100])
+table(r$agents$state[r$agents$tick == 100])
 #> 
 #> ignorant  stifler 
-#>        8       92
+#>       11       89
 ```
 
 For a group, rules are evaluated group by group, so an aggregate inside
@@ -340,10 +359,10 @@ pgg_go <- abm_go(
 
 r <- abm_run(pgg, pgg_go, ticks = 10, seed = 1)
 
-table(r$payoff[r$tick == 10])
+table(r$agents$payoff[r$agents$tick == 10])
 #> 
-#> 0.5   1 1.5   2 
-#>  48  20  28   4
+#>   0 0.5   1 1.5 
+#>   4  24  52  20
 ```
 
 Grouping is also what makes randomness inside a rule behave: with a
@@ -366,7 +385,9 @@ swap <- abm_setup(agents = abm_agents(n = 3, a = 1, b = 2))
 swap_go <- abm_go(abm_rules(a ~ b, b ~ a))
 
 abm_run(swap, swap_go, ticks = 1)
-#> <abm_result> 1 tick, 3 distinct agents, 6 rows
+#> <abm_result> 1 tick, 3 distinct agents
+#> 
+#> $agents
 #> # A tibble: 6 × 5
 #>    tick   .id .group     a     b
 #>   <int> <int> <chr>  <dbl> <dbl>
@@ -376,6 +397,13 @@ abm_run(swap, swap_go, ticks = 1)
 #> 4     1     1 agents     2     1
 #> 5     1     2 agents     2     1
 #> 6     1     3 agents     2     1
+#> 
+#> $model
+#> # A tibble: 2 × 1
+#>    tick
+#>   <int>
+#> 1     0
+#> 2     1
 ```
 
 Sometimes that is wrong. If agents compete for a pool that gets *used
@@ -395,7 +423,7 @@ pot_go <- abm_go(abm_sequential(
 
 seq_run <- abm_run(pot, pot_go, ticks = 1, seed = 1)
 
-sum(seq_run$got[seq_run$tick == 1])  # exactly the 10 units that existed
+sum(seq_run$agents$got[seq_run$agents$tick == 1])  # exactly the 10 units that existed
 #> [1] 10
 ```
 
@@ -424,7 +452,7 @@ queue_go <- abm_go(abm_sequential(
 ))
 
 q <- abm_run(queue, queue_go, ticks = 1, seed = 1)
-sum(q$got[q$tick == 1 & q$place <= 10])   # the front of the queue, every time
+sum(q$agents$got[q$agents$tick == 1 & q$agents$place <= 10])   # the front of the queue, every time
 #> [1] 10
 ```
 
@@ -446,7 +474,7 @@ grow_go <- abm_go(
 )
 
 r <- abm_run(grow, grow_go, ticks = 1, seed = 1)
-unique(r$x[r$tick == 1])
+unique(r$agents$x[r$agents$tick == 1])
 #> [1] 4
 ```
 
@@ -476,7 +504,7 @@ town_go <- abm_go(
 )
 
 r <- abm_run(town, town_go, ticks = 1, seed = 1)
-table(r$richer[r$tick == 1], useNA = "ifany")
+table(r$agents$richer[r$agents$tick == 1], useNA = "ifany")
 #> 
 #>    0    1    2    3    4    5    6 <NA> 
 #>    9    9    8    5    2    4    2    1
@@ -497,7 +525,7 @@ crowd_go <- abm_go(
 )
 
 hk <- abm_run(crowd, crowd_go, ticks = 30)
-round(sort(unique(round(hk$opinion[hk$tick == 30], 4))), 3)
+round(sort(unique(round(hk$agents$opinion[hk$agents$tick == 30], 4))), 3)
 #> [1] 0.190 0.478 0.752
 ```
 
@@ -527,8 +555,8 @@ pairs_go <- abm_go(
 
 r <- abm_run(pairs, pairs_go, ticks = 1, seed = 1)
 # every meeting is counted by both of the agents in it, so the total is even
-sum(r$met[r$tick == 1], na.rm = TRUE)
-#> [1] 58
+sum(r$agents$met[r$agents$tick == 1], na.rm = TRUE)
+#> [1] 54
 ```
 
 `.each = "endpoint"` gives the two ends one draw each instead, read as
@@ -565,10 +593,10 @@ ethno_go <- abm_go(
 
 r <- abm_run(ethno, ethno_go, ticks = 20, seed = 1)
 
-table(r$tick)[c(1, 11, 21)]
+table(r$agents$tick)[c(1, 11, 21)]
 #> 
 #>   0  10  20 
-#> 100 106  73
+#> 100 105  74
 ```
 
 `cost` says what reproduction costs, as ordinary `column ~ expression`
@@ -587,49 +615,51 @@ seeds_go <- abm_go(
 )
 
 r <- abm_run(seeds, seeds_go, ticks = 1, seed = 1)
-table(r$tick)
+table(r$agents$tick)
 #> 
 #>  0  1 
-#> 10 31
+#> 10 29
 ```
 
 Each offspring is a row of its own before `inherit` is evaluated, so a
 mutation drawn there differs from sibling to sibling rather than being
 drawn once and copied.
 
-In a model with a network, a newborn is nowhere until `attach_via` puts
-it somewhere: an `abm_match(pair = "network")` spec that names who it
-attaches to, where `from = "parent"` is next to the agent it was cloned
-from and `from = "random_edge"` is degree-proportional. `links` says how
-many edges it arrives with, one by default. That default is worth
+In a model with a network, a newborn is nowhere until `attach` (or
+`attach_via` for custom `eligible` filters) puts it somewhere:
+`attach = "parent"` places it next to the agent it was cloned from,
+`attach = "random_edge"` is degree-proportional, and
+`attach = "neighbour"` attaches to a random existing node. `links` says
+how many edges it arrives with, one by default. That default is worth
 thinking about whenever agents also die, because a death prunes a full
 degree’s worth of edges and a one-edge birth puts back a single link,
-which erodes the network over a long run. With `from = "parent"`,
+which erodes the network over a long run. With `attach = "parent"`,
 `links` takes the parent and a sample of the parent’s own neighbours, so
 the newborn arrives in a neighbourhood rather than on the end of a
 single thread.
 
 ## Space
 
-A lattice **is a network**. `abm_network(type = "grid")` produces the
-same edge list every other network type produces, so patches are
-ordinary agents and everything that already reads a network —
+Spatial geometry lives in
+[`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md),
+separate from undirected social graphs in
+[`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md),
+so a model can have a discrete 1-D or 2-D grid, a continuous coordinate
+box (`type = "continuous"`), or both a space and a network at the same
+time (disambiguated with `via = "space"` or `via = "network"`).
+
+On a grid, the wired patch group gains `.x` and `.y` and **inherits its
+count** from `dims`, so it omits `n`. Every step that reads a topology —
 [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md),
 `abm_match(pair = "network")`,
-[`abm_link()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_link.md),
 [`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md)
-— works on a grid with no change. Nothing about the grammar is spatial;
-you just get coordinates to pivot on.
-
-The group the grid is wired to gains `.x` and `.y`, and **inherits its
-count** from `dims`, so it does not say `n`. That is a whole cellular
-automaton:
+— works on the grid directly. That is a whole cellular automaton:
 
 ``` r
 
 life <- abm_setup(
-  agents  = abm_agents(alive = ~seq_len(n) %in% (c(5, 6, 7) + 5 * 12)),
-  network = abm_network(type = "grid", dims = c(12, 12))
+  agents = abm_agents(alive = ~seq_len(n) %in% (c(5, 6, 7) + 5 * 12)),
+  space  = abm_space(type = "grid", dims = c(12, 12))
 )
 
 life_go <- abm_go(
@@ -638,8 +668,7 @@ life_go <- abm_go(
 )
 
 blinker <- abm_run(life, life_go, ticks = 2, seed = 1)
-subset(blinker, tick == 1 & alive, select = c(.x, .y))
-#> <abm_result> 2 ticks, 3 rows
+subset(blinker$agents, tick == 1 & alive, select = c(.x, .y))
 #> # A tibble: 3 × 2
 #>      .x    .y
 #>   <int> <int>
@@ -662,19 +691,20 @@ and [`sum()`](https://rdrr.io/r/base/sum.html) and
 `diagonals = FALSE` gives the 4-neighbour von Neumann lattice instead of
 the default 8-neighbour Moore one, and
 [`abm_grid()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_grid.md)
-is sugar for the group plus its network in one call. For a rule that
-needs an *ordered* neighbour — a 1-D cellular automaton reads (left,
-self, right) — `abm_neighbours(.where = )` picks out the single
+is sugar for the patch group plus its grid space in one call. For a rule
+that needs an *ordered* neighbour — a 1-D cellular automaton reads
+(left, self, right) — `abm_neighbours(.where = )` picks out the single
 neighbour in a named direction.
 
 ### Agents that are not patches
 
-`on =` wires one named group, and every other group is then standing
-*on* the lattice rather than being part of it: each gets a `.cell`
-holding a patch `.id`, with `.x` / `.y` kept in sync with it. Moving is
-writing that column, which is what
-[`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
-does.
+`on =` wires one named patch group (or omit `on` with explicit `n` on
+all groups for a patchless grid), and every other group stands *on* the
+grid: each gets a `.cell` holding its cell id, with `.x` / `.y` kept in
+sync. Mobile agents read their current patch’s columns directly as
+read-only `cell_<col>` and write back explicitly with
+`abm_tell(..., to = .cell)`. Moving updates `.cell` via
+[`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md).
 
 ``` r
 
@@ -683,43 +713,43 @@ world <- abm_setup(
     patches = abm_agents(grass = ~runif(n) < 0.5),
     sheep   = abm_agents(n = 20, energy = 10)
   ),
-  network = abm_network(type = "grid", dims = c(10, 10), on = "patches"),
+  space = abm_space(type = "grid", dims = c(10, 10), on = "patches"),
   seed = 1
 )
 
 graze_go <- abm_go(
-  abm_move(along = "patches", to = "random_neighbour", who = "sheep"),
-  # what is on the cell I am standing on
-  abm_neighbours(grass_here ~ any(grass),
-                 within = .group == "patches" & .id == own_.cell),
-  abm_rules(energy ~ if_else(grass_here, energy + 1, energy - 1)),
+  abm_move(to = "random_neighbour", who = "sheep"),
+  abm_rules(energy ~ if_else(cell_grass, energy + 1, energy - 1),
+            when = .group == "sheep"),
   # eat it
-  abm_tell(grass ~ FALSE, to = .cell, when = .group == "sheep" & grass_here)
+  abm_tell(grass ~ FALSE, to = .cell, when = .group == "sheep" & cell_grass)
 )
 
 grazed <- abm_run(world, graze_go, ticks = 10, seed = 1)
-subset(grazed, tick == 10 & .group == "sheep", select = c(.id, .cell, energy))[1:5, ]
-#> <abm_result> 10 ticks, 5 distinct agents, 5 rows
+subset(grazed$agents, tick == 10 & .group == "sheep", select = c(.id, .cell, energy))[1:5, ]
 #> # A tibble: 5 × 3
 #>     .id .cell energy
 #>   <int> <int>  <dbl>
-#> 1   101    49      6
-#> 2   102    58      2
-#> 3   103    87      0
-#> 4   104    48      8
-#> 5   105    57      2
+#> 1   101    41      8
+#> 2   102    53      2
+#> 3   103    23      4
+#> 4   104    46      6
+#> 5   105    90      6
 ```
 
-Three things there are worth naming. `within = .id == own_.cell` is the
-co-location join, and an equality against an `own_` column is recognised
-and resolved as a hash join rather than by building every pair.
-`abm_tell(to = .cell)` writes into the patch the sheep is standing on —
-note that the right-hand side is evaluated in the **sender’s** row, so
-an additive deposit wants a mailbox column and `.resolve = "sum"` rather
-than reading the recipient’s value. And `abm_move(to = )` also takes
-`uphill(<expr>)` / `downhill(<expr>)` to follow a gradient, plus
-`direction`, `range`, `axes_only` and `avoid_occupied` for the models
-that need them.
+Three things there are worth naming. `cell_<col>` reads the patch each
+mobile agent is standing on without a separate
+[`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md)
+lookup, and `when =` narrows
+[`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+to just the rows that should change. `abm_tell(to = .cell)` writes into
+the patch the sheep is standing on — use `.resolve = "add"` for additive
+deposits (`+=`) or `.resolve = "sum"` to replace with the sum of
+incoming messages. And `abm_move(to = )` also takes `"random_empty"`,
+`"random_cell"`, `uphill(<expr>)` / `downhill(<expr>)` (with torus-aware
+`.dist` and scalar or per-agent `range`), `direction`, `when`,
+`axes_only`, `avoid_occupied`, and on continuous spaces `offset(dx, dy)`
+/ `forward(by, heading)`.
 
 Results need no special handling: `.x`, `.y` and `.cell` are ordinary
 columns in the output tibble, so `filter(tick == t)` with
@@ -749,7 +779,7 @@ Two runs of the same model with the same seed are identical:
 
 a <- abm_run(economy, go, ticks = 20, seed = 42)
 b <- abm_run(economy, go, ticks = 20, seed = 42)
-identical(as.data.frame(a), as.data.frame(b))
+identical(as.data.frame(a$agents), as.data.frame(b$agents))
 #> [1] TRUE
 ```
 
@@ -770,7 +800,7 @@ noop_go <- abm_go(abm_rules(x ~ x))
 
 set.seed(1); one <- abm_run(random_pop(), noop_go, ticks = 1, seed = 5)
 set.seed(2); two <- abm_run(random_pop(), noop_go, ticks = 1, seed = 5)
-identical(one$x, two$x)
+identical(one$agents$x, two$agents$x)
 #> [1] FALSE
 ```
 
@@ -785,7 +815,7 @@ experiment <- function() {
 }
 set.seed(1); one <- experiment()
 set.seed(2); two <- experiment()
-identical(one$x, two$x)
+identical(one$agents$x, two$agents$x)
 #> [1] TRUE
 ```
 
@@ -806,10 +836,10 @@ much to keep:
 ``` r
 
 sizes <- c(
-  all      = nrow(abm_run(economy, go, ticks = 20, record = "all")),
-  every_5  = nrow(abm_run(economy, go, ticks = 20, record = 5)),
-  final    = nrow(abm_run(economy, go, ticks = 20, record = "final")),
-  globals  = nrow(abm_run(economy, go, ticks = 20, record = "globals"))
+  all      = nrow(abm_run(economy, go, ticks = 20, record = "all")$agents),
+  every_5  = nrow(abm_run(economy, go, ticks = 20, record = 5)$agents),
+  final    = nrow(abm_run(economy, go, ticks = 20, record = "final")$agents),
+  globals  = nrow(abm_run(economy, go, ticks = 20, record = "globals")$agents)
 )
 sizes
 #>     all every_5   final globals 
@@ -845,22 +875,39 @@ go2 <- abm_go(
 many <- abm_run(economy2, go2, ticks = 200, seed = 1, record = "final",
                 params = list(step = c(1, 5, 10)))
 many
-#> <abm_result> 3 runs, 200 ticks, 200 distinct agents, 600 rows, recording
-#> "final"
+#> <abm_result> 3 runs, 200 ticks, 200 distinct agents, recording "final"
+#> 
+#> $agents
 #> # A tibble: 600 × 7
 #>     .run  .rep  step  tick   .id .group money
 #>    <int> <int> <dbl> <int> <int> <chr>  <dbl>
-#>  1     1     1     1   200     1 agents   108
-#>  2     1     1     1   200     2 agents    76
-#>  3     1     1     1   200     3 agents   108
-#>  4     1     1     1   200     4 agents   104
-#>  5     1     1     1   200     5 agents   116
-#>  6     1     1     1   200     6 agents    80
-#>  7     1     1     1   200     7 agents   128
-#>  8     1     1     1   200     8 agents    92
-#>  9     1     1     1   200     9 agents   100
-#> 10     1     1     1   200    10 agents    82
+#>  1     1     1     1   200     1 agents   102
+#>  2     1     1     1   200     2 agents    78
+#>  3     1     1     1   200     3 agents    78
+#>  4     1     1     1   200     4 agents    94
+#>  5     1     1     1   200     5 agents    94
+#>  6     1     1     1   200     6 agents   110
+#>  7     1     1     1   200     7 agents    90
+#>  8     1     1     1   200     8 agents   108
+#>  9     1     1     1   200     9 agents    92
+#> 10     1     1     1   200    10 agents    86
 #> # ℹ 590 more rows
+#> 
+#> $model
+#> # A tibble: 603 × 4
+#>     .run  .rep  step  tick
+#>    <int> <int> <dbl> <int>
+#>  1     1     1     1     0
+#>  2     1     1     1     1
+#>  3     1     1     1     2
+#>  4     1     1     1     3
+#>  5     1     1     1     4
+#>  6     1     1     1     5
+#>  7     1     1     1     6
+#>  8     1     1     1     7
+#>  9     1     1     1     8
+#> 10     1     1     1     9
+#> # ℹ 593 more rows
 ```
 
 `measures` is how you get numbers out without keeping populations at
@@ -877,12 +924,12 @@ swept <- abm_run(economy2, go2, ticks = 200, seed = 1,
                  record   = "globals",
                  measures = list(spread = ~sd(money), broke = ~mean(money == 0)))
 
-final <- subset(abm_measures(swept), tick == 200)
+final <- subset(swept$model, tick == 200)
 aggregate(cbind(spread, broke) ~ step, data = final, FUN = mean)
 #>   step   spread broke
-#> 1    1 13.98040 0.000
-#> 2    5 62.03751 0.028
-#> 3   10 87.86888 0.040
+#> 1    1 14.26208 0.000
+#> 2    5 61.70152 0.017
+#> 3   10 85.34154 0.055
 ```
 
 Fifteen runs, and nothing kept but two numbers a tick. Writing those two
@@ -890,19 +937,26 @@ summaries as
 [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md)
 steps would have worked too, and would have been wrong in a way that is
 easy to miss: a global is model state, so every rule in the model could
-then read the spread of the wealth distribution. A measure goes to
-[`abm_measures()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_measures.md)
-and nowhere else.
+then read the spread of the wealth distribution. A measure goes to its
+column of `swept$model` and nowhere else.
 
-Two limits are worth knowing before you reach for this. A parameter is a
-global, so `n`,
-[`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)’s
-`degree` and a lattice’s `dims` are out of reach — they are fixed when
+Every run of a sweep or of `reps` builds its world again from what
 [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
-builds the world, and sweeping one still means a world per value. And
-`reps` replicates the *run*, not the population: the starting columns
-were drawn when the world was built, so every replicate begins from the
-same agents and what differs is what the run itself draws.
+was given, with that run’s parameters already in the globals, the way
+NetLogo’s BehaviorSpace reruns `setup`. So a starting column that reads
+a global follows the swept value, and `n`,
+[`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)’s
+`degree` and
+[`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)’s
+`dims` can be swept by naming a global in the
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+call (`abm_agents(n = N)` with `globals = list(N = 200)`). With
+`abm_setup(seed =)` every run starts from the same population, apart
+from what the parameters change; without it each run draws its own
+starting columns and random network. You can also pass `until = ~expr`
+to
+[`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
+to stop early as soon as a population/global condition holds.
 
 ## Where to go next
 

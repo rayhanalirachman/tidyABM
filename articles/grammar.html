@@ -40,6 +40,7 @@
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul>
 </li>
@@ -78,18 +79,21 @@ walkthrough.</p>
 <h2 id="three-statements">Three statements<a class="anchor" aria-label="anchor" href="#three-statements"></a>
 </h2>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">world</span>  <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span>agents <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">100</span>, money <span class="op">=</span> <span class="fl">100</span><span class="op">)</span>,   <span class="co"># 1. who</span></span>
-<span>                    network <span class="op">=</span> <span class="fu"><a href="../reference/abm_network.html">abm_network</a></span><span class="op">(</span>type <span class="op">=</span> <span class="st">"random"</span>, degree <span class="op">=</span> <span class="fl">4</span><span class="op">)</span>,</span>
-<span>                    globals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>price <span class="op">=</span> <span class="fl">1</span><span class="op">)</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span><span class="va">go</span>     <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_match.html">abm_match</a></span><span class="op">(</span><span class="va">...</span><span class="op">)</span>, <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">...</span><span class="op">)</span>, <span class="va">...</span><span class="op">)</span>            <span class="co"># 2. what happens each tick</span></span>
-<span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">world</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span>              <span class="co"># 3. run it</span></span></code></pre></div>
+<code class="sourceCode R"><span><span class="va">world</span>  <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span>agents  <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">100</span>, money <span class="op">=</span> <span class="fl">100</span><span class="op">)</span>,   <span class="co"># 1. who</span></span>
+<span>                    space   <span class="op">=</span> <span class="fu"><a href="../reference/abm_space.html">abm_space</a></span><span class="op">(</span>type <span class="op">=</span> <span class="st">"grid"</span>, dims <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">20</span>, <span class="fl">20</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>                    network <span class="op">=</span> <span class="fu"><a href="../reference/abm_network.html">abm_network</a></span><span class="op">(</span>type <span class="op">=</span> <span class="st">"regular"</span>, degree <span class="op">=</span> <span class="fl">4</span><span class="op">)</span>,</span>
+<span>                    globals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>price <span class="op">=</span> <span class="fl">1</span>, total <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">money</span><span class="op">)</span><span class="op">)</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
+<span><span class="va">go</span>     <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_match.html">abm_match</a></span><span class="op">(</span><span class="va">...</span><span class="op">)</span>, <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">...</span><span class="op">)</span>, <span class="va">...</span><span class="op">)</span>             <span class="co"># 2. what happens each tick</span></span>
+<span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">world</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, until <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/all.html" class="external-link">all</a></span><span class="op">(</span><span class="va">money</span> <span class="op">&gt;</span> <span class="fl">0</span><span class="op">)</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span>  <span class="co"># 3. run it</span></span></code></pre></div>
 <p><code><a href="../reference/abm_setup.html">abm_setup()</a></code> builds the world, <code><a href="../reference/abm_go.html">abm_go()</a></code>
-lists the tick’s steps in order, <code><a href="../reference/abm_run.html">abm_run()</a></code> replays them.
-Nothing else is called at top level: <code><a href="../reference/abm_agents.html">abm_agents()</a></code>,
-<code><a href="../reference/abm_network.html">abm_network()</a></code>, <code><a href="../reference/abm_grid.html">abm_grid()</a></code> and
-<code><a href="../reference/abm_relation.html">abm_relation()</a></code> are <em>specifications</em> handed to
-<code><a href="../reference/abm_setup.html">abm_setup()</a></code>, and every other <code>abm_*()</code> function
-is a <em>step</em> handed to <code><a href="../reference/abm_go.html">abm_go()</a></code>.</p>
+lists the tick’s steps in order (plain lists of steps are spliced
+automatically), and <code><a href="../reference/abm_run.html">abm_run()</a></code> replays them. Nothing else is
+called at top level: <code><a href="../reference/abm_agents.html">abm_agents()</a></code>,
+<code><a href="../reference/abm_space.html">abm_space()</a></code>, <code><a href="../reference/abm_network.html">abm_network()</a></code>,
+<code><a href="../reference/abm_grid.html">abm_grid()</a></code> and <code><a href="../reference/abm_relation.html">abm_relation()</a></code> are
+<em>specifications</em> handed to <code><a href="../reference/abm_setup.html">abm_setup()</a></code>, and every
+other <code>abm_*()</code> function is a <em>step</em> handed to
+<code><a href="../reference/abm_go.html">abm_go()</a></code>.</p>
 </div>
 <div class="section level2">
 <h2 id="declaring-the-world">Declaring the world<a class="anchor" aria-label="anchor" href="#declaring-the-world"></a>
@@ -110,34 +114,45 @@ is a <em>step</em> handed to <code><a href="../reference/abm_go.html">abm_go()</
 </tr>
 <tr class="even">
 <td><code>abm_agents(n = 100, x = ~runif(n))</code></td>
-<td>a one-sided formula, evaluated once, sees <code>n</code> (a number
-here) and earlier columns</td>
+<td>a one-sided formula, evaluated once, sees <code>n</code> (or
+<code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code>), earlier columns and plain <code>globals</code>
+</td>
 </tr>
 <tr class="odd">
+<td><code>abm_agents(n = 50, at = "unique")</code></td>
+<td>grid placement on distinct cells;
+<code>at = list(x = ~..., y = ~...)</code> in 2-D continuous space</td>
+</tr>
+<tr class="even">
 <td><code>list(buyers = abm_agents(...), sellers = abm_agents(...))</code></td>
 <td>several kinds; each row carries its kind in <code>.group</code>
 </td>
 </tr>
+<tr class="odd">
+<td><code>abm_space(type = "grid", dims = c(40, 40), on = "patches")</code></td>
+<td>1-D or 2-D discrete grid (omit <code>on</code> with explicit
+<code>n</code> for a patchless grid)</td>
+</tr>
 <tr class="even">
-<td><code>abm_network(type = "random", degree = 4)</code></td>
-<td>a fixed edge list; also <code>"poisson"</code>,
-<code>"scale_free"</code>, <code>"ring"</code>, <code>"complete"</code>,
-<code>"manual"</code>, <code>"empty"</code>
+<td><code>abm_space(type = "continuous", dims = c(100, 100), torus = c(TRUE, FALSE))</code></td>
+<td>continuous 1-D or 2-D coordinate box <code>[0, dims)</code>
 </td>
 </tr>
 <tr class="odd">
-<td><code>abm_network(type = "grid", dims = c(40, 40), on = "patches")</code></td>
-<td>a lattice <em>is</em> a network; the wired group gets
-<code>.x</code>, <code>.y</code> and omits <code>n</code>
-</td>
-</tr>
-<tr class="even">
 <td><code>abm_grid(dims = c(40, 40), alive = ~runif(n) &lt; 0.3)</code></td>
-<td>patches plus their grid, in one call</td>
+<td>patches plus their grid space, in one call</td>
+</tr>
+<tr class="even">
+<td><code>abm_network(type = "regular", degree = 4)</code></td>
+<td>a fixed undirected graph; also <code>"poisson"</code>,
+<code>"scale_free"</code>, <code>"ring"</code>, <code>"complete"</code>,
+<code>"manual"</code>, <code>"empty"</code> (<code>on =</code> for
+multi-group)</td>
 </tr>
 <tr class="odd">
-<td><code>globals = list(price = 1)</code></td>
-<td>values every rule can read; <code><a href="../reference/abm_global.html">abm_global()</a></code> writes
+<td><code>globals = list(price = 1, total = ~sum(money))</code></td>
+<td>values (or tick-0 formulas) every rule can read; plain values are
+readable in setup formulas too; <code><a href="../reference/abm_global.html">abm_global()</a></code> writes
 them</td>
 </tr>
 <tr class="even">
@@ -163,34 +178,41 @@ them</td>
 </tr></thead>
 <tbody>
 <tr class="odd">
-<td><code>abm_match(pair =)</code></td>
-<td>who meets whom this tick</td>
+<td><code>abm_match(pair =, ...)</code></td>
+<td>who meets whom this tick (optional child steps in <code>...</code>
+scope the match)</td>
 <td>
 <code>"random"</code>, <code>"one_of"</code>,
 <code>"opposite_group"</code>, <code>"nearest"</code>,
-<code>"network"</code>; <code>size</code>, <code>by</code>,
-<code>role</code>, <code>eligible</code>, <code>among</code>,
-<code>weight</code>, <code>cost</code>, <code>.by</code>
+<code>"network"</code>; <code>size</code>, <code>sides</code>,
+<code>coords</code>, <code>role</code>, <code>eligible</code>,
+<code>among</code>, <code>weight</code>, <code>cost</code>,
+<code>.by</code>
 </td>
 </tr>
 <tr class="even">
 <td><code>abm_rules(col ~ expr)</code></td>
 <td>update agent columns, all at once</td>
 <td>
-<code>.scope = "population"</code>, <code>.by = firm</code>
+<code>when</code>, <code>.scope = "population"</code>,
+<code>.by = firm</code>
 </td>
 </tr>
 <tr class="odd">
 <td><code>abm_sequential(col ~ expr)</code></td>
 <td>update agents one at a time; later agents see earlier writes</td>
-<td><code>.order = place</code></td>
+<td>
+<code>when</code>, <code>.order = place</code>,
+<code>.scope = "population"</code>
+</td>
 </tr>
 <tr class="even">
 <td><code>abm_neighbours(col ~ aggregate)</code></td>
 <td>summarise the agents around each agent</td>
 <td>
 <code>within = &lt;condition&gt;</code>,
-<code>.where = "north"</code>
+<code>.where = "north"</code>, <code>.default = 0</code>,
+<code>via = "space" \| "network"</code>
 </td>
 </tr>
 <tr class="odd">
@@ -198,7 +220,9 @@ them</td>
 <td>write into <em>another</em> agent’s row</td>
 <td>
 <code>to = .partner</code>, <code>to = "neighbours"</code>,
-<code>when</code>, <code>.resolve</code>, <code>.order</code>
+<code>to = .cell</code>, <code>when</code>,
+<code>.resolve = "add" \| "sum" \| ...</code>, <code>.order</code>,
+<code>via</code>
 </td>
 </tr>
 <tr class="even">
@@ -208,11 +232,15 @@ them</td>
 <code>.by = task</code> for a table of them</td>
 </tr>
 <tr class="odd">
-<td><code>abm_move(along =, to =)</code></td>
-<td>move an agent to another cell</td>
+<td><code>abm_move(to =)</code></td>
+<td>move an agent in grid or continuous space</td>
 <td>
-<code>"random_neighbour"</code>, <code>uphill(expr)</code>,
-<code>who</code>, <code>direction</code>
+<code>"random_neighbour"</code>, <code>"random_empty"</code>,
+<code>"random_cell"</code>, <code>uphill(expr)</code>,
+<code>offset(dx, dy)</code>, <code>forward(by, heading)</code>,
+<code>along</code>, <code>who</code>, <code>when</code>,
+<code>direction</code>, <code>range</code>, <code>axes_only</code>,
+<code>avoid_occupied</code>
 </td>
 </tr>
 <tr class="even">
@@ -226,20 +254,23 @@ them</td>
 <tr class="odd">
 <td><code>abm_draw(name ~ expr)</code></td>
 <td>attach a fresh value to every edge</td>
-<td><code>.each = "endpoint"</code></td>
+<td>
+<code>.each = "endpoint"</code>,
+<code>via = "space" \| "network"</code>
+</td>
 </tr>
 <tr class="even">
 <td><code>abm_pairs(via = "R", v ~ expr)</code></td>
 <td>update every pair of a relation</td>
-<td><code>.when</code></td>
+<td><code>when</code></td>
 </tr>
 <tr class="odd">
 <td><code>abm_birth(when =)</code></td>
 <td>clone agents</td>
 <td>
 <code>times</code>, <code>cost</code>, <code>inherit</code>,
-<code>attach_via</code>, <code>links</code>; or <code>n =</code> for
-strangers</td>
+<code>attach = "parent" \| "random_edge" \| "neighbour"</code>,
+<code>links</code>; or <code>n =, group =</code> for strangers</td>
 </tr>
 <tr class="even">
 <td><code>abm_death(when =)</code></td>
@@ -253,9 +284,11 @@ strangers</td>
 </tr>
 </tbody>
 </table>
-<p>A match stands until the next match or the end of the tick. Two
-matches in a row, or a tick ending on one, is an error at
-<code><a href="../reference/abm_go.html">abm_go()</a></code> time.</p>
+<p>A bare <code><a href="../reference/abm_match.html">abm_match()</a></code> stands until the next match or the
+end of the tick; two bare matches in a row, or a tick ending on one, is
+an error at <code><a href="../reference/abm_go.html">abm_go()</a></code> time. Passing child steps inside
+<code>abm_match(..., &lt;steps&gt;)</code> scopes the match to those
+steps and restores any outer match on exit.</p>
 </div>
 <div class="section level2">
 <h2 id="names-a-rule-can-use">Names a rule can use<a class="anchor" aria-label="anchor" href="#names-a-rule-can-use"></a>
@@ -287,15 +320,16 @@ matches in a row, or a tick ending on one, is an error at
 <td><code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code></td>
 <td>everywhere</td>
 <td>how many agents the rule is evaluated over: the pair, the group, the
-partition, or everybody. (In a setup formula it is the number
-<code>n</code>.)</td>
+<code>when =</code> subset, the partition, or everybody. (In setup
+formulas, both <code>n</code> and <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code> work.)</td>
 </tr>
 <tr class="even">
 <td>
-<code>.id</code>, <code>.group</code>
+<code>.id</code>, <code>.group</code>, <code>.tick</code>
 </td>
 <td>everywhere</td>
-<td>who the agent is and which kind; read-only</td>
+<td>who the agent is, which kind, and the current tick (<code>0L</code>
+at setup, <code>1L..ticks</code> during ticks); read-only</td>
 </tr>
 <tr class="odd">
 <td><code>partner_&lt;col&gt;</code></td>
@@ -315,6 +349,12 @@ left out</td>
 <td>which role the agent was given</td>
 </tr>
 <tr class="even">
+<td><code>.cost</code></td>
+<td>after <code>pair = "nearest"</code> (<code>size = 2</code>)</td>
+<td>the winning <code>cost =</code> value or Euclidean distance
+(<code>NA_real_</code> when unmatched)</td>
+</tr>
+<tr class="odd">
 <td><code>own_&lt;col&gt;</code></td>
 <td>
 <code>within =</code>, <code>cost =</code>, <code>among =</code>,
@@ -323,21 +363,35 @@ left out</td>
 <td>the <em>focal</em> agent’s column, while the candidate’s columns
 keep their names</td>
 </tr>
+<tr class="even">
+<td><code>.dist</code></td>
+<td>
+<code>within =</code>, <code>among =</code>, <code>cost =</code>,
+<code>weight =</code>, <code>uphill()</code>/<code>downhill()</code> on
+a space</td>
+<td>torus-aware Euclidean distance between focal and candidate
+(<code>.dist &lt;= r</code> uses cell bucketing)</td>
+</tr>
 <tr class="odd">
 <td>
 <code>.cell</code>, <code>.x</code>, <code>.y</code>
 </td>
-<td>on a lattice</td>
-<td>where the agent stands; a rule may write <code>.cell</code>, never
-<code>.x</code> / <code>.y</code>
-</td>
+<td>on a space</td>
+<td>where the agent stands; <code>.x</code> / <code>.y</code> are
+read-only (<code><a href="../reference/abm_move.html">abm_move()</a></code> updates them)</td>
 </tr>
 <tr class="even">
+<td><code>cell_&lt;col&gt;</code></td>
+<td>mobile agents on a grid with patches</td>
+<td>read-only columns of the patch the agent stands on (writes still go
+through <code>abm_tell(..., to = .cell)</code>)</td>
+</tr>
+<tr class="odd">
 <td><code>.key</code></td>
 <td><code>abm_global(.by =)</code></td>
 <td>the key being written</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>&lt;edge value&gt;</code></td>
 <td>
 <code><a href="../reference/abm_neighbours.html">abm_neighbours()</a></code> after <code><a href="../reference/abm_draw.html">abm_draw()</a></code>
@@ -345,7 +399,7 @@ keep their names</td>
 <td>the value drawn on the edge; <code>&lt;name&gt;_back</code> from the
 other end</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>
 <code>.R</code>, <code>R_v</code>, <code>R_v_back</code>
 </td>
@@ -353,7 +407,7 @@ other end</td>
 <td>whether the pair exists in relation <code>R</code>, and its value
 <code>v</code> each way</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>
 <code>from_&lt;col&gt;</code>, <code>to_&lt;col&gt;</code>
 </td>
@@ -362,7 +416,8 @@ other end</td>
 </tr>
 </tbody>
 </table>
-<p>Package-managed columns are dot-prefixed; yours never are.</p>
+<p>Package-managed columns are dot-prefixed (<code>cell_</code> is also
+reserved); yours never are.</p>
 </div>
 <div class="section level2">
 <h2 id="five-things-that-trip-people-up">Five things that trip people up<a class="anchor" aria-label="anchor" href="#five-things-that-trip-people-up"></a>
@@ -380,33 +435,35 @@ rule in one call reads the state at the start of the step, so
 result, use two calls, or <code><a href="../reference/abm_sequential.html">abm_sequential()</a></code>.</li>
 <li>
 <strong>A match decides who is written.</strong> After a match, a
-rule runs only for the agents that were paired; the rest keep their
-values. For a rule meant for everyone, say
-<code>.scope = "population"</code>. But if the match paired
-<em>nobody</em>, an <code><a href="../reference/abm_rules.html">abm_rules()</a></code> step writes every agent,
-with <code>NA</code> partner columns, so write
-<code>fed ~ !is.na(.partner)</code> rather than
-<code>fed ~ TRUE</code>.</li>
+rule runs only for the agents that were paired (and if the match paired
+<em>nobody</em>, nobody is written); the rest keep their values. For a
+rule meant for everyone, say <code>.scope = "population"</code>, or wrap
+the matched steps in a scoped <code>abm_match(..., &lt;steps&gt;)</code>
+block so the match ends automatically.</li>
 <li>
-<strong>Two seeds.</strong> <code>abm_setup(seed =)</code> fixes who
-the agents are (any <code>~runif(n)</code> column);
-<code>abm_run(seed =)</code> fixes what happens to them. A model with
-random starting columns needs both to reproduce.</li>
+<strong>Two seeds — and replicates of a stochastic world.</strong>
+<code>abm_setup(seed =)</code> fixes who the agents are (any
+<code>~runif(n)</code> column); <code>abm_run(seed =)</code> fixes what
+happens to them. <code>abm_run(..., reps = k)</code> builds the world
+again for every replicate: with a setup seed all <code>k</code> start
+from the same population, without one each draws its own starting
+columns and random network.</li>
 <li>
 <strong>A parameter is a global.</strong>
-<code>abm_run(params = list(price = c(1, 2)))</code> sweeps a global;
-<code>n</code>, <code>degree</code> and <code>dims</code> are fixed when
-the world is built, so sweeping one of those means one world per
-value.</li>
+<code>abm_run(params = list(price = c(1, 2)))</code> builds each run’s
+world with that value in the globals, so setup formulas follow it. To
+sweep <code>n</code>, <code>degree</code> or <code>dims</code>, make it
+a global and name it in the <code><a href="../reference/abm_setup.html">abm_setup()</a></code> call:
+<code>abm_agents(n = N)</code> with
+<code>globals = list(N = 100)</code>.</li>
 </ol>
 </div>
 <div class="section level2">
 <h2 id="reading-the-result">Reading the result<a class="anchor" aria-label="anchor" href="#reading-the-result"></a>
 </h2>
 <div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">result</span>                      <span class="co"># one row per agent per tick; tick 0 is the start</span></span>
-<span><span class="fu"><a href="../reference/abm_globals.html">abm_globals</a></span><span class="op">(</span><span class="va">result</span><span class="op">)</span>         <span class="co"># one row per tick</span></span>
-<span><span class="fu"><a href="../reference/abm_measures.html">abm_measures</a></span><span class="op">(</span><span class="va">result</span><span class="op">)</span>        <span class="co"># the `measures =` summaries, one row per tick</span></span>
+<code class="sourceCode R"><span><span class="va">result</span><span class="op">$</span><span class="va">agents</span>               <span class="co"># one row per agent per tick; tick 0 is the start</span></span>
+<span><span class="va">result</span><span class="op">$</span><span class="va">model</span>                <span class="co"># one row per tick: globals and `measures =`</span></span>
 <span><span class="fu"><a href="../reference/abm_edges.html">abm_edges</a></span><span class="op">(</span><span class="va">result</span><span class="op">)</span>           <span class="co"># the network at the end</span></span>
 <span><span class="fu"><a href="../reference/abm_relations.html">abm_relations</a></span><span class="op">(</span><span class="va">result</span><span class="op">)</span>       <span class="co"># the relations at the end</span></span>
 <span><span class="fu"><a href="../reference/abm_odd.html">abm_odd</a></span><span class="op">(</span><span class="va">world</span>, <span class="va">go</span>, <span class="va">ticks</span><span class="op">)</span>   <span class="co"># an ODD protocol skeleton read off the model</span></span></code></pre></div>

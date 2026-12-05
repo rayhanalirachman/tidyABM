@@ -11,7 +11,12 @@ what you need when agents compete for a shared resource that is
 ## Usage
 
 ``` r
-abm_sequential(..., .order = NULL)
+abm_sequential(
+  ...,
+  when = NULL,
+  .order = NULL,
+  .scope = c("match", "population")
+)
 ```
 
 ## Arguments
@@ -21,6 +26,11 @@ abm_sequential(..., .order = NULL)
   One or more `column ~ expression` rules. The left-hand side may name
   either an agent column or a global.
 
+- when:
+
+  Optional row-level filter condition; only matching agents run this
+  step.
+
 - .order:
 
   Optional expression, evaluated over the whole population, whose
@@ -29,6 +39,12 @@ abm_sequential(..., .order = NULL)
   arbitrary and wrong when it is part of the model: a queue at a
   counter, a sequential-service constraint, a fixed speaking order. `NA`
   sits the agent out of the step.
+
+- .scope:
+
+  `"match"` (the default) narrows the step to agents in the standing
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md);
+  `"population"` ignores any standing match and runs over all agents.
 
 ## Value
 

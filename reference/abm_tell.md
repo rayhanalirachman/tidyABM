@@ -19,8 +19,9 @@ abm_tell(
   ...,
   to,
   when = NULL,
-  .resolve = c("last", "first", "sum", "mean", "max", "min", "collect", "error"),
-  .order = NULL
+  .resolve = c("last", "first", "sum", "add", "mean", "max", "min", "collect", "error"),
+  .order = NULL,
+  via = NULL
 )
 ```
 
@@ -46,7 +47,9 @@ abm_tell(
 - .resolve:
 
   What to do when several senders write to the same recipient in one
-  step: `"last"` (an arbitrary one wins), `"first"`, `"sum"`, `"mean"`,
+  step: `"last"` (an arbitrary one wins), `"first"`, `"sum"` (replaces
+  the column with the sum of incoming messages), `"add"` (adds the sum
+  of incoming messages to the recipient's existing value), `"mean"`,
   `"max"`, `"min"`, `"collect"`, which hands the recipient a list of
   everything it was told, so the recipient's own rule decides what to
   make of them, or `"error"` to stop.
@@ -61,6 +64,11 @@ abm_tell(
   `.order = arrival` with `.resolve = "first"` is *the first person to
   reach the counter*, and `"collect"` hands the recipient its messages
   already in that order. `NA` sits the sender out of the step.
+
+- via:
+
+  For `to = "neighbours"`, optional `"space"` or `"network"` when a
+  model has both a spatial lattice and a social network.
 
 ## Value
 

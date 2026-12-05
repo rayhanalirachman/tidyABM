@@ -25,9 +25,9 @@ go <- abm_go(
 
 r <- abm_run(economy, go, ticks = 500, seed = 1)
 
-round(quantile(r$money[r$tick == 500]))
+round(quantile(r$agents$money[r$agents$tick == 500]))
 #>   0%  25%  50%  75% 100% 
-#>   42   86  100  114  160
+#>   32   86  100  114  164
 ```
 
 **What it introduced:** `role`. A transfer needs a direction, and the
@@ -54,7 +54,7 @@ go <- abm_go(
 
 r <- abm_run(elfarol, go, ticks = 20, seed = 2)
 
-abm_globals(r)$last_attendance
+r$model$last_attendance
 #>  [1]  60  44  88   0 100   0 100   0 100   0 100   0 100   0 100   0 100   0 100
 #> [20]   0 100
 ```
@@ -98,7 +98,7 @@ go <- abm_go(
 
 r <- abm_run(pd, go, ticks = 100, seed = 3)
 
-mean(r$strategy[r$tick == 100] == "cooperate")
+mean(r$agents$strategy[r$agents$tick == 100] == "cooperate")
 #> [1] 0
 ```
 
@@ -132,8 +132,8 @@ go <- abm_go(
 
 r <- abm_run(ethno, go, ticks = 30, seed = 4)
 
-as.integer(table(r$tick))[c(1, 11, 21, 31)]
-#> [1] 100  98  68   7
+as.integer(table(r$agents$tick))[c(1, 11, 21, 31)]
+#> [1] 100 103  70  18
 ```
 
 **What it introduced:**
@@ -174,10 +174,10 @@ go <- abm_go(
 
 r <- abm_run(rumour, go, ticks = 100, seed = 5)
 
-table(r$state[r$tick == 100])
+table(r$agents$state[r$agents$tick == 100])
 #> 
 #> ignorant  stifler 
-#>       12      188
+#>       31      169
 ```
 
 **What it introduced:** nothing new. Which was the point. Pairwise state
@@ -195,16 +195,15 @@ nearest neighbour is close enough.
 party <- abm_setup(agents = abm_agents(n = 200, opinion = ~runif(n, 0, 1)))
 
 go <- abm_go(
-  abm_match(pair = "nearest", by = opinion),
-  abm_rules(opinion ~ if_else(abs(opinion - partner_opinion) > 0.05,
-                              runif(1), opinion))
+  abm_match(pair = "nearest", coords = opinion),
+  abm_rules(opinion ~ if_else(.cost > 0.05, runif(1), opinion))
 )
 
 r <- abm_run(party, go, ticks = 100, seed = 6)
 
 mean_gap <- function(x) mean(diff(sort(x)))
-c(start = mean_gap(r$opinion[r$tick == 0]),
-  end   = mean_gap(r$opinion[r$tick == 100]))
+c(start = mean_gap(r$agents$opinion[r$agents$tick == 0]),
+  end   = mean_gap(r$agents$opinion[r$agents$tick == 100]))
 #>       start         end 
 #> 0.004968612 0.004968612
 ```
@@ -233,7 +232,7 @@ market <- abm_setup(agents = list(
 go <- abm_go(
   abm_rules(transacted ~ FALSE, deal_price ~ NA_real_),
 
-  abm_match(pair = "opposite_group", by = .group),
+  abm_match(pair = "opposite_group", sides = .group),
 
   abm_rules(
     transacted ~ case_when(
@@ -262,12 +261,12 @@ go <- abm_go(
 
 result <- abm_run(market, go, ticks = 50, seed = 123)
 
-deals <- result$deal_price[result$.group == "seller"]
+deals <- result$agents$deal_price[result$agents$.group == "seller"]
 round(c(trades = sum(!is.na(deals)),
         first  = deals[!is.na(deals)][1],
         last   = tail(deals[!is.na(deals)], 1)), 2)
 #> trades  first   last 
-#>     23     25     39
+#>   23.0   22.5   38.5
 ```
 
 ``` r
@@ -275,7 +274,7 @@ round(c(trades = sum(!is.na(deals)),
 library(dplyr)
 library(ggplot2)
 
-result |>
+result$agents |>
   filter(.group == "seller") |>
   select(tick, deal_price) |>
   ggplot(aes(x = tick, y = deal_price)) +
@@ -323,10 +322,10 @@ go <- abm_go(
 
 r <- abm_run(voter, go, ticks = 200, seed = 8)
 
-round(c(start = mean(r$opinion[r$tick == 0]),
-        end   = mean(r$opinion[r$tick == 200])), 2)
+round(c(start = mean(r$agents$opinion[r$agents$tick == 0]),
+        end   = mean(r$agents$opinion[r$agents$tick == 200])), 2)
 #> start   end 
-#>  0.53  0.72
+#>  0.53  0.34
 ```
 
 **What it introduced:**
@@ -351,10 +350,10 @@ go <- abm_go(
 
 r <- abm_run(pgg, go, ticks = 20, seed = 9)
 
-table(r$payoff[r$tick == 20])
+table(r$agents$payoff[r$agents$tick == 20])
 #> 
-#>   0 0.5   1 1.5 
-#>  16  16  32  36
+#>   0 0.5   1 1.5   2 
+#>   4  36  32  24   4
 ```
 
 **What it introduced:** `size`, generalising pairs to groups. Rules
@@ -386,7 +385,7 @@ go <- abm_go(
 
 r <- abm_run(ipd, go, ticks = 50, seed = 10)
 
-table(r$move[r$tick == 50])
+table(r$agents$move[r$agents$tick == 50])
 #> 
 #> cooperate 
 #>       100
@@ -410,7 +409,7 @@ pa <- abm_setup(
 )
 
 go <- abm_go(
-  abm_birth(n = 1, attach_via = abm_match(pair = "network", from = "random_edge"))
+  abm_birth(n = 1, attach = "random_edge")
 )
 
 r <- abm_run(pa, go, ticks = 300, seed = 11)
@@ -418,7 +417,7 @@ r <- abm_run(pa, go, ticks = 300, seed = 11)
 deg <- table(c(abm_edges(r)$from, abm_edges(r)$to))
 c(max_degree = max(deg), median_degree = median(deg))
 #>    max_degree median_degree 
-#>            36             1
+#>            42             1
 ```
 
 **What it introduced:** the only way the network changes during a run.
@@ -465,13 +464,13 @@ go <- abm_go(
 
 r <- abm_run(bankres, go, ticks = 100, seed = 13)
 
-round(tail(abm_globals(r), 3), 2)
+round(tail(r$model, 3), 2)
 #> # A tibble: 3 × 4
 #>    tick bank_deposits bank_loans bank_reserves
 #>   <dbl>         <dbl>      <dbl>         <dbl>
-#> 1    98         3245.       326.         -1.07
-#> 2    99         3251.       326.         -0.5 
-#> 3   100         3243.       326.         -1.27
+#> 1    98         3249.       327.         -1.75
+#> 2    99         3257.       327.         -0.92
+#> 3   100         3254.       327.         -1.26
 ```
 
 **What it introduced:**

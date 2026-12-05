@@ -9,7 +9,7 @@ would be inside
 ## Usage
 
 ``` r
-abm_rules(..., .scope = c("match", "population"), .by = NULL)
+abm_rules(..., when = NULL, .scope = c("match", "population"), .by = NULL)
 ```
 
 ## Arguments
@@ -21,6 +21,13 @@ abm_rules(..., .scope = c("match", "population"), .by = NULL)
   by a preceding
   [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md),
   `.role`, and anything visible where the rule was written.
+
+- when:
+
+  Optional row-level filter condition evaluated before the rules. Rows
+  where `when` is `FALSE` or `NA` are left unchanged, and
+  [`n()`](https://dplyr.tidyverse.org/reference/context.html) reflects
+  the filtered subset.
 
 - .scope:
 
@@ -72,35 +79,23 @@ ignoring the standing match.
 
 A match stands until the next one or until the tick ends, and it decides
 *who is written* as well as how the rules are grouped: an agent the
-match left out keeps the value it had, silently. That is the intended
-reading of "only the agents who met do this", and it is the wrong one
-for a rule that happens to sit after a match and is meant for everybody.
-When the pairing is partial or directional – `"one_of"`, `"network"`,
-`"nearest"`, or any mode under an `eligible` – say
-`.scope = "population"` on such a rule rather than relying on position.
-
-One case is different, and worth knowing before a population can go
-extinct or a tick can pass with nobody eligible. A match that ran and
-paired *nobody* does not narrow the step: every agent is written, and
-every `partner_<col>` and `.partner` is `NA`. So `fed ~ TRUE` after a
-match that found no prey feeds everyone, and `x ~ partner_x` sets every
-`x` to `NA`. Write such a rule so that it is correct with a missing
-partner – `fed ~ !is.na(.partner)`, or a
-[`case_when()`](https://dplyr.tidyverse.org/reference/case-and-replace-when.html)
-whose last branch keeps the old value – and it is correct on every tick.
-([`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md)
-differs here: after a match that paired nobody it writes nobody.)
+match left out keeps the value it had, silently. If a standing match
+paired *nobody*, an `abm_rules()` step with `.scope = "match"` (the
+default) writes nobody either, consistent with partial matches and
+[`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md).
+When a rule sits after a match and is meant for everybody, pass
+`.scope = "population"` (or scope the match to its own child steps with
+`abm_match(..., <steps>)`).
 
 Inside a rule,
 [`n()`](https://dplyr.tidyverse.org/reference/context.html) is the
 number of agents the rule is being evaluated over: the pair, the group,
-the `.by` partition or the whole population. It is a function here,
-where in an
-[`abm_agents()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_agents.md)
-setup formula `n` is a number. The bare
-[`n()`](https://dplyr.tidyverse.org/reference/context.html) and
+the `.by` partition, the `when =` subset, or the whole population. The
+bare [`n()`](https://dplyr.tidyverse.org/reference/context.html) and
 [`dplyr::n()`](https://dplyr.tidyverse.org/reference/context.html) mean
-the same thing.
+the same thing. Every rule also sees `.tick` (read-only integer tick
+number), `cell_<col>` (read-only columns of the patch a mobile agent
+stands on), and `.cost` after `abm_match(pair = "nearest", size = 2)`.
 
 Under a pairing of two, a rule also sees the pair's
 [`abm_relation()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relation.md)

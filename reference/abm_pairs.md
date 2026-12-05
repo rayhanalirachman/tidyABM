@@ -11,7 +11,7 @@ one write and nothing to keep aligned.
 ## Usage
 
 ``` r
-abm_pairs(via, ..., .when = NULL)
+abm_pairs(via, ..., when = NULL, .when = NULL)
 ```
 
 ## Arguments
@@ -24,10 +24,14 @@ abm_pairs(via, ..., .when = NULL)
 
   One or more `value ~ expr` rules.
 
-- .when:
+- when:
 
   Optional condition, evaluated per row; rows where it does not hold are
   left as they are.
+
+- .when:
+
+  Deprecated alias for `when`.
 
 ## Value
 
@@ -55,8 +59,8 @@ abm_pairs(via = "loans", balance ~ balance * 1.004)
 abm_pairs(via = "sellers", unmet ~ 0)
 #> <abm_pairs> via sellers
 #> • unmet ~ `0`
-abm_pairs(via = "loans", balance ~ 0, .when = to_bankrupt)
+abm_pairs(via = "loans", balance ~ 0, when = to_bankrupt)
 #> <abm_pairs> via loans
 #> • balance ~ `0`
-#> • .when = `to_bankrupt`
+#> • when = `to_bankrupt`
 ```

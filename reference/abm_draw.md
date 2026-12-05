@@ -12,7 +12,7 @@ own dice.
 ## Usage
 
 ``` r
-abm_draw(..., .each = c("edge", "endpoint"))
+abm_draw(..., .each = c("edge", "endpoint"), via = NULL)
 ```
 
 ## Arguments
@@ -26,6 +26,12 @@ abm_draw(..., .each = c("edge", "endpoint"))
   `"edge"` for one value per edge, shared by both endpoints;
   `"endpoint"` for one value per endpoint, read as `name` and
   `name_back`.
+
+- via:
+
+  Optional `"space"` or `"network"` when a model has both a spatial
+  lattice and a social network, selecting which edge table receives the
+  draw.
 
 ## Value
 

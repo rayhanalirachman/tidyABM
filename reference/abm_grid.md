@@ -3,11 +3,11 @@
 `abm_grid()` is sugar for a patch-heavy model. It desugars to an
 [`abm_agents()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_agents.md)
 group plus an
-[`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)
+[`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
 of `type = "grid"` wired to it, so the
 [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
 block is identical either way. Use the explicit two-line form instead
-when the network should be visible in the setup, or when another network
+when the space should be visible in the setup, or when another network
 sits alongside it.
 
 ## Usage
@@ -53,9 +53,9 @@ An `abm_grid` object, recognised by
 
 desugars to
 
-    agents  = list(patches = abm_agents(state = ~...)),
-    network = abm_network(type = "grid", dims = c(w, h),
-                          diagonals = FALSE, torus = FALSE, on = "patches")
+    agents = list(patches = abm_agents(state = ~...)),
+    space  = abm_space(type = "grid", dims = c(w, h),
+                       diagonals = FALSE, torus = FALSE, on = "patches")
 
 ## See also
 

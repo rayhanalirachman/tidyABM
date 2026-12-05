@@ -15,6 +15,8 @@ go) while keeping the interface idiomatic to the tidyverse.
 
 Useful links:
 
+- <https://rayhanalirachman.github.io/tidyABM/>
+
 - <https://github.com/rayhanalirachman/tidyABM>
 
 - Report bugs at <https://github.com/rayhanalirachman/tidyABM/issues>
@@ -26,3 +28,8 @@ Useful links:
 Authors:
 
 - Rayhan Ali Rachman <rayhanalirachman@gmail.com>
+
+Other contributors:
+
+- The authors of the dependency Rust crates (see inst/AUTHORS file for
+  details) \[contributor\]

@@ -25,6 +25,7 @@ it then use."><meta property="og:image" content="https://rayhanalirachman.github
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -53,8 +54,11 @@ it then use.</p>
     <h2 id="ref-usage">Usage<a class="anchor" aria-label="anchor" href="#ref-usage"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">abm_match</span><span class="op">(</span></span>
 <span>  pair <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"random"</span>, <span class="st">"one_of"</span>, <span class="st">"opposite_group"</span>, <span class="st">"nearest"</span>, <span class="st">"network"</span><span class="op">)</span>,</span>
+<span>  <span class="va">...</span>,</span>
 <span>  size <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  by <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  sides <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  coords <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  role <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  eligible <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  from <span class="op">=</span> <span class="cn">NULL</span>,</span>
@@ -73,9 +77,15 @@ it then use.</p>
 <dd><p>The pairing mode. <code>"random"</code> shuffles agents into groups of
 <code>size</code>; <code>"one_of"</code> gives each agent one partner drawn uniformly from the
 whole population; <code>"opposite_group"</code> pairs each agent with one from the
-other group named by <code>by</code>; <code>"nearest"</code> gives each agent its closest other
-agent in the space defined by <code>by</code>; <code>"network"</code> draws the partner from the
-agent's neighbours in the model's <code><a href="abm_network.html">abm_network()</a></code>.</p></dd>
+other group named by <code>sides</code> (or <code>by</code>); <code>"nearest"</code> gives each agent its
+closest other agent in the space defined by <code>coords</code> (or <code>by</code>); <code>"network"</code>
+draws the partner from the agent's neighbours in the model's <code><a href="abm_network.html">abm_network()</a></code>.</p></dd>
+
+
+<dt id="arg--">...<a class="anchor" aria-label="anchor" href="#arg--"></a></dt>
+<dd><p>Optional child steps scoped to this match. When supplied, the
+match is active for those steps and any outer standing match is restored
+afterwards.</p></dd>
 
 
 <dt id="arg-size">size<a class="anchor" aria-label="anchor" href="#arg-size"></a></dt>
@@ -84,10 +94,18 @@ agent's neighbours in the model's <code><a href="abm_network.html">abm_network()
 
 
 <dt id="arg-by">by<a class="anchor" aria-label="anchor" href="#arg-by"></a></dt>
-<dd><p>Column(s) defining the space or the split. For <code>"opposite_group"</code>
-a single column that takes exactly two values (use <code>.group</code> for a
-multi-group model); for <code>"nearest"</code> one or more numeric columns, compared by
-Euclidean distance.</p></dd>
+<dd><p>Deprecated alias for <code>sides</code> (in <code>"opposite_group"</code>) or <code>coords</code>
+(in <code>"nearest"</code>).</p></dd>
+
+
+<dt id="arg-sides">sides<a class="anchor" aria-label="anchor" href="#arg-sides"></a></dt>
+<dd><p>For <code>"opposite_group"</code>, a single column that takes at most two
+values defining the two sides (use <code>.group</code> for a multi-group model).</p></dd>
+
+
+<dt id="arg-coords">coords<a class="anchor" aria-label="anchor" href="#arg-coords"></a></dt>
+<dd><p>For <code>"nearest"</code>, one or more numeric columns compared by
+Euclidean distance (defaults to <code>.x</code> or <code>c(.x, .y)</code> on a continuous space).</p></dd>
 
 
 <dt id="arg-role">role<a class="anchor" aria-label="anchor" href="#arg-role"></a></dt>
@@ -159,7 +177,7 @@ what "noticed in proportion to its size" and preferential attachment as a
 only ever matched with agents sharing its value. This is
 <code><a href="abm_rules.html">abm_rules()</a></code>'s <code>.by</code> grouping applied to matching, and on a lattice
 <code>.by = .cell</code> is what makes every co-located interaction – predation,
-mating, combat – expressible: <code>abm_match(pair = "opposite_group", by = .group, .by = .cell)</code> gives each wolf one sheep from <em>its own cell</em>, and
+mating, combat – expressible: <code>abm_match(pair = "opposite_group", sides = .group, .by = .cell)</code> gives each wolf one sheep from <em>its own cell</em>, and
 never pairs one sheep with two wolves. <code>NA</code> sits an agent out.</p></dd>
 
 </dl></div>
@@ -174,14 +192,16 @@ never pairs one sheep with two wolves. <code>NA</code> sits an agent out.</p></d
 so <code>!is.na(.partner)</code> is "I met someone this tick";</p></li>
 <li><p>grouped-mutate semantics when <code>size &gt; 2</code>, so <code>sum(contribution)</code> inside a
 rule means "sum across this agent's group" and <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code> is its size;</p></li>
-<li><p><code>.role</code>, when <code>role</code> is supplied (<code>NA</code> otherwise).</p></li>
-</ul><p>Who an <code><a href="abm_rules.html">abm_rules()</a></code> step that follows is <em>written for</em> is decided by the
-match too: an agent it left out keeps its values, unless the match paired
-nobody at all, in which case every agent is written with <code>NA</code> partner
-columns (<code><a href="abm_sequential.html">abm_sequential()</a></code> then writes nobody). See <code><a href="abm_rules.html">abm_rules()</a></code> for the
-two cases and how to write a rule that is right in both.</p>
+<li><p><code>.role</code>, when <code>role</code> is supplied (<code>NA</code> otherwise);</p></li>
+<li><p><code>.cost</code>, after <code>pair = "nearest"</code> with <code>size = 2</code>: the winning <code>cost =</code>
+value or Euclidean distance (<code>NA_real_</code> when unmatched).</p></li>
+</ul><p>Who an <code><a href="abm_rules.html">abm_rules()</a></code> or <code><a href="abm_sequential.html">abm_sequential()</a></code> step that follows is <em>written for</em>
+is decided by the match too: an agent it left out keeps its values, and if
+the match paired nobody at all, <code>.scope = "match"</code> writes nobody. Pass child
+steps directly in <code>...</code> to scope the match to those steps only and restore
+any outer match on exit.</p>
 <p>Each <code>pair</code> mode uses a fixed set of the other arguments, and passing one
-that the chosen mode does not use is an error rather than being ignored:</p><table class="table table"><tr><td>mode</td><td>uses</td></tr><tr><td><code>"random"</code></td><td><code>size</code>, <code>role</code>, <code>eligible</code></td></tr><tr><td><code>"one_of"</code></td><td><code>role</code>, <code>eligible</code>, <code>among</code>, <code>weight</code></td></tr><tr><td><code>"opposite_group"</code></td><td><code>by</code>, <code>role</code>, <code>eligible</code></td></tr><tr><td><code>"nearest"</code></td><td><code>by</code> <em>or</em> <code>cost</code>, <code>size</code>, <code>eligible</code>, <code>among</code></td></tr><tr><td><code>"network"</code></td><td><code>from</code>, <code>eligible</code></td></tr></table><p><code>eligible</code> and <code>among</code> ask different questions, and the difference only has
+that the chosen mode does not use is an error rather than being ignored:</p><table class="table table"><tr><td>mode</td><td>uses</td></tr><tr><td><code>"random"</code></td><td><code>size</code>, <code>role</code>, <code>eligible</code></td></tr><tr><td><code>"one_of"</code></td><td><code>role</code>, <code>eligible</code>, <code>among</code>, <code>weight</code></td></tr><tr><td><code>"opposite_group"</code></td><td><code>sides</code> (or <code>by</code>), <code>role</code>, <code>eligible</code></td></tr><tr><td><code>"nearest"</code></td><td><code>coords</code> (or <code>by</code>) <em>or</em> <code>cost</code>, <code>size</code>, <code>eligible</code>, <code>among</code></td></tr><tr><td><code>"network"</code></td><td><code>from</code>, <code>eligible</code></td></tr></table><p><code>eligible</code> and <code>among</code> ask different questions, and the difference only has
 teeth in the directional modes. <code>eligible</code> says who <em>takes part</em>; <code>among</code>
 says who may be <em>picked</em>. A consumer choosing the nearest shop wants <code>among = .group == "shops"</code>, or it will find that the nearest agent to it is
 another consumer.</p>
@@ -209,10 +229,10 @@ a match leaves standing.</p></div>
 <span class="r-in"><span><span class="fu">abm_match</span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"random"</span>, size <span class="op">=</span> <span class="fl">4</span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_match&gt;</span> pair = <span style="color: #0000BB;">"random"</span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> size = 4</span>
-<span class="r-in"><span><span class="fu">abm_match</span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"nearest"</span>, by <span class="op">=</span> <span class="va">opinion</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="fu">abm_match</span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"nearest"</span>, coords <span class="op">=</span> <span class="va">opinion</span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_match&gt;</span> pair = <span style="color: #0000BB;">"nearest"</span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> by = `opinion`</span>
-<span class="r-in"><span><span class="fu">abm_match</span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"nearest"</span>, by <span class="op">=</span> <span class="va">position</span>, among <span class="op">=</span> <span class="va">.group</span> <span class="op">==</span> <span class="st">"shops"</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="fu">abm_match</span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"nearest"</span>, coords <span class="op">=</span> <span class="va">position</span>, among <span class="op">=</span> <span class="va">.group</span> <span class="op">==</span> <span class="st">"shops"</span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_match&gt;</span> pair = <span style="color: #0000BB;">"nearest"</span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> by = `position`</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> among = `.group == "shops"`</span>
@@ -232,9 +252,10 @@ a match leaves standing.</p></div>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_match&gt;</span> pair = <span style="color: #0000BB;">"random"</span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> role = <span style="color: #0000BB;">"giver"</span> and <span style="color: #0000BB;">"receiver"</span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span><span class="co"># one prey per predator, per cell</span></span></span>
-<span class="r-in"><span><span class="fu">abm_match</span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"opposite_group"</span>, by <span class="op">=</span> <span class="va">.group</span>, .by <span class="op">=</span> <span class="va">.cell</span>,</span></span>
-<span class="r-in"><span>          eligible <span class="op">=</span> <span class="va">.group</span> <span class="op"><a href="https://rdrr.io/r/base/match.html" class="external-link">%in%</a></span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"wolves"</span>, <span class="st">"sheep"</span><span class="op">)</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="co"># one prey per predator, per cell (scoped to its child steps)</span></span></span>
+<span class="r-in"><span><span class="fu">abm_match</span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"opposite_group"</span>, sides <span class="op">=</span> <span class="va">.group</span>, .by <span class="op">=</span> <span class="va">.cell</span>,</span></span>
+<span class="r-in"><span>          eligible <span class="op">=</span> <span class="va">.group</span> <span class="op"><a href="https://rdrr.io/r/base/match.html" class="external-link">%in%</a></span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"wolves"</span>, <span class="st">"sheep"</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>          <span class="fu"><a href="abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">energy</span> <span class="op">~</span> <span class="va">energy</span> <span class="op">+</span> <span class="fl">20</span>, when <span class="op">=</span> <span class="va">.group</span> <span class="op">==</span> <span class="st">"wolves"</span><span class="op">)</span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_match&gt;</span> pair = <span style="color: #0000BB;">"opposite_group"</span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> by = `.group`</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #00BBBB;">•</span> .by = `.cell`</span>

@@ -19,6 +19,8 @@ The specifications you hand to
 
 - [`abm_agents()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_agents.md)
   : Declare a group of agents
+- [`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
+  : Declare a spatial geometry for a model
 - [`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)
   : Declare a persistent network between agents
 - [`abm_grid()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_grid.md)
@@ -51,8 +53,11 @@ order, its neighbourhood, one other agent, the whole population.
 
 ## Steps: movement
 
-Where an agent is. A lattice is a network, an agent’s location is a
-patch id in `.cell`, and moving is writing that column.
+Where an agent is. Spatial geometry lives in
+[`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
+(discrete grids or continuous boxes), and
+[`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
+updates `.cell` or `.x` / `.y`.
 
 - [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
   : Move agents across a lattice
@@ -112,10 +117,6 @@ Replaying a block of the steps above within a single tick.
 
 ## Working with results
 
-- [`abm_globals()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_globals.md)
-  : Global values recorded during a run
-- [`abm_measures()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_measures.md)
-  : Measures recorded during a run
 - [`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md)
   : The network at the end of a run
 - [`abm_relations()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relations.md)

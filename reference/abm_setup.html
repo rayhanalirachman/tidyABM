@@ -29,6 +29,7 @@ shared globals. The result is the model argument of abm_run()."><meta property="
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -60,6 +61,7 @@ shared globals. The result is the <code>model</code> argument of <code><a href="
     <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">abm_setup</span><span class="op">(</span></span>
 <span>  <span class="va">agents</span>,</span>
 <span>  network <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  space <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  relations <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  globals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  seed <span class="op">=</span> <span class="cn">NULL</span></span>
@@ -85,6 +87,12 @@ materialised, so the wired group's formulas can read <code>.x</code> and <code>.
 count is inherited from <code>dims</code>.</p></dd>
 
 
+<dt id="arg-space">space<a class="anchor" aria-label="anchor" href="#arg-space"></a></dt>
+<dd><p>Optionally an <code><a href="abm_space.html">abm_space()</a></code> specification describing discrete
+grid or continuous coordinate geometry, separate from social connections in
+<code>network</code>.</p></dd>
+
+
 <dt id="arg-relations">relations<a class="anchor" aria-label="anchor" href="#arg-relations"></a></dt>
 <dd><p>Optional named list of <code><a href="abm_relation.html">abm_relation()</a></code> objects: directed,
 valued tables of agent pairs, for state that belongs to two agents
@@ -95,7 +103,16 @@ together. They sit alongside the network, which is unchanged. See
 <dt id="arg-globals">globals<a class="anchor" aria-label="anchor" href="#arg-globals"></a></dt>
 <dd><p>A named list of population-level values shared by every agent,
 for example <code>list(last_attendance = 60)</code>. Globals are readable inside every
-rule and are updated by <code><a href="abm_global.html">abm_global()</a></code>.</p></dd>
+rule and are updated by <code><a href="abm_global.html">abm_global()</a></code>. Plain values are also readable in
+setup formulas (see <code><a href="abm_agents.html">abm_agents()</a></code>), and in the arguments written inside
+this call, so <code>abm_agents(n = N)</code> or <code>abm_network("ring", degree = k)</code> reads
+a global <code>N</code> or <code>k</code> – there, unlike in a formula, only when no R variable
+of that name is in scope. A sweep or replicates in <code><a href="abm_run.html">abm_run()</a></code> build the
+world again from these arguments, with the run's <code>params</code> already in the
+globals, so the starting population follows a swept global. Everything
+else setup read (R variables, the functions it called) is kept as it was
+when <code>abm_setup()</code> was called, so changing or removing a variable later
+does not change a rebuilt world.</p></dd>
 
 
 <dt id="arg-seed">seed<a class="anchor" aria-label="anchor" href="#arg-seed"></a></dt>
@@ -103,7 +120,9 @@ rule and are updated by <code><a href="abm_global.html">abm_global()</a></code>.
 starting population is reproducible independently of the run. Note that this
 and <code><a href="abm_run.html">abm_run()</a></code>'s <code>seed</code> do different jobs: this one fixes <em>who the agents
 are</em>, <code><a href="abm_run.html">abm_run()</a></code>'s fixes <em>what happens to them</em>. A model whose columns are
-drawn at random needs both to be reproducible end to end.</p></dd>
+drawn at random needs both to be reproducible end to end. Every world
+<code><a href="abm_run.html">abm_run()</a></code> rebuilds for a sweep or replicates uses it too, so they all
+start from the same population except for what the parameters change.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -136,7 +155,9 @@ the group name <code>"agents"</code>.</p>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="fu"><a href="abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">10</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></span>
-<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_result&gt;</span> 10 ticks, 500 distinct agents, 5500 rows</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_result&gt;</span> 10 ticks, 500 distinct agents</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $agents</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 5,500 × 4</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     tick   .id .group money</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
@@ -151,6 +172,22 @@ the group name <code>"agents"</code>.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>     0     9 agents   100</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>     0    10 agents   100</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 5,490 more rows</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $model</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 11 × 1</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     tick</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>     0</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>     1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>     2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>     3</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>     4</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>     5</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>     6</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>     7</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>     8</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>     9</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">11</span>    10</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

@@ -19,6 +19,7 @@ and stores the starting values of any shared globals. The result is the
 abm_setup(
   agents,
   network = NULL,
+  space = NULL,
   relations = NULL,
   globals = list(),
   seed = NULL
@@ -48,6 +49,13 @@ abm_setup(
   the agent columns are materialised, so the wired group's formulas can
   read `.x` and `.y` and its count is inherited from `dims`.
 
+- space:
+
+  Optionally an
+  [`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
+  specification describing discrete grid or continuous coordinate
+  geometry, separate from social connections in `network`.
+
 - relations:
 
   Optional named list of
@@ -64,6 +72,18 @@ abm_setup(
   example `list(last_attendance = 60)`. Globals are readable inside
   every rule and are updated by
   [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md).
+  Plain values are also readable in setup formulas (see
+  [`abm_agents()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_agents.md)),
+  and in the arguments written inside this call, so `abm_agents(n = N)`
+  or `abm_network("ring", degree = k)` reads a global `N` or `k` –
+  there, unlike in a formula, only when no R variable of that name is in
+  scope. A sweep or replicates in
+  [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
+  build the world again from these arguments, with the run's `params`
+  already in the globals, so the starting population follows a swept
+  global. Everything else setup read (R variables, the functions it
+  called) is kept as it was when `abm_setup()` was called, so changing
+  or removing a variable later does not change a rebuilt world.
 
 - seed:
 
@@ -74,7 +94,10 @@ abm_setup(
   `seed` do different jobs: this one fixes *who the agents are*,
   [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)'s
   fixes *what happens to them*. A model whose columns are drawn at
-  random needs both to be reproducible end to end.
+  random needs both to be reproducible end to end. Every world
+  [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
+  rebuilds for a sweep or replicates uses it too, so they all start from
+  the same population except for what the parameters change.
 
 ## Value
 
@@ -106,7 +129,9 @@ go <- abm_go(
 )
 
 abm_run(economy, go, ticks = 10, seed = 1)
-#> <abm_result> 10 ticks, 500 distinct agents, 5500 rows
+#> <abm_result> 10 ticks, 500 distinct agents
+#> 
+#> $agents
 #> # A tibble: 5,500 × 4
 #>     tick   .id .group money
 #>    <int> <int> <chr>  <dbl>
@@ -121,4 +146,20 @@ abm_run(economy, go, ticks = 10, seed = 1)
 #>  9     0     9 agents   100
 #> 10     0    10 agents   100
 #> # ℹ 5,490 more rows
+#> 
+#> $model
+#> # A tibble: 11 × 1
+#>     tick
+#>    <int>
+#>  1     0
+#>  2     1
+#>  3     2
+#>  4     3
+#>  5     4
+#>  6     5
+#>  7     6
+#>  8     7
+#>  9     8
+#> 10     9
+#> 11    10
 ```

@@ -27,6 +27,7 @@ and records the whole population after every tick."><meta property="og:image" co
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/grammar.html">The grammar on one page</a></li>
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
+    <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -62,10 +63,11 @@ and records the whole population after every tick.</p>
 <span>  reps <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  measures <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  checks <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  until <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  seed <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  record <span class="op">=</span> <span class="st">"all"</span>,</span>
 <span>  progress <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  cores <span class="op">=</span> <span class="fl">1</span></span>
+<span>  cores <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -74,8 +76,9 @@ and records the whole population after every tick.</p>
 
 
 <dl><dt id="arg-model">model<a class="anchor" aria-label="anchor" href="#arg-model"></a></dt>
-<dd><p>An <code>abm_model</code> from <code><a href="abm_setup.html">abm_setup()</a></code>, or a function that builds one
-from a run's <code>params</code> and is called once per run. See <em>A world per run</em>.</p></dd>
+<dd><p>An <code>abm_model</code> from <code><a href="abm_setup.html">abm_setup()</a></code>, built again for every run of
+a sweep or replicates, or a function that builds one from a run's <code>params</code>
+and is called once per run. See <em>A world per run</em>.</p></dd>
 
 
 <dt id="arg-go">go<a class="anchor" aria-label="anchor" href="#arg-go"></a></dt>
@@ -94,13 +97,14 @@ way a non-scalar global is written into the log. See <em>Many runs</em> below.</
 
 
 <dt id="arg-reps">reps<a class="anchor" aria-label="anchor" href="#arg-reps"></a></dt>
-<dd><p>Number of replicates of each parameter combination. Replicates
-differ in what the run draws, not in the population they start from.</p></dd>
+<dd><p>Number of replicates of each parameter combination. Each builds
+its world again: with <code><a href="abm_setup.html">abm_setup()</a></code>'s <code>seed</code> they start from the same
+population and differ in what the run draws; without it they draw their own.</p></dd>
 
 
 <dt id="arg-measures">measures<a class="anchor" aria-label="anchor" href="#arg-measures"></a></dt>
 <dd><p>Optional named list of one-sided formulas, each evaluated over
-the whole population once per tick and recorded with <code><a href="abm_measures.html">abm_measures()</a></code>. A
+the whole population once per tick and recorded as a column of <code>$model</code>. A
 measure cannot be read by any step. See <em>Measures</em> below.</p></dd>
 
 
@@ -108,6 +112,13 @@ measure cannot be read by any step. See <em>Measures</em> below.</p></dd>
 <dd><p>Optional named list of one-sided formulas, evaluated like
 <code>measures</code> at tick 0 and after every tick, each of which must return a
 single <code>TRUE</code>. The first that does not stops the run. See <em>Checks</em> below.</p></dd>
+
+
+<dt id="arg-until">until<a class="anchor" aria-label="anchor" href="#arg-until"></a></dt>
+<dd><p>Optional one-sided formula evaluated after each tick over the
+whole population (with globals and <code>.tick</code> in scope). When it evaluates to
+<code>TRUE</code>, the run stops early at that tick, keeping the stopping tick in the
+recorded output.</p></dd>
 
 
 <dt id="arg-seed">seed<a class="anchor" aria-label="anchor" href="#arg-seed"></a></dt>
@@ -121,8 +132,9 @@ the details above on why a random starting population also needs
 <dt id="arg-record">record<a class="anchor" aria-label="anchor" href="#arg-record"></a></dt>
 <dd><p>Which ticks' populations to keep. <code>"all"</code> (the default) keeps
 every one; a positive whole number keeps every <code>record</code>-th tick, plus tick 0
-and the last; <code>"final"</code> keeps only the last; <code>"globals"</code> keeps none. Globals
-are recorded every tick whatever this says, since they are one row each. A
+and the last; <code>"final"</code> keeps only the last; <code>"globals"</code> keeps none, leaving
+<code>$agents</code> without rows. <code>$model</code> is recorded every tick whatever this says,
+since it is one row each. A
 model whose population grows needs this: recording every agent of every tick
 is what makes such a run die of memory rather than merely take a while. It
 applies to each run, so its cost multiplies by how many there are.</p></dd>
@@ -138,27 +150,40 @@ never turns up in a rendered page. <code>TRUE</code> forces it on from the first
 
 
 <dt id="arg-cores">cores<a class="anchor" aria-label="anchor" href="#arg-cores"></a></dt>
-<dd><p>How many CPU cores share the runs: a whole number, or <code>"max"</code>
-for all of them. Each run is forked into its own process with
-<code><a href="https://rdrr.io/r/parallel/mclapply.html" class="external-link">parallel::mclapply()</a></code>, and the result is identical to <code>cores = 1</code> (the
-default). Windows cannot fork, so there it always runs on one core, and a
-parallel sweep shows no progress bar.</p></dd>
+<dd><p>How many CPU cores share the runs of a sweep (<code>params =</code> or
+<code>reps =</code>): <code>NULL</code> (the default), a whole number, or <code>"max"</code> for all of
+them. One run always uses one core. The result is identical whatever the
+number, and the runs' warnings, messages and first error arrive in run
+order, once the workers are done. Anything else a rule does outside the
+model, such as assigning to a variable of yours, stays in the worker
+process. With a progress bar the runs go out in batches of about half a
+second, and the bar moves after each.</p>
+<p><code>NULL</code> takes the option <code>tidyABM.cores</code>, else <code>mc.cores</code>, else two. Without
+either option it is one core on Windows and in an R GUI such as RStudio
+(where forking is unsafe). Use <code>cores = 1</code> inside workers of your own.</p>
+<p>Each worker is forked with <code><a href="https://rdrr.io/r/parallel/mclapply.html" class="external-link">parallel::mclapply()</a></code> and holds its own memory.
+Windows cannot fork: there the runs go to a pool of R sessions started for
+the sweep (<code><a href="https://rdrr.io/r/parallel/makeCluster.html" class="external-link">parallel::makePSOCKcluster()</a></code>), each with the caller's attached
+packages, <code>tidyABM</code> options and global workspace, which costs a second or
+two to start.</p></dd>
 
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>An <code>abm_result</code>: a tibble of one row per agent per tick, carrying
-the run's globals, measures and final network as attributes. With several
-agent groups the tibble holds the union of their columns, so a column one
-group does not have is <code>NA</code> on the other group's rows.</p>
+    <p>An <code>abm_result</code> holding two tibbles. <code>$agents</code> has one row per agent
+per recorded tick; with several agent groups it holds the union of their
+columns, so a column one group does not have is <code>NA</code> on the other group's
+rows. <code>$model</code> has one row per tick and one column per global and measure;
+a global that is not a single value is a list column. The final network and
+relations are read with <code><a href="abm_edges.html">abm_edges()</a></code> and <code><a href="abm_relations.html">abm_relations()</a></code>.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
-    <p>The result is one long tibble, <code>tick</code>, <code>.id</code>, <code>.group</code>, then every agent
-column, which is what you want for plotting and summarising. Tick 0 is the
-state produced by <code><a href="abm_setup.html">abm_setup()</a></code>, before any step has run, so a run of <code>n</code>
-ticks returns <code>n + 1</code> snapshots. Global values are recorded alongside and
-are available with <code><a href="abm_globals.html">abm_globals()</a></code>.</p>
+    <p>The result holds two tables, which is what you want for plotting and
+summarising. <code>$agents</code> is one long tibble, <code>tick</code>, <code>.id</code>, <code>.group</code>, then
+every agent column. <code>$model</code> is one row per tick: every global and every
+measure. Tick 0 is the state produced by <code><a href="abm_setup.html">abm_setup()</a></code>, before any step has
+run, so a run of <code>n</code> ticks returns <code>n + 1</code> snapshots.</p>
 <p>Agent-based models are stochastic, so <code>seed</code> is a first-class argument
 rather than something to arrange yourself: it makes the run reproducible
 without touching the global random state.</p>
@@ -185,39 +210,55 @@ every combination of them. <code>reps</code> repeats each of those combinations.
 <p></p><div class="sourceCode r"><pre><code><span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">m</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">500</span>, params <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>d <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">0.1</span>, <span class="fl">0.2</span>, <span class="fl">0.3</span><span class="op">)</span><span class="op">)</span>, reps <span class="op">=</span> <span class="fl">20</span>,</span>
 <span>        seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></code></pre><p></p></div>
 <p>is sixty runs. Their results come back stacked into one <code>abm_result</code>, with
-<code>.run</code>, <code>.rep</code> and one column per parameter in front of the ordinary columns,
-and <code><a href="abm_globals.html">abm_globals()</a></code>, <code><a href="abm_measures.html">abm_measures()</a></code> and <code><a href="abm_edges.html">abm_edges()</a></code> carry the same
-identifying columns. A single run is left exactly as it was: no <code>.run</code>, no
-<code>.rep</code>, and the same columns the function has always returned.</p>
-<p>A parameter is a global, and only a global. <code>n</code>, <code><a href="abm_network.html">abm_network()</a></code>'s <code>degree</code>
-and a lattice's <code>dims</code> are fixed when <code><a href="abm_setup.html">abm_setup()</a></code> builds the world, so
-sweeping one of those still means one world per value.</p>
-<p><code>reps</code> replicates the <em>run</em>, not the population. <code>abm_run()</code> is handed a world
-that has already been built, so a starting column drawn with <code>~runif(n)</code> was
-drawn once, before this function saw it, and every replicate begins from that
-same population. What varies across replicates is everything the run itself
-draws – who is matched with whom, which agent acts first, what a rule
-samples. That includes a random network: a <code>"poisson"</code>, <code>"random"</code> or
-<code>"scale_free"</code> graph is built once, by <code><a href="abm_setup.html">abm_setup()</a></code>, and shared by every
-replicate.A world per run</p>
-<p>To vary the starting population and the network too, hand <code>abm_run()</code> a
-<em>function</em> that builds the world instead of the world itself. It is called
-once per run, with that run's <code>params</code> as its arguments, under the run's
-seed, so <code>seed</code> reproduces the worlds as well as the runs. Because the
-parameters are arguments, <code>n</code>, <code>degree</code> and <code>dims</code> can be swept here, which
-they cannot when <code>model</code> is a built world.</p>
-<p></p><div class="sourceCode r"><pre><code><span><span class="va">world</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">net</span>, <span class="va">qo</span><span class="op">)</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span></span>
-<span>  agents  <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">441</span>, income <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="va">n</span>, <span class="fl">0</span>, <span class="fl">100</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  network <span class="op">=</span> <span class="fu"><a href="../reference/abm_network.html">abm_network</a></span><span class="op">(</span><span class="va">net</span>, degree <span class="op">=</span> <span class="fl">4</span><span class="op">)</span>,</span>
-<span>  globals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>qo <span class="op">=</span> <span class="va">qo</span><span class="op">)</span><span class="op">)</span></span>
+<code>.run</code>, <code>.rep</code> and one column per parameter in front of the ordinary columns
+of <code>$agents</code> and <code>$model</code>, and <code><a href="abm_edges.html">abm_edges()</a></code> and <code><a href="abm_relations.html">abm_relations()</a></code> carry the
+same identifying columns. A single run has no <code>.run</code> or <code>.rep</code>.</p>
+<p>A parameter is a global, and only a global. To sweep <code>n</code>, <code><a href="abm_network.html">abm_network()</a></code>'s
+<code>degree</code> or a space's <code>dims</code>, make it a global and name it where
+<code><a href="abm_setup.html">abm_setup()</a></code> is called: <code>abm_agents(n = N)</code> with <code>globals = list(N = 500)</code>.
+Such an argument reads an R variable of the same name if there is one, so
+sweeping a name it read that way is an error rather than a sweep that changes
+nothing in setup.A world per run</p>
+<p>A sweep or replicates build every run's world again from what
+<code><a href="abm_setup.html">abm_setup()</a></code> was given, as NetLogo's BehaviorSpace reruns <code>setup</code>, Mesa's
+<code>batch_run</code> constructs a new model and Agents.jl's <code>paramscan</code> calls the
+initializer again. The run's parameters are already in the globals while the
+world is built, so a starting column such as <code>sick = ~seq_len(n) &lt;= p0 * n</code>,
+a formula global, <code>n</code>, <code>degree</code> and <code>dims</code> all follow a swept value. Every
+other value setup read, an R variable or a function it called, is the one
+it had when <code><a href="abm_setup.html">abm_setup()</a></code> was called, so a world rebuilt here is the world a
+single run starts from even if those variables changed since.</p>
+<p>If <code><a href="abm_setup.html">abm_setup()</a></code> was given a <code>seed</code>, every world is built with it, so every
+run starts from the same population except for what the parameters change,
+and replicates differ only in what the run draws. Without one, each run
+draws its own world, starting columns and random network included, from the
+run's seed, so <code>seed</code> here reproduces the worlds as well as the runs. A
+single run (no <code>params</code>, <code>reps = 1</code>) is handed the world as it was built, and
+so is a sweep under a setup seed of globals the setup never reads, since
+rebuilding it would give the same world. A world changed by hand after
+<code><a href="abm_setup.html">abm_setup()</a></code> (<code>m$globals$x &lt;- 1</code>) is an error where it would be rebuilt,
+since rebuilding it would lose the change.</p>
+<p><code>model</code> can also be a <em>function</em> that builds the world. It is called once
+per run, with that run's <code>params</code> as its arguments, under the run's seed,
+which is the way to build or change a world in steps <code><a href="abm_setup.html">abm_setup()</a></code>'s
+arguments cannot express.</p>
+<p></p><div class="sourceCode r"><pre><code><span><span class="va">world</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">net</span>, <span class="va">qo</span><span class="op">)</span> <span class="op">{</span></span>
+<span>  <span class="va">m</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span>agents  <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">441</span>, income <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="va">n</span>, <span class="fl">0</span>, <span class="fl">100</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>                 network <span class="op">=</span> <span class="fu"><a href="../reference/abm_network.html">abm_network</a></span><span class="op">(</span><span class="va">net</span>, degree <span class="op">=</span> <span class="fl">4</span><span class="op">)</span>,</span>
+<span>                 globals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>qo <span class="op">=</span> <span class="va">qo</span><span class="op">)</span><span class="op">)</span></span>
+<span>  <span class="va">m</span><span class="op">$</span><span class="va">groups</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">income</span><span class="op">[</span><span class="fl">1</span><span class="op">]</span> <span class="op">&lt;-</span> <span class="fl">1000</span>  <span class="co"># one rich agent, placed by hand</span></span>
+<span>  <span class="va">m</span></span>
+<span><span class="op">}</span></span>
 <span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">world</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">40</span>, reps <span class="op">=</span> <span class="fl">25</span>, seed <span class="op">=</span> <span class="fl">1</span>, record <span class="op">=</span> <span class="st">"globals"</span>,</span>
 <span>        params <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>net <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"random"</span>, <span class="st">"ring"</span>, <span class="st">"scale_free"</span><span class="op">)</span>,</span>
 <span>                      qo <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">0.02</span>, <span class="fl">0.1</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></code></pre><p></p></div>
-<p>The run draws from a stream that continues after the world's, not from the
-same seed again, so a rule's random numbers are independent of the setup's.
-A function given a single run gets <code>seed</code> for the world, and the run uses a
-seed derived from it, which is not <code>seed</code>: a model pinned to a number with a
-built world will not return that number if it is rebuilt as a function.</p>
+<p>A world drawn from the run's seed, by a function or by a rebuild without a
+setup seed, leaves the run a stream that continues after the world's, not
+the same seed again, so a rule's random numbers are independent of the
+setup's. A function given a single run gets <code>seed</code> for the world, and the run
+uses a seed derived from it, which is not <code>seed</code>: a model pinned to a number
+with a built world will not return that number if it is rebuilt as a
+function, nor as a one-value sweep without a setup seed.</p>
     </div>
     <div class="section level2">
     <h2 id="measures">Measures<a class="anchor" aria-label="anchor" href="#measures"></a></h2>
@@ -232,11 +273,11 @@ population size – and must collapse to one value.</p>
 <span>        measures <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>gini <span class="op">=</span> <span class="op">~</span><span class="fu">gini</span><span class="op">(</span><span class="va">money</span><span class="op">)</span>, broke <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">money</span> <span class="op">==</span> <span class="fl">0</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></code></pre><p></p></div>
 <p>A measure is an observation, not model state, and the difference is not
 cosmetic: writing the same summary with <code><a href="abm_global.html">abm_global()</a></code> would put it where
-every rule in the model can read it. A measure is written to the table
-<code><a href="abm_measures.html">abm_measures()</a></code> returns and to nowhere else, so nothing in the model can see
-it. Together with <code>record = "globals"</code> this is what makes a sweep affordable:
-the whole trajectory of every run, at a few thousand rows rather than a few
-million.</p>
+every rule in the model can read it. A measure is written to its column of
+<code>$model</code> and to nowhere else, so nothing in the model can see it. A measure
+cannot share a name with a global or a parameter. Together with
+<code>record = "globals"</code> this is what makes a sweep affordable: the whole
+trajectory of every run, at a few thousand rows rather than a few million.</p>
     </div>
     <div class="section level2">
     <h2 id="checks">Checks<a class="anchor" aria-label="anchor" href="#checks"></a></h2>
@@ -269,7 +310,9 @@ seed it ran on: a single run with that seed and those <code>params</code> reprod
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu">abm_run</span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">10</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">result</span></span></span>
-<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_result&gt;</span> 10 ticks, 50 distinct agents, 550 rows</span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> <span style="color: #0000BB;">&lt;abm_result&gt;</span> 10 ticks, 50 distinct agents</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $agents</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 550 × 4</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     tick   .id .group money</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
@@ -284,12 +327,28 @@ seed it ran on: a single run with that seed and those <code>params</code> reprod
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>     0     9 agents   100</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>     0    10 agents   100</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 540 more rows</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> $model</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 11 × 1</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     tick</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>     0</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 2</span>     1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 3</span>     2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>     3</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>     4</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>     5</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>     6</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>     7</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>     8</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>     9</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">11</span>    10</span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="co"># ten replicates, summarised as they go and keeping no populations</span></span></span>
 <span class="r-in"><span><span class="va">many</span> <span class="op">&lt;-</span> <span class="fu">abm_run</span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">10</span>, reps <span class="op">=</span> <span class="fl">10</span>, seed <span class="op">=</span> <span class="fl">1</span>,</span></span>
 <span class="r-in"><span>                record <span class="op">=</span> <span class="st">"globals"</span>,</span></span>
 <span class="r-in"><span>                measures <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>richest <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max</a></span><span class="op">(</span><span class="va">money</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="fu"><a href="abm_measures.html">abm_measures</a></span><span class="op">(</span><span class="va">many</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="va">many</span><span class="op">$</span><span class="va">model</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 110 × 4</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     .run  .rep  tick richest</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
@@ -299,8 +358,8 @@ seed it ran on: a single run with that seed and those <code>params</code> reprod
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 4</span>     1     1     3     103</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 5</span>     1     1     4     104</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 6</span>     1     1     5     105</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>     1     1     6     106</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>     1     1     7     107</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 7</span>     1     1     6     104</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>     1     1     7     105</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>     1     1     8     106</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>     1     1     9     107</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 100 more rows</span></span>

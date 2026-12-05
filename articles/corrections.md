@@ -178,60 +178,60 @@ someone of a different one. That makes four types.
 
 ``` r
 
-COST <- 0.01; BENEFIT <- 0.03; BASE_PTR <- 0.12; DEATH <- 0.10; CAPACITY <- 800
+ethnocentrism <- function(local = TRUE, seed = 1, ticks = 400) {
+  setup <- abm_setup(
+    agents  = abm_agents(n = 400,
+                         tag      = ~sample(c("red", "blue"), n, replace = TRUE),
+                         coop_in  = ~sample(c(TRUE, FALSE), n, replace = TRUE),
+                         coop_out = ~sample(c(TRUE, FALSE), n, replace = TRUE),
+                         ptr      = ~base_ptr),
+    network = abm_network(type = "random", degree = 4),
+    globals = list(cost = 0.01, benefit = 0.03, base_ptr = 0.12,
+                   death_rate = 0.10, capacity = 800),
+    seed    = seed)
 
-random_traits <- list(
-  tag      ~ sample(c("red", "blue"), n(), replace = TRUE),
-  coop_in  ~ sample(c(TRUE, FALSE),   n(), replace = TRUE),
-  coop_out ~ sample(c(TRUE, FALSE),   n(), replace = TRUE)
-)
+  go <- abm_go(
+    abm_match(pair = "network"),
+    abm_rules(give ~ if_else(partner_tag == tag, coop_in, coop_out)),
+    abm_rules(ptr ~ base_ptr - cost * give + benefit * partner_give),
+    # the only difference between the two conditions: where a newborn is put
+    abm_birth(when = runif(n()) < ptr, links = 4,
+              attach = if (local) "parent" else "neighbour"),
+    abm_death(when = runif(n()) <
+                death_rate + 0.25 * pmax(0, (n() - capacity) / capacity)),
+    # immigrants with random traits
+    abm_birth(n = 8, links = 4, attach = "neighbour", inherit = list(
+      tag      ~ sample(c("red", "blue"), n(), replace = TRUE),
+      coop_in  ~ sample(c(TRUE, FALSE),   n(), replace = TRUE),
+      coop_out ~ sample(c(TRUE, FALSE),   n(), replace = TRUE)))
+  )
 
-start_pop <- function(network = NULL) {
-  abm_setup(
-    agents = abm_agents(
-      n = 400,
-      tag      = ~sample(c("red", "blue"), n, replace = TRUE),
-      coop_in  = ~sample(c(TRUE, FALSE), n, replace = TRUE),
-      coop_out = ~sample(c(TRUE, FALSE), n, replace = TRUE),
-      ptr      = BASE_PTR),
-    network = network,
-    seed    = 1)
+  abm_run(setup, go, ticks = ticks, seed = seed)
 }
 
-label <- function(r) {
-  dplyr::mutate(r, type = case_when(
-    coop_in & !coop_out ~ "ethnocentric",
-    coop_in &  coop_out ~ "altruist",
-   !coop_in & !coop_out ~ "egoist",
-    TRUE                ~ "traitor"))
-}
-shares <- function(r, t) {
-  x <- label(r); x <- x$type[x$tick == t]
-  round(sort(table(x) / length(x), decreasing = TRUE), 3)
+shares <- function(result, t) {
+  d <- result$agents[result$agents$tick == t, ]
+  type <- ifelse(d$coop_in & d$coop_out, "altruist",
+          ifelse(d$coop_in & !d$coop_out, "ethnocentric",
+          ifelse(!d$coop_in & d$coop_out, "traitor", "egoist")))
+  round(sort(table(type) / length(type), decreasing = TRUE), 3)
 }
 ```
 
-Even with conditional strategies, a well-mixed population does not
-produce ethnocentrism. Everyone meets a random stranger, so the tag
-carries no information, and the cheapest strategy wins:
+Even with conditional strategies, the population does not produce
+ethnocentrism if a newborn is placed away from its parent
+(`local = FALSE`: next to a random neighbour of a random agent).
+Neighbours are then not kin, the tag carries no information about who
+will cooperate, and the cheapest strategy wins:
 
 ``` r
 
-well_mixed_go <- abm_go(
-  abm_match(pair = "random"),
-  abm_rules(give ~ if_else(partner_tag == tag, coop_in, coop_out)),
-  abm_rules(ptr ~ BASE_PTR - COST * give + BENEFIT * partner_give),
-  abm_birth(when = runif(n()) < ptr),
-  abm_death(when = runif(n()) < DEATH + 0.25 * pmax(0, (n() - CAPACITY) / CAPACITY)),
-  abm_birth(n = 8, inherit = random_traits)
-)
+mixed <- ethnocentrism(local = FALSE)
 
-mixed <- abm_run(start_pop(), well_mixed_go, ticks = 400, seed = 1)
-
-shares(mixed$agents, 400)
-#> x
-#>       egoist ethnocentric      traitor     altruist 
-#>        0.333        0.271        0.250        0.145
+shares(mixed, 400)
+#> type
+#>       egoist      traitor ethnocentric     altruist 
+#>        0.481        0.225        0.194        0.100
 ```
 
 Egoists, at half the population. This is not a failure. It is Hammond
@@ -243,44 +243,33 @@ so that “same tag” actually predicts “will cooperate with me”.
 That is what the model needs, and it took two arguments the package did
 not have. `attach_via` could put a newborn next to a random agent or a
 well-connected one, but not next to its own parent, which
-`from = "parent"` fixed. And a newborn got exactly one edge, which is
+`attach = "parent"` fixed. And a newborn got exactly one edge, which is
 not a place in a neighbourhood but a leaf hanging off one; `links` gives
-it the degree the model means. Both births below take four links, the
-degree the population starts with.
+it the degree the model means. Both births take four links, the degree
+the population starts with. The only change between the two runs is the
+`attach` of the first birth.
 
 ``` r
 
-local_go <- abm_go(
-  abm_match(pair = "network"),
-  abm_rules(give ~ if_else(partner_tag == tag, coop_in, coop_out)),
-  abm_rules(ptr ~ BASE_PTR - COST * give + BENEFIT * partner_give),
-  abm_birth(when = runif(n()) < ptr, links = 4, attach = "parent"),
-  abm_death(when = runif(n()) < DEATH + 0.25 * pmax(0, (n() - CAPACITY) / CAPACITY)),
-  abm_birth(n = 8, links = 4, inherit = random_traits, attach = "neighbour")
-)
+local <- ethnocentrism(local = TRUE)
 
-local <- abm_run(start_pop(abm_network(type = "random", degree = 4)), local_go,
-                 ticks = 400, seed = 1)
-
-shares(local$agents, 400)
-#> x
+shares(local, 400)
+#> type
 #> ethnocentric     altruist       egoist      traitor 
 #>        0.399        0.317        0.173        0.111
 ```
 
-Egoists collapse, from about half the population to about an eighth, and
-the two strategies that cooperate with their own kind take three
+Egoists collapse, from about half the population to about a sixth, and
+the two strategies that cooperate with their own kind take almost three
 quarters of it between them. That is the paper’s result and it
-replicates: over five population draws egoists average 0.37 well mixed
-and 0.15 locally.
+replicates: over five population draws egoists average 0.38 with random
+placement and 0.15 locally.
 
-Which of the two in-group strategies leads is a weaker claim than the
-vignette used to make. Ethnocentrics average 0.37 against altruists’
-0.33 across those five draws, but they lead in only two of them, and
-this seed is one where the altruists are marginally ahead. The reason is
-visible in the network: clustering this strong means out-group
-encounters are rare, and a strategy that pays a cost to refuse them
-saves little by doing so.
+Which of the two in-group strategies leads is a weaker claim.
+Ethnocentrics average 0.40 against altruists’ 0.31 across those five
+draws and lead in four of them. The margin is small because clustering
+this strong makes out-group encounters rare, and a strategy that pays a
+cost to refuse them saves little by doing so.
 
 ``` r
 
@@ -292,7 +281,7 @@ mean(tags[as.character(edges$from)] == tags[as.character(edges$to)], na.rm = TRU
 ```
 
 Around 0.5 would mean neighbours are random with respect to tag. What
-you get is around 0.84: local reproduction has sorted the population
+you get is around 0.85: local reproduction has sorted the population
 into same-tag neighbourhoods, and that is the whole mechanism.
 
 ### What one edge per newborn was doing
@@ -302,16 +291,16 @@ model runs perfectly well without it and reports a *better* number.
 
 With one edge per newborn, deaths prune four edges and births replace
 one. The 4-regular graph the run starts on is gone within twenty-five
-ticks. Over five draws it ends at a mean degree of 0.97, with 27% of the
+ticks. Over five draws it ends at a mean degree of 0.92, with 29% of the
 population joined to nobody at all and sitting out every match. What is
-left is a forest of parent-child pairs, and 0.955 of those edges join
+left is a forest of parent-child pairs, and 0.954 of those edges join
 agents of the same tag, which is close to 1 for the trivial reason that
 most of them are a parent and its own child.
 
-With `links = 4` the network is a network: mean degree 3.3, 5% isolated,
-and a same-tag share of 0.85 that describes neighbourhoods rather than
-kinship dyads. The strategy shares barely move, 0.39 ethnocentrics
-against 0.37, which is the good outcome: the mechanism was real, and the
+With `links = 4` the network is a network: mean degree 3.4, 5% isolated,
+and a same-tag share of 0.87 that describes neighbourhoods rather than
+kinship dyads. The strategy shares move little, 0.40 ethnocentrics
+against 0.35, which is the good outcome: the mechanism was real, and the
 eroded network was overstating the evidence for it.
 
 ## What to take from this
@@ -327,9 +316,9 @@ the description, and the compressed version still runs.
 
 El Farol needed no change to the package. Ethnocentrism needed two
 arguments, and both were the same missing idea: a newborn has to arrive
-*somewhere*. `from = "parent"` says where, and `links` says how much of
-a neighbourhood it gets when it lands. Without the first there is no kin
-structure. Without the second the kin structure eats the network.
+*somewhere*. `attach = "parent"` says where, and `links` says how much
+of a neighbourhood it gets when it lands. Without the first there is no
+kin structure. Without the second the kin structure eats the network.
 
 There is a third thing to take from this, which is about reading a
 result rather than writing a model. Each of these corrections was

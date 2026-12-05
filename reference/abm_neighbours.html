@@ -31,6 +31,7 @@ the agents around it."><meta property="og:image" content="https://rayhanalirachm
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
     <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
+    <li><a class="external-link dropdown-item" href="https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison">Framework comparison</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
       </ul><ul class="navbar-nav"><li class="nav-item"><form class="form-inline" role="search">
@@ -80,7 +81,9 @@ the candidate's columns under their own names and the focal agent's under
 more) is recognised and resolved as a hash join rather than by building
 every pair, so the co-location lookup
 <code>within = .group == "patches" &amp; .id == own_.cell</code> – "the cell I am
-standing on" – is linear in the population rather than quadratic.</p>
+standing on" – is linear in the population rather than quadratic. To only
+read the patch you stand on, the read-only <code>cell_&lt;col&gt;</code> in <code><a href="abm_rules.html">abm_rules()</a></code>
+does it without a step.</p>
 <p><code>within = .R</code> for a relation <code>R</code> (or <code>.R_back</code>, the reverse direction) is
 the neighbourhood <em>being</em> the relation: the rows are the pairs, so it is
 linear in the relation's size and the aggregate sees the pair's values –
@@ -156,7 +159,7 @@ worth knowing before reaching for it on a very large population.</p>
     </div>
     <div class="section level2">
     <h2 id="one-named-lattice-neighbour">One named lattice neighbour<a class="anchor" aria-label="anchor" href="#one-named-lattice-neighbour"></a></h2>
-    <p>On a grid or line <code><a href="abm_network.html">abm_network()</a></code> the two neighbours either side of a cell
+    <p>On a grid or line <code><a href="abm_space.html">abm_space()</a></code> the two neighbours either side of a cell
 are not always interchangeable: a 1-D cellular automaton reads an <em>ordered</em>
 triple, and "the cell to my north" is a different question from "my
 neighbourhood". <code>.where</code> restricts the aggregate to the single neighbour in

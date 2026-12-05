@@ -245,7 +245,7 @@ seed fixes who the agents are, the other what happens to them.
 
 `abm_run(..., record =)` controls how much of that to keep: every tick,
 every *n*th tick, only the last one, or none of the populations at all.
-Globals are recorded every tick whatever you pass. A fixed population
+`result$model` is kept every tick whatever you pass. A fixed population
 can ignore the argument. A growing one can’t, because keeping every
 agent of every tick is what turns a slow run into one the kernel stops.
 

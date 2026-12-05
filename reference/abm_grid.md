@@ -59,7 +59,7 @@ desugars to
 
 ## See also
 
-[`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md),
+[`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md),
 [`abm_agents()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_agents.md).
 
 ## Examples

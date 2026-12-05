@@ -33,7 +33,10 @@ abm_neighbours(..., within = NULL, .where = NULL, .default = NULL, via = NULL)
   more) is recognised and resolved as a hash join rather than by
   building every pair, so the co-location lookup
   `within = .group == "patches" & .id == own_.cell` – "the cell I am
-  standing on" – is linear in the population rather than quadratic.
+  standing on" – is linear in the population rather than quadratic. To
+  only read the patch you stand on, the read-only `cell_<col>` in
+  [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+  does it without a step.
 
   `within = .R` for a relation `R` (or `.R_back`, the reverse direction)
   is the neighbourhood *being* the relation: the rows are the pairs, so
@@ -127,7 +130,7 @@ knowing before reaching for it on a very large population.
 ## One named lattice neighbour
 
 On a grid or line
-[`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)
+[`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
 the two neighbours either side of a cell are not always interchangeable:
 a 1-D cellular automaton reads an *ordered* triple, and "the cell to my
 north" is a different question from "my neighbourhood". `.where`

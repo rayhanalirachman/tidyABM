@@ -1,4 +1,4 @@
-# Move agents across a lattice
+# Move agents across a lattice or a space
 
 A mobile agent's location is a patch `.id` held in a reserved `.cell`
 column, and moving is writing that column. `abm_move()` is the step that
@@ -60,9 +60,11 @@ abm_move(
 
 - range:
 
-  How many cells out to look. `1` (the default) is the adjacent cells
-  only. Larger values reach further, following the lattice's own
-  `diagonals` and `torus` settings.
+  How many cells out to look: a number, or an expression over the
+  mover's columns for a range of its own per agent (`range = vision`).
+  `NULL` (the default) is `1`, the adjacent cells only. Larger values
+  reach further, following the lattice's own `diagonals` and `torus`
+  settings.
 
 - axes_only:
 
@@ -96,6 +98,14 @@ An `abm_move` step object.
   or minimising `expr`. The cell the agent is already standing on is
   itself a candidate, so nothing can push an agent off the best cell in
   reach.
+
+- `"random_empty"` – a uniformly drawn empty cell anywhere on the
+  lattice, wherever the mover is now (a relocation, not a step).
+  `"random_cell"` is the same without the emptiness condition.
+
+- `offset(dx, dy)` / `forward(by, heading)` – on a continuous
+  [`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md),
+  a displacement or a step along a heading.
 
 - `"stay"` – nobody moves. Useful as the inert branch of a model that
   switches movement on and off.
@@ -146,7 +156,7 @@ where it is.
 
 [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md),
 which lists every step and fixes the order they run in.
-[`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)
+[`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
 for the lattice itself.
 
 Other agent update steps:
@@ -184,4 +194,10 @@ abm_move(along = "patches", who = "people", to = uphill(psugar),
 abm_move(along = "patches", who = "ant", direction = heading)
 #> <abm_move> along "patches" to direction = heading
 #> • who = "ant"
+
+# only the hungry ones move, to a random empty cell anywhere
+abm_move(to = "random_empty", when = energy < 2)
+#> <abm_move> to random_empty
+#> • when = `energy < 2`
+#> • avoid_occupied = TRUE
 ```

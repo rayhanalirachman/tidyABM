@@ -11,6 +11,14 @@ model reads as a specification and its output is tidy data ready for
 analysis. The design follows the block structure of 'NetLogo' (setup /
 go) while keeping the interface idiomatic to the tidyverse.
 
+## Options
+
+`options(tidyABM.engine = )` (`"auto"`, `"r"`, `"rust"`, `"both"`),
+`tidyABM.rng` (`"fast"`, `"r"`), `tidyABM.threads` (threads for the Rust
+loop; default the number of cores, at most 8) and `tidyABM.cores` (cores
+for a sweep) are described in
+[`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md).
+
 ## See also
 
 Useful links:

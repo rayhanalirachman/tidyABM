@@ -23,9 +23,9 @@ go <- abm_go(
   abm_rules(money ~ if_else(.role == "giver", money - 1, money + 1))
 )
 
-r <- abm_run(economy, go, ticks = 500, seed = 1)
+result <- abm_run(economy, go, ticks = 500, seed = 1)
 
-round(quantile(r$agents$money[r$agents$tick == 500]))
+round(quantile(result$agents$money[result$agents$tick == 500]))
 #>   0%  25%  50%  75% 100% 
 #>   32   86  100  114  164
 ```
@@ -52,9 +52,9 @@ go <- abm_go(
   abm_global(last_attendance ~ sum(go_today))
 )
 
-r <- abm_run(elfarol, go, ticks = 20, seed = 2)
+result <- abm_run(elfarol, go, ticks = 20, seed = 2)
 
-r$model$last_attendance
+result$model$last_attendance
 #>  [1]  60  44  88   0 100   0 100   0 100   0 100   0 100   0 100   0 100   0 100
 #> [20]   0 100
 ```
@@ -96,9 +96,9 @@ go <- abm_go(
   abm_rules(strategy ~ if_else(partner_payoff > payoff, partner_strategy, strategy))
 )
 
-r <- abm_run(pd, go, ticks = 100, seed = 3)
+result <- abm_run(pd, go, ticks = 100, seed = 3)
 
-mean(r$agents$strategy[r$agents$tick == 100] == "cooperate")
+mean(result$agents$strategy[result$agents$tick == 100] == "cooperate")
 #> [1] 0
 ```
 
@@ -130,9 +130,9 @@ go <- abm_go(
   abm_death(when = resource <= 0)
 )
 
-r <- abm_run(ethno, go, ticks = 30, seed = 4)
+result <- abm_run(ethno, go, ticks = 30, seed = 4)
 
-as.integer(table(r$agents$tick))[c(1, 11, 21, 31)]
+as.integer(table(result$agents$tick))[c(1, 11, 21, 31)]
 #> [1] 100 103  70  18
 ```
 
@@ -172,9 +172,9 @@ go <- abm_go(
   ))
 )
 
-r <- abm_run(rumour, go, ticks = 100, seed = 5)
+result <- abm_run(rumour, go, ticks = 100, seed = 5)
 
-table(r$agents$state[r$agents$tick == 100])
+table(result$agents$state[result$agents$tick == 100])
 #> 
 #> ignorant  stifler 
 #>       31      169
@@ -199,11 +199,11 @@ go <- abm_go(
   abm_rules(opinion ~ if_else(.cost > 0.05, runif(1), opinion))
 )
 
-r <- abm_run(party, go, ticks = 100, seed = 6)
+result <- abm_run(party, go, ticks = 100, seed = 6)
 
 mean_gap <- function(x) mean(diff(sort(x)))
-c(start = mean_gap(r$agents$opinion[r$agents$tick == 0]),
-  end   = mean_gap(r$agents$opinion[r$agents$tick == 100]))
+c(start = mean_gap(result$agents$opinion[result$agents$tick == 0]),
+  end   = mean_gap(result$agents$opinion[result$agents$tick == 100]))
 #>       start         end 
 #> 0.004968612 0.004968612
 ```
@@ -234,26 +234,18 @@ go <- abm_go(
 
   abm_match(pair = "opposite_group", sides = .group),
 
-  abm_rules(
-    transacted ~ case_when(
-      .group == "seller" & partner_expected_price >= expected_price ~ TRUE,
-      .group == "buyer"  & expected_price >= partner_expected_price ~ TRUE,
-      TRUE ~ FALSE
-    ),
-    deal_price ~ if_else(
-      (.group == "seller" & partner_expected_price >= expected_price) |
-      (.group == "buyer"  & expected_price >= partner_expected_price),
-      (expected_price + partner_expected_price) / 2, NA_real_
-    )
-  ),
+  abm_rules(transacted ~ if_else(.group == "seller",
+                                 partner_expected_price >= expected_price,
+                                 expected_price >= partner_expected_price)),
+  abm_rules(deal_price ~ if_else(
+    transacted, (expected_price + partner_expected_price) / 2, NA_real_)),
 
   abm_rules(
     expected_price ~ case_when(
       .group == "seller" &  transacted ~ expected_price + 2,
       .group == "seller" & !transacted ~ pmax(expected_price - 1, limit_price),
       .group == "buyer"  &  transacted ~ expected_price - 1,
-      .group == "buyer"  & !transacted ~ pmin(expected_price + 1, limit_price),
-      TRUE ~ expected_price
+      .group == "buyer"  & !transacted ~ pmin(expected_price + 1, limit_price)
     ),
     .scope = "population"
   )
@@ -287,14 +279,13 @@ result$agents |>
 [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
 writes from the list names), and `.scope = "population"`.
 `opposite_group` matching pairs the two groups, and with one seller and
-two buyers it forms one pair per tick, so one buyer sits out, gets no
-`partner_expected_price`, and falls to the `TRUE ~ FALSE` branch.
-Clearing `transacted` and `deal_price` in the first step keeps a
-no-trade tick reading as `NA` rather than stale. The two rules in the
-trade step share a start-of-step view, which is why `deal_price`
-recomputes the agreement condition instead of reading `transacted`. The
-price step needs `.scope = "population"` because the match is still
-standing: by default
+two buyers it forms one pair per tick, so one buyer sits out, and a rule
+after the match touches only the matched pair, so the idle buyer keeps
+the `FALSE` and `NA` from the first step. Clearing `transacted` and
+`deal_price` there keeps a no-trade tick reading as `NA` rather than
+stale. `deal_price` is its own step so that it reads the `transacted`
+the step before it wrote. The price step needs `.scope = "population"`
+because the match is still standing: by default
 [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
 would touch only the matched pair, freezing the idle buyer’s
 `expected_price` until it is paired again; `"population"` runs the step
@@ -320,10 +311,10 @@ go <- abm_go(
   abm_rules(opinion ~ partner_opinion)
 )
 
-r <- abm_run(voter, go, ticks = 200, seed = 8)
+result <- abm_run(voter, go, ticks = 200, seed = 8)
 
-round(c(start = mean(r$agents$opinion[r$agents$tick == 0]),
-        end   = mean(r$agents$opinion[r$agents$tick == 200])), 2)
+round(c(start = mean(result$agents$opinion[result$agents$tick == 0]),
+        end   = mean(result$agents$opinion[result$agents$tick == 200])), 2)
 #> start   end 
 #>  0.53  0.34
 ```
@@ -348,9 +339,9 @@ go <- abm_go(
   abm_rules(payoff ~ sum(contribution) * 2 / 4)
 )
 
-r <- abm_run(pgg, go, ticks = 20, seed = 9)
+result <- abm_run(pgg, go, ticks = 20, seed = 9)
 
-table(r$agents$payoff[r$agents$tick == 20])
+table(result$agents$payoff[result$agents$tick == 20])
 #> 
 #>   0 0.5   1 1.5   2 
 #>   4  36  32  24   4
@@ -383,9 +374,9 @@ go <- abm_go(
   abm_rules(move ~ partner_move)
 )
 
-r <- abm_run(ipd, go, ticks = 50, seed = 10)
+result <- abm_run(ipd, go, ticks = 50, seed = 10)
 
-table(r$agents$move[r$agents$tick == 50])
+table(result$agents$move[result$agents$tick == 50])
 #> 
 #> cooperate 
 #>       100
@@ -412,9 +403,9 @@ go <- abm_go(
   abm_birth(n = 1, attach = "random_edge")
 )
 
-r <- abm_run(pa, go, ticks = 300, seed = 11)
+result <- abm_run(pa, go, ticks = 300, seed = 11)
 
-deg <- table(c(abm_edges(r)$from, abm_edges(r)$to))
+deg <- table(c(abm_edges(result)$from, abm_edges(result)$to))
 c(max_degree = max(deg), median_degree = median(deg))
 #>    max_degree median_degree 
 #>            42             1
@@ -423,7 +414,7 @@ c(max_degree = max(deg), median_degree = median(deg))
 **What it introduced:** the only way the network changes during a run.
 One edge per new node here; `abm_birth(links = m)` gives the general
 form, *m* edges per node, each drawn degree-proportionally.
-`from = "random_edge"` reuses NetLogo’s trick. Pick an edge uniformly,
+`attach = "random_edge"` reuses NetLogo’s trick. Pick an edge uniformly,
 then one of its endpoints, and selection comes out degree-proportional
 without anyone storing a degree.
 
@@ -434,12 +425,11 @@ whoever asks first gets it.
 
 ``` r
 
-reserve_ratio <- 0.1
-
 bankres <- abm_setup(
   agents  = abm_agents(n = 100, wallet = ~runif(n, 0, 50), savings = 0, loan = 0,
                        draw = 0),
-  globals = list(bank_deposits = 0, bank_loans = 0, bank_reserves = 0)
+  globals = list(bank_deposits = 0, bank_loans = 0, bank_reserves = 0,
+                 reserve_ratio = 0.1)
 )
 
 go <- abm_go(
@@ -462,15 +452,15 @@ go <- abm_go(
   abm_global(bank_reserves ~ bank_deposits * reserve_ratio - bank_loans)
 )
 
-r <- abm_run(bankres, go, ticks = 100, seed = 13)
+result <- abm_run(bankres, go, ticks = 100, seed = 13)
 
-round(tail(r$model, 3), 2)
-#> # A tibble: 3 × 4
-#>    tick bank_deposits bank_loans bank_reserves
-#>   <dbl>         <dbl>      <dbl>         <dbl>
-#> 1    98         3249.       327.         -1.75
-#> 2    99         3257.       327.         -0.92
-#> 3   100         3254.       327.         -1.26
+round(tail(result$model, 3), 2)
+#> # A tibble: 3 × 5
+#>    tick bank_deposits bank_loans bank_reserves reserve_ratio
+#>   <dbl>         <dbl>      <dbl>         <dbl>         <dbl>
+#> 1    98         3249.       327.         -1.75           0.1
+#> 2    99         3257.       327.         -0.92           0.1
+#> 3   100         3254.       327.         -1.26           0.1
 ```
 
 **What it introduced:**

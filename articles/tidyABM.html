@@ -42,6 +42,7 @@
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
     <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
+    <li><a class="external-link dropdown-item" href="https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison">Framework comparison</a></li>
   </ul>
 </li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -772,8 +773,8 @@ since the start. <code>record</code> says how much to keep:</p>
 <span><span class="co">#&gt;   10500    2500     500       0</span></span></code></pre></div>
 <p>A whole number keeps every <em>n</em>th tick plus the two ends.
 <code>"final"</code> keeps the last tick only, and
-<code>"globals"</code> keeps none of the populations. Globals are
-recorded every tick whatever you say, since they are one row each, so
+<code>"globals"</code> keeps none of the populations.
+<code>$model</code> has a row for every tick whatever you say, so
 <code>"globals"</code> is the setting for a model whose output is an
 aggregate. The run itself is unchanged either way: the same seed gives
 the same final state at any setting.</p>

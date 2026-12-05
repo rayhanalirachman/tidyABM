@@ -23,6 +23,7 @@
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
     <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
+    <li><a class="external-link dropdown-item" href="https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison">Framework comparison</a></li>
   </ul></li>
 <li class="active nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
       </ul><ul class="navbar-nav"><li class="nav-item"><form class="form-inline" role="search">
@@ -46,8 +47,9 @@
 <ul><li><p>Elementwise rules are evaluated in chunks of 256 rows by one compiled program instead of one vector per expression node, and a rule of the form <code>x ~ if_else(cond, new, x)</code> writes only the rows that change.</p></li>
 <li><p>Grid neighbour sums (as in Schelling) run on several threads above a work threshold; results are identical for any thread count. <code>options(tidyABM.threads = 1)</code> turns this off; the default is the number of cores, at most 8.</p></li>
 <li><p>The fast generator draws in four lanes for bulk draws, and shuffles, role coin flips and <code>one_of</code> partner draws use it; random pairings write their output and each agent’s partner row in one pass. Under <code>options(tidyABM.rng = "r")</code> every draw is the same as before; under the default generator the stream differs from the previous version.</p></li>
+<li><p>Less R work per run before and after the loop (<code><a href="../reference/abm_setup.html">abm_setup()</a></code>, <code><a href="../reference/abm_run.html">abm_run()</a></code>).</p></li>
 <li>
-<p>Less R work per run before and after the loop (<code><a href="../reference/abm_setup.html">abm_setup()</a></code>, <code><a href="../reference/abm_run.html">abm_run()</a></code>).</p>
+<p>Fixed: on a grid, an <code><a href="../reference/abm_neighbours.html">abm_neighbours()</a></code> step whose <code>within</code> reads <code>.dist</code> but whose rules do not stopped the run loop with a Rust panic (the Rebellion model). Neighbour sums and means over pairs again match the R engine on x86_64 and do not depend on the thread count on Windows.</p>
 <table class="table"><thead><tr><th>Model (large)</th>
 <th>before</th>
 <th>after</th>

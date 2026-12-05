@@ -94,7 +94,7 @@ are six or fewer: a strip showing how the world evolved.
 
 [`abm_view_lattice()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_view_lattice.md)
 for the same frames as an interactive playback;
-[`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)
+[`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
 for the lattice itself;
 [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
 for the agents standing on it.

@@ -38,23 +38,24 @@ abm_setup(
   element may be an
   [`abm_grid()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_grid.md),
   which is sugar for a group plus the grid
-  [`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)
+  [`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
   wired to it.
 
 - network:
 
   Optionally an
   [`abm_network()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_network.md)
-  specification. A lattice (`type = "grid"` or `"line"`) is built before
-  the agent columns are materialised, so the wired group's formulas can
-  read `.x` and `.y` and its count is inherited from `dims`.
+  specification: the social connections between agents.
 
 - space:
 
   Optionally an
   [`abm_space()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_space.md)
   specification describing discrete grid or continuous coordinate
-  geometry, separate from social connections in `network`.
+  geometry, separate from social connections in `network`. A grid is
+  built before the agent columns are materialised, so the wired group's
+  formulas can read `.x` and `.y` and its count is inherited from
+  `dims`.
 
 - relations:
 

@@ -31,6 +31,7 @@ shared globals. The result is the model argument of abm_run()."><meta property="
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
     <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
+    <li><a class="external-link dropdown-item" href="https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison">Framework comparison</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
       </ul><ul class="navbar-nav"><li class="nav-item"><form class="form-inline" role="search">
@@ -77,20 +78,20 @@ shared globals. The result is the <code>model</code> argument of <code><a href="
 them for a model with several kinds of agent (for example
 <code>list(buyers = abm_agents(...), sellers = abm_agents(...))</code>). One element
 may be an <code><a href="abm_grid.html">abm_grid()</a></code>, which is sugar for a group plus the grid
-<code><a href="abm_network.html">abm_network()</a></code> wired to it.</p></dd>
+<code><a href="abm_space.html">abm_space()</a></code> wired to it.</p></dd>
 
 
 <dt id="arg-network">network<a class="anchor" aria-label="anchor" href="#arg-network"></a></dt>
-<dd><p>Optionally an <code><a href="abm_network.html">abm_network()</a></code> specification. A lattice
-(<code>type = "grid"</code> or <code>"line"</code>) is built before the agent columns are
-materialised, so the wired group's formulas can read <code>.x</code> and <code>.y</code> and its
-count is inherited from <code>dims</code>.</p></dd>
+<dd><p>Optionally an <code><a href="abm_network.html">abm_network()</a></code> specification: the social
+connections between agents.</p></dd>
 
 
 <dt id="arg-space">space<a class="anchor" aria-label="anchor" href="#arg-space"></a></dt>
 <dd><p>Optionally an <code><a href="abm_space.html">abm_space()</a></code> specification describing discrete
 grid or continuous coordinate geometry, separate from social connections in
-<code>network</code>.</p></dd>
+<code>network</code>. A grid is built before the agent columns are materialised, so
+the wired group's formulas can read <code>.x</code> and <code>.y</code> and its count is
+inherited from <code>dims</code>.</p></dd>
 
 
 <dt id="arg-relations">relations<a class="anchor" aria-label="anchor" href="#arg-relations"></a></dt>

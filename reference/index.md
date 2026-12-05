@@ -60,7 +60,7 @@ Where an agent is. Spatial geometry lives in
 updates `.cell` or `.x` / `.y`.
 
 - [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
-  : Move agents across a lattice
+  : Move agents across a lattice or a space
 - [`abm_plot_lattice()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_plot_lattice.md)
   : Draw the state of a lattice
 - [`abm_view_lattice()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_view_lattice.md)

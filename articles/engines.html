@@ -42,6 +42,7 @@
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
     <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
+    <li><a class="external-link dropdown-item" href="https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison">Framework comparison</a></li>
   </ul>
 </li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -118,16 +119,16 @@ condition, or RNG state differs. Intended for testing and bug reports
 </table>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># Default: automatic Rust acceleration with R fallback</span></span>
-<span><span class="va">res</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">world</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
+<span><span class="va">res</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">setup</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span></span>
 <span><span class="co"># Force the pure-R reference engine</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/options.html" class="external-link">options</a></span><span class="op">(</span>tidyABM.engine <span class="op">=</span> <span class="st">"r"</span><span class="op">)</span></span>
-<span><span class="va">res_r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">world</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
+<span><span class="va">res_r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">setup</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span></span>
 <span><span class="co"># The default engine draws from its own generator, so the two runs are different</span></span>
 <span><span class="co"># draws of the same model. With R's generator they are identical:</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/options.html" class="external-link">options</a></span><span class="op">(</span>tidyABM.engine <span class="op">=</span> <span class="st">"auto"</span>, tidyABM.rng <span class="op">=</span> <span class="st">"r"</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">world</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span><span class="op">$</span><span class="va">agents</span>, <span class="va">res_r</span><span class="op">$</span><span class="va">agents</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">setup</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span><span class="op">$</span><span class="va">agents</span>, <span class="va">res_r</span><span class="op">$</span><span class="va">agents</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
 </div>
 <div class="section level2">
@@ -151,8 +152,9 @@ tick loop draws from:</p>
 <td>tidyABM’s own generator (xoshiro256++), seeded from R’s random
 stream when each run starts. <code><a href="https://rdrr.io/r/base/Random.html" class="external-link">set.seed()</a></code> and
 <code>abm_run(seed =)</code> still reproduce a run exactly, but the
-draws differ from the R engine’s. Draw-heavy models run about twice as
-fast.</td>
+draws differ from the R engine’s. Draw-heavy models run 1.5 to 2.3 times
+as fast as with R’s generator (Deffuant 39 to 17 ms, Wealth 50 to 27
+ms).</td>
 </tr>
 <tr class="even">
 <td><code>"r"</code></td>
@@ -172,6 +174,17 @@ hands to R, still draw from R’s generator. The <code>"r"</code> and
 <code>"both"</code> engines always use R’s generator.</p>
 </div>
 <div class="section level2">
+<h2 id="threads">Threads<a class="anchor" aria-label="anchor" href="#threads"></a>
+</h2>
+<p>Some work in the Rust loop splits cleanly across threads: grid
+neighbour sums (as in Schelling) and pair neighbour sums, once the work
+is above a threshold. <code>options(tidyABM.threads = n)</code> sets how
+many threads it may use. The default is the number of cores, at most 8,
+and <code>1</code> turns threads off. Results are identical for any
+thread count. This is separate from <code>cores</code> below, which
+shares the runs of a sweep between processes.</p>
+</div>
+<div class="section level2">
 <h2 id="bit-for-bit-identity">Bit-for-bit identity<a class="anchor" aria-label="anchor" href="#bit-for-bit-identity"></a>
 </h2>
 <p>With <code>options(tidyABM.rng = "r")</code>, results under
@@ -180,10 +193,10 @@ the same machine, R version, and dependency versions — including
 <code>.Random.seed</code>, column attributes, <code>NA</code> payloads,
 warnings, and classed error messages:</p>
 <ul>
-<li>All random draws call R’s own C RNG API on the main thread, so
-mixing native Rust steps with R steps consumes the exact same random
-stream (this is what <code>tidyABM.rng = "r"</code> buys; the default
-<code>"fast"</code> gives up this one guarantee).</li>
+<li>With <code>tidyABM.rng = "r"</code>, all random draws call R’s own C
+RNG API on the main thread, so mixing native Rust steps with R steps
+consumes the exact same random stream (the default <code>"fast"</code>
+gives up this one guarantee).</li>
 <li>Floating-point sums and means match R’s accumulator width
 (<code>long double</code> on x86_64, <code>double</code> on arm64).</li>
 <li>Whenever a compiled formula or native step encounters a case that
@@ -294,68 +307,81 @@ for a session:</p>
 or a busy machine, eight workers can be slower than four.</p>
 </div>
 <div class="section level2">
-<h2 id="measured-speedups">Measured speedups<a class="anchor" aria-label="anchor" href="#measured-speedups"></a>
+<h2 id="measured-speed">Measured speed<a class="anchor" aria-label="anchor" href="#measured-speed"></a>
 </h2>
-<p>Representative timings comparing
-<code>options(tidyABM.engine = "r")</code> against the Rust engine
-(installed release build, Apple Silicon macOS, R 4.6, 1 core, all
-results <code><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical()</a></code>):</p>
+<p>Median time of one run, Apple Silicon macOS (arm64), from
+<code>dev/abm-comparison/results.md</code>, run 2026-12-05. The same six
+models are written for each framework; the table gives the time relative
+to Agents.jl (lower is faster) and in brackets the milliseconds.</p>
 <table class="table">
 <colgroup>
 <col width="20%">
-<col width="26%">
-<col width="26%">
-<col width="26%">
+<col width="20%">
+<col width="20%">
+<col width="20%">
+<col width="20%">
 </colgroup>
 <thead><tr class="header">
 <th>Model</th>
-<th align="right">R</th>
-<th align="right">Rust (<code>"auto"</code>)</th>
-<th align="right">Speedup</th>
+<th>Agents.jl</th>
+<th>Ark.jl</th>
+<th>Mesa</th>
+<th>tidyABM</th>
 </tr></thead>
 <tbody>
 <tr class="odd">
-<td>Hawks and Doves (2,000 agents, 200 ticks, pair-scoped rules)</td>
-<td align="right">1.19 s</td>
-<td align="right">0.21 s</td>
-<td align="right"><strong>5.8×</strong></td>
+<td>WolfSheep large</td>
+<td>1.00 (107 ms)</td>
+<td>0.19 (19.8 ms)</td>
+<td>17.39 (1,860 ms)</td>
+<td>0.36 (38.3 ms)</td>
 </tr>
 <tr class="even">
-<td>Rebellion (22×22 torus, 842 agents, 200 ticks)</td>
-<td align="right">11.72 s</td>
-<td align="right">0.49 s</td>
-<td align="right"><strong>24.1×</strong></td>
+<td>Flocking large</td>
+<td>1.00 (55.2 ms)</td>
+<td>0.26 (14.2 ms)</td>
+<td>32.97 (1,820 ms)</td>
+<td>0.49 (27.3 ms)</td>
 </tr>
 <tr class="odd">
-<td>Kirman’s ants (60 agents, 4,000 ticks)</td>
-<td align="right">19.69 s</td>
-<td align="right">0.69 s</td>
-<td align="right"><strong>28.7×</strong></td>
+<td>Schelling large</td>
+<td>1.00 (16.2 ms)</td>
+<td>1.03 (16.7 ms)</td>
+<td>35.38 (572 ms)</td>
+<td>0.45 (7.34 ms)</td>
 </tr>
 <tr class="even">
-<td>Continuous flocking (20×20 torus, 200 agents, 100 ticks)</td>
-<td align="right">1.24 s</td>
-<td align="right">0.04 s</td>
-<td align="right"><strong>31.7×</strong></td>
+<td>Wealth large</td>
+<td>1.00 (7 ms)</td>
+<td>1.55 (10.8 ms)</td>
+<td>36.75 (257 ms)</td>
+<td>1.34 (9.35 ms)</td>
 </tr>
 <tr class="odd">
-<td>Ants pheromone foraging (35×35 grid, 400 ticks)</td>
-<td align="right">3.70 s</td>
-<td align="right">0.11 s</td>
-<td align="right"><strong>35.3×</strong></td>
+<td>Deffuant large</td>
+<td>1.00 (6.69 ms)</td>
+<td>1.46 (9.77 ms)</td>
+<td>37.03 (248 ms)</td>
+<td>0.95 (6.39 ms)</td>
 </tr>
 <tr class="even">
-<td>Relational trade economy (550 agents, 100 ticks)</td>
-<td align="right">2.05 s</td>
-<td align="right">0.02 s</td>
-<td align="right"><strong>107.8×</strong></td>
+<td>SIR large</td>
+<td>1.00 (3.94 ms)</td>
+<td>1.88 (7.4 ms)</td>
+<td>28.57 (112 ms)</td>
+<td>3.48 (13.7 ms)</td>
 </tr>
 </tbody>
 </table>
+<p>The small sizes, the model code and how to rerun are in <a href="https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison" class="external-link"><code>dev/abm-comparison</code></a>.
+tidyABM runs Schelling large on its default worker threads; the other
+frameworks and models run on one thread. With
+<code>options(tidyABM.threads = 1)</code> Schelling large takes about
+12.4 ms.</p>
 <p>Models with steps that stay on R (such as user-defined R functions)
-or many tiny per-pair groups see smaller gains; models expressed in the
-built-in grammar typically run <strong>6–100×</strong> faster with zero
-code changes.</p>
+or many tiny per-pair groups gain less from the Rust engine than models
+written in the built-in grammar. <code>NEWS.md</code> lists the before
+and after of each speed-up.</p>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

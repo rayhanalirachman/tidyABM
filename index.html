@@ -45,6 +45,7 @@
     <li><a class="dropdown-item" href="articles/models.html">Model gallery</a></li>
     <li><a class="dropdown-item" href="articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="articles/corrections.html">Corrections</a></li>
+    <li><a class="external-link dropdown-item" href="https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison">Framework comparison</a></li>
   </ul>
 </li>
 <li class="nav-item"><a class="nav-link" href="news/index.html">Changelog</a></li>
@@ -408,7 +409,7 @@
 <h2 id="reproducibility">Reproducibility<a class="anchor" aria-label="anchor" href="#reproducibility"></a>
 </h2>
 <p><code>abm_run(..., seed =)</code> sets the seed for the whole run and restores your session’s random state afterwards, so a model is reproducible without you having to arrange it. It seeds the <em>run</em>, not the world: a starting column drawn at random (<code>x = ~runif(n)</code>) was drawn when <code><a href="reference/abm_setup.html">abm_setup()</a></code> was called, so such a model also wants <code>abm_setup(..., seed =)</code>. One seed fixes who the agents are, the other what happens to them.</p>
-<p><code>abm_run(..., record =)</code> controls how much of that to keep: every tick, every <em>n</em>th tick, only the last one, or none of the populations at all. Globals are recorded every tick whatever you pass. A fixed population can ignore the argument. A growing one can’t, because keeping every agent of every tick is what turns a slow run into one the kernel stops.</p>
+<p><code>abm_run(..., record =)</code> controls how much of that to keep: every tick, every <em>n</em>th tick, only the last one, or none of the populations at all. <code>result$model</code> is kept every tick whatever you pass. A fixed population can ignore the argument. A growing one can’t, because keeping every agent of every tick is what turns a slow run into one the kernel stops.</p>
 </div>
 <div class="section level2">
 <h2 id="many-runs">Many runs<a class="anchor" aria-label="anchor" href="#many-runs"></a>
@@ -447,6 +448,7 @@
 <ul class="list-unstyled">
 <li><a href="https://github.com/rayhanalirachman/tidyABM/" class="external-link">Browse source code</a></li>
 <li><a href="https://github.com/rayhanalirachman/tidyABM/issues" class="external-link">Report a bug</a></li>
+<li><a href="https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison" class="external-link">Comparison with Agents.jl, Ark.jl and Mesa</a></li>
 <li><a href="https://github.com/rayhanalirachman/tidyABM/blob/main/models/README.md" class="external-link">The model corpus</a></li>
 <li><a href="https://github.com/rayhanalirachman/tidyABM/blob/main/models/non-spatial/README.md" class="external-link">The 54 non-spatial models</a></li>
 <li><a href="https://github.com/rayhanalirachman/tidyABM/blob/main/models/spatial/README.md" class="external-link">The spatial models</a></li>

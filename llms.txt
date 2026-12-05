@@ -245,7 +245,7 @@ seed fixes who the agents are, the other what happens to them.
 
 `abm_run(..., record =)` controls how much of that to keep: every tick,
 every *n*th tick, only the last one, or none of the populations at all.
-Globals are recorded every tick whatever you pass. A fixed population
+`result$model` is kept every tick whatever you pass. A fixed population
 can ignore the argument. A growing one can’t, because keeping every
 agent of every tick is what turns a slow run into one the kernel stops.
 
@@ -417,7 +417,7 @@ Where an agent is. Spatial geometry lives in
 updates `.cell` or `.x` / `.y`.
 
 - [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
-  : Move agents across a lattice
+  : Move agents across a lattice or a space
 - [`abm_plot_lattice()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_plot_lattice.md)
   : Draw the state of a lattice
 - [`abm_view_lattice()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_view_lattice.md)

@@ -23,6 +23,13 @@
   ([`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md),
   [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)).
 
+- Fixed: on a grid, an
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md)
+  step whose `within` reads `.dist` but whose rules do not stopped the
+  run loop with a Rust panic (the Rebellion model). Neighbour sums and
+  means over pairs again match the R engine on x86_64 and do not depend
+  on the thread count on Windows.
+
   | Model (large) | before  | after  |
   |---------------|---------|--------|
   | SIR           | 22 ms   | 14 ms  |

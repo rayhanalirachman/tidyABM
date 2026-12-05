@@ -302,6 +302,36 @@ without them does. In a sweep the error also names the run, with its
 parameters and the seed it ran on: a single run with that seed and those
 `params` reproduces it.
 
+## Options
+
+Four [`options()`](https://rdrr.io/r/base/options.html) change how a run
+is carried out, none of them what the model means:
+
+- `tidyABM.engine` picks the engine: `"auto"` (the default) runs
+  everything it can in compiled Rust and hands the rest to R, `"r"` is
+  the pure-R reference engine, `"rust"` insists on Rust where a step has
+  a native version, and `"both"` runs every step on both engines and
+  stops if they differ (for tests and bug reports; user code in a step
+  runs twice).
+
+- `tidyABM.rng` picks where the Rust loop draws from: `"fast"` (the
+  default) is tidyABM's own generator, seeded from R's stream at the
+  start of each run, so
+  [`set.seed()`](https://rdrr.io/r/base/Random.html) and `seed` still
+  reproduce a run; `"r"` is R's generator, draw for draw, so a run is
+  [`identical()`](https://rdrr.io/r/base/identical.html) to the R
+  engine's.
+
+- `tidyABM.threads` is how many threads the Rust loop may use, for work
+  that splits cleanly, such as grid neighbour sums. The default is the
+  number of cores, at most 8; `1` turns threads off. Results do not
+  depend on it.
+
+- `tidyABM.cores` is the default for `cores` below.
+
+See
+[`vignette("engines")`](https://rayhanalirachman.github.io/tidyABM/articles/engines.md).
+
 ## Examples
 
 ``` r

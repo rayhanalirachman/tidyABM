@@ -42,6 +42,7 @@
     <li><a class="dropdown-item" href="../articles/models.html">Model gallery</a></li>
     <li><a class="dropdown-item" href="../articles/engines.html">Engines and performance</a></li>
     <li><a class="dropdown-item" href="../articles/corrections.html">Corrections</a></li>
+    <li><a class="external-link dropdown-item" href="https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison">Framework comparison</a></li>
   </ul>
 </li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -221,56 +222,56 @@ down.</p>
 whether to cooperate with someone of your own tag, and whether to
 cooperate with someone of a different one. That makes four types.</p>
 <div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">COST</span> <span class="op">&lt;-</span> <span class="fl">0.01</span>; <span class="va">BENEFIT</span> <span class="op">&lt;-</span> <span class="fl">0.03</span>; <span class="va">BASE_PTR</span> <span class="op">&lt;-</span> <span class="fl">0.12</span>; <span class="va">DEATH</span> <span class="op">&lt;-</span> <span class="fl">0.10</span>; <span class="va">CAPACITY</span> <span class="op">&lt;-</span> <span class="fl">800</span></span>
+<code class="sourceCode R"><span><span class="va">ethnocentrism</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">local</span> <span class="op">=</span> <span class="cn">TRUE</span>, <span class="va">seed</span> <span class="op">=</span> <span class="fl">1</span>, <span class="va">ticks</span> <span class="op">=</span> <span class="fl">400</span><span class="op">)</span> <span class="op">{</span></span>
+<span>  <span class="va">setup</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span></span>
+<span>    agents  <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">400</span>,</span>
+<span>                         tag      <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"red"</span>, <span class="st">"blue"</span><span class="op">)</span>, <span class="va">n</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
+<span>                         coop_in  <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="cn">TRUE</span>, <span class="cn">FALSE</span><span class="op">)</span>, <span class="va">n</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
+<span>                         coop_out <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="cn">TRUE</span>, <span class="cn">FALSE</span><span class="op">)</span>, <span class="va">n</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
+<span>                         ptr      <span class="op">=</span> <span class="op">~</span><span class="va">base_ptr</span><span class="op">)</span>,</span>
+<span>    network <span class="op">=</span> <span class="fu"><a href="../reference/abm_network.html">abm_network</a></span><span class="op">(</span>type <span class="op">=</span> <span class="st">"random"</span>, degree <span class="op">=</span> <span class="fl">4</span><span class="op">)</span>,</span>
+<span>    globals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>cost <span class="op">=</span> <span class="fl">0.01</span>, benefit <span class="op">=</span> <span class="fl">0.03</span>, base_ptr <span class="op">=</span> <span class="fl">0.12</span>,</span>
+<span>                   death_rate <span class="op">=</span> <span class="fl">0.10</span>, capacity <span class="op">=</span> <span class="fl">800</span><span class="op">)</span>,</span>
+<span>    seed    <span class="op">=</span> <span class="va">seed</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">random_traits</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span>
-<span>  <span class="va">tag</span>      <span class="op">~</span> <span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"red"</span>, <span class="st">"blue"</span><span class="op">)</span>, <span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
-<span>  <span class="va">coop_in</span>  <span class="op">~</span> <span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="cn">TRUE</span>, <span class="cn">FALSE</span><span class="op">)</span>,   <span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
-<span>  <span class="va">coop_out</span> <span class="op">~</span> <span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="cn">TRUE</span>, <span class="cn">FALSE</span><span class="op">)</span>,   <span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
-<span><span class="op">)</span></span>
+<span>  <span class="va">go</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span></span>
+<span>    <span class="fu"><a href="../reference/abm_match.html">abm_match</a></span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"network"</span><span class="op">)</span>,</span>
+<span>    <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">give</span> <span class="op">~</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/if_else.html" class="external-link">if_else</a></span><span class="op">(</span><span class="va">partner_tag</span> <span class="op">==</span> <span class="va">tag</span>, <span class="va">coop_in</span>, <span class="va">coop_out</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>    <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">ptr</span> <span class="op">~</span> <span class="va">base_ptr</span> <span class="op">-</span> <span class="va">cost</span> <span class="op">*</span> <span class="va">give</span> <span class="op">+</span> <span class="va">benefit</span> <span class="op">*</span> <span class="va">partner_give</span><span class="op">)</span>,</span>
+<span>    <span class="co"># the only difference between the two conditions: where a newborn is put</span></span>
+<span>    <span class="fu"><a href="../reference/abm_birth.html">abm_birth</a></span><span class="op">(</span>when <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">&lt;</span> <span class="va">ptr</span>, links <span class="op">=</span> <span class="fl">4</span>,</span>
+<span>              attach <span class="op">=</span> <span class="kw">if</span> <span class="op">(</span><span class="va">local</span><span class="op">)</span> <span class="st">"parent"</span> <span class="kw">else</span> <span class="st">"neighbour"</span><span class="op">)</span>,</span>
+<span>    <span class="fu"><a href="../reference/abm_death.html">abm_death</a></span><span class="op">(</span>when <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">&lt;</span></span>
+<span>                <span class="va">death_rate</span> <span class="op">+</span> <span class="fl">0.25</span> <span class="op">*</span> <span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">pmax</a></span><span class="op">(</span><span class="fl">0</span>, <span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span> <span class="op">-</span> <span class="va">capacity</span><span class="op">)</span> <span class="op">/</span> <span class="va">capacity</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>    <span class="co"># immigrants with random traits</span></span>
+<span>    <span class="fu"><a href="../reference/abm_birth.html">abm_birth</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">8</span>, links <span class="op">=</span> <span class="fl">4</span>, attach <span class="op">=</span> <span class="st">"neighbour"</span>, inherit <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span>
+<span>      <span class="va">tag</span>      <span class="op">~</span> <span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"red"</span>, <span class="st">"blue"</span><span class="op">)</span>, <span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
+<span>      <span class="va">coop_in</span>  <span class="op">~</span> <span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="cn">TRUE</span>, <span class="cn">FALSE</span><span class="op">)</span>,   <span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
+<span>      <span class="va">coop_out</span> <span class="op">~</span> <span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="cn">TRUE</span>, <span class="cn">FALSE</span><span class="op">)</span>,   <span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
+<span>  <span class="op">)</span></span>
 <span></span>
-<span><span class="va">start_pop</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">network</span> <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span> <span class="op">{</span></span>
-<span>  <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span></span>
-<span>    agents <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span></span>
-<span>      n <span class="op">=</span> <span class="fl">400</span>,</span>
-<span>      tag      <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"red"</span>, <span class="st">"blue"</span><span class="op">)</span>, <span class="va">n</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
-<span>      coop_in  <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="cn">TRUE</span>, <span class="cn">FALSE</span><span class="op">)</span>, <span class="va">n</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
-<span>      coop_out <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="cn">TRUE</span>, <span class="cn">FALSE</span><span class="op">)</span>, <span class="va">n</span>, replace <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
-<span>      ptr      <span class="op">=</span> <span class="va">BASE_PTR</span><span class="op">)</span>,</span>
-<span>    network <span class="op">=</span> <span class="va">network</span>,</span>
-<span>    seed    <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">setup</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="va">ticks</span>, seed <span class="op">=</span> <span class="va">seed</span><span class="op">)</span></span>
 <span><span class="op">}</span></span>
 <span></span>
-<span><span class="va">label</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">r</span><span class="op">)</span> <span class="op">{</span></span>
-<span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span><span class="va">r</span>, type <span class="op">=</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/case-and-replace-when.html" class="external-link">case_when</a></span><span class="op">(</span></span>
-<span>    <span class="va">coop_in</span> <span class="op">&amp;</span> <span class="op">!</span><span class="va">coop_out</span> <span class="op">~</span> <span class="st">"ethnocentric"</span>,</span>
-<span>    <span class="va">coop_in</span> <span class="op">&amp;</span>  <span class="va">coop_out</span> <span class="op">~</span> <span class="st">"altruist"</span>,</span>
-<span>   <span class="op">!</span><span class="va">coop_in</span> <span class="op">&amp;</span> <span class="op">!</span><span class="va">coop_out</span> <span class="op">~</span> <span class="st">"egoist"</span>,</span>
-<span>    <span class="cn">TRUE</span>                <span class="op">~</span> <span class="st">"traitor"</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="op">}</span></span>
-<span><span class="va">shares</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">r</span>, <span class="va">t</span><span class="op">)</span> <span class="op">{</span></span>
-<span>  <span class="va">x</span> <span class="op">&lt;-</span> <span class="fu">label</span><span class="op">(</span><span class="va">r</span><span class="op">)</span>; <span class="va">x</span> <span class="op">&lt;-</span> <span class="va">x</span><span class="op">$</span><span class="va">type</span><span class="op">[</span><span class="va">x</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="va">t</span><span class="op">]</span></span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/sort.html" class="external-link">sort</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">x</span><span class="op">)</span> <span class="op">/</span> <span class="fu"><a href="https://rdrr.io/r/base/length.html" class="external-link">length</a></span><span class="op">(</span><span class="va">x</span><span class="op">)</span>, decreasing <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>, <span class="fl">3</span><span class="op">)</span></span>
+<span><span class="va">shares</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">result</span>, <span class="va">t</span><span class="op">)</span> <span class="op">{</span></span>
+<span>  <span class="va">d</span> <span class="op">&lt;-</span> <span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="va">t</span>, <span class="op">]</span></span>
+<span>  <span class="va">type</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/ifelse.html" class="external-link">ifelse</a></span><span class="op">(</span><span class="va">d</span><span class="op">$</span><span class="va">coop_in</span> <span class="op">&amp;</span> <span class="va">d</span><span class="op">$</span><span class="va">coop_out</span>, <span class="st">"altruist"</span>,</span>
+<span>          <span class="fu"><a href="https://rdrr.io/r/base/ifelse.html" class="external-link">ifelse</a></span><span class="op">(</span><span class="va">d</span><span class="op">$</span><span class="va">coop_in</span> <span class="op">&amp;</span> <span class="op">!</span><span class="va">d</span><span class="op">$</span><span class="va">coop_out</span>, <span class="st">"ethnocentric"</span>,</span>
+<span>          <span class="fu"><a href="https://rdrr.io/r/base/ifelse.html" class="external-link">ifelse</a></span><span class="op">(</span><span class="op">!</span><span class="va">d</span><span class="op">$</span><span class="va">coop_in</span> <span class="op">&amp;</span> <span class="va">d</span><span class="op">$</span><span class="va">coop_out</span>, <span class="st">"traitor"</span>, <span class="st">"egoist"</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/sort.html" class="external-link">sort</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">type</span><span class="op">)</span> <span class="op">/</span> <span class="fu"><a href="https://rdrr.io/r/base/length.html" class="external-link">length</a></span><span class="op">(</span><span class="va">type</span><span class="op">)</span>, decreasing <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>, <span class="fl">3</span><span class="op">)</span></span>
 <span><span class="op">}</span></span></code></pre></div>
-<p>Even with conditional strategies, a well-mixed population does not
-produce ethnocentrism. Everyone meets a random stranger, so the tag
-carries no information, and the cheapest strategy wins:</p>
+<p>Even with conditional strategies, the population does not produce
+ethnocentrism if a newborn is placed away from its parent
+(<code>local = FALSE</code>: next to a random neighbour of a random
+agent). Neighbours are then not kin, the tag carries no information
+about who will cooperate, and the cheapest strategy wins:</p>
 <div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">well_mixed_go</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span></span>
-<span>  <span class="fu"><a href="../reference/abm_match.html">abm_match</a></span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"random"</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">give</span> <span class="op">~</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/if_else.html" class="external-link">if_else</a></span><span class="op">(</span><span class="va">partner_tag</span> <span class="op">==</span> <span class="va">tag</span>, <span class="va">coop_in</span>, <span class="va">coop_out</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">ptr</span> <span class="op">~</span> <span class="va">BASE_PTR</span> <span class="op">-</span> <span class="va">COST</span> <span class="op">*</span> <span class="va">give</span> <span class="op">+</span> <span class="va">BENEFIT</span> <span class="op">*</span> <span class="va">partner_give</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_birth.html">abm_birth</a></span><span class="op">(</span>when <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">&lt;</span> <span class="va">ptr</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_death.html">abm_death</a></span><span class="op">(</span>when <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">&lt;</span> <span class="va">DEATH</span> <span class="op">+</span> <span class="fl">0.25</span> <span class="op">*</span> <span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">pmax</a></span><span class="op">(</span><span class="fl">0</span>, <span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span> <span class="op">-</span> <span class="va">CAPACITY</span><span class="op">)</span> <span class="op">/</span> <span class="va">CAPACITY</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_birth.html">abm_birth</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">8</span>, inherit <span class="op">=</span> <span class="va">random_traits</span><span class="op">)</span></span>
-<span><span class="op">)</span></span>
+<code class="sourceCode R"><span><span class="va">mixed</span> <span class="op">&lt;-</span> <span class="fu">ethnocentrism</span><span class="op">(</span>local <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">mixed</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="fu">start_pop</span><span class="op">(</span><span class="op">)</span>, <span class="va">well_mixed_go</span>, ticks <span class="op">=</span> <span class="fl">400</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span></span>
-<span><span class="fu">shares</span><span class="op">(</span><span class="va">mixed</span><span class="op">$</span><span class="va">agents</span>, <span class="fl">400</span><span class="op">)</span></span>
-<span><span class="co">#&gt; x</span></span>
-<span><span class="co">#&gt;       egoist ethnocentric      traitor     altruist </span></span>
-<span><span class="co">#&gt;        0.333        0.271        0.250        0.145</span></span></code></pre></div>
+<span><span class="fu">shares</span><span class="op">(</span><span class="va">mixed</span>, <span class="fl">400</span><span class="op">)</span></span>
+<span><span class="co">#&gt; type</span></span>
+<span><span class="co">#&gt;       egoist      traitor ethnocentric     altruist </span></span>
+<span><span class="co">#&gt;        0.481        0.225        0.194        0.100</span></span></code></pre></div>
 <p>Egoists, at half the population. This is not a failure. It is Hammond
 and Axelrod’s own control condition, and it is the point of their paper:
 ethnocentrism needs <em>local</em> structure. Offspring have to settle
@@ -280,39 +281,28 @@ me”.</p>
 <p>That is what the model needs, and it took two arguments the package
 did not have. <code>attach_via</code> could put a newborn next to a
 random agent or a well-connected one, but not next to its own parent,
-which <code>from = "parent"</code> fixed. And a newborn got exactly one
-edge, which is not a place in a neighbourhood but a leaf hanging off
+which <code>attach = "parent"</code> fixed. And a newborn got exactly
+one edge, which is not a place in a neighbourhood but a leaf hanging off
 one; <code>links</code> gives it the degree the model means. Both births
-below take four links, the degree the population starts with.</p>
+take four links, the degree the population starts with. The only change
+between the two runs is the <code>attach</code> of the first birth.</p>
 <div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">local_go</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span></span>
-<span>  <span class="fu"><a href="../reference/abm_match.html">abm_match</a></span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"network"</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">give</span> <span class="op">~</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/if_else.html" class="external-link">if_else</a></span><span class="op">(</span><span class="va">partner_tag</span> <span class="op">==</span> <span class="va">tag</span>, <span class="va">coop_in</span>, <span class="va">coop_out</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">ptr</span> <span class="op">~</span> <span class="va">BASE_PTR</span> <span class="op">-</span> <span class="va">COST</span> <span class="op">*</span> <span class="va">give</span> <span class="op">+</span> <span class="va">BENEFIT</span> <span class="op">*</span> <span class="va">partner_give</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_birth.html">abm_birth</a></span><span class="op">(</span>when <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">&lt;</span> <span class="va">ptr</span>, links <span class="op">=</span> <span class="fl">4</span>, attach <span class="op">=</span> <span class="st">"parent"</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_death.html">abm_death</a></span><span class="op">(</span>when <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">&lt;</span> <span class="va">DEATH</span> <span class="op">+</span> <span class="fl">0.25</span> <span class="op">*</span> <span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">pmax</a></span><span class="op">(</span><span class="fl">0</span>, <span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span> <span class="op">-</span> <span class="va">CAPACITY</span><span class="op">)</span> <span class="op">/</span> <span class="va">CAPACITY</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_birth.html">abm_birth</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">8</span>, links <span class="op">=</span> <span class="fl">4</span>, inherit <span class="op">=</span> <span class="va">random_traits</span>, attach <span class="op">=</span> <span class="st">"neighbour"</span><span class="op">)</span></span>
-<span><span class="op">)</span></span>
+<code class="sourceCode R"><span><span class="va">local</span> <span class="op">&lt;-</span> <span class="fu">ethnocentrism</span><span class="op">(</span>local <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">local</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="fu">start_pop</span><span class="op">(</span><span class="fu"><a href="../reference/abm_network.html">abm_network</a></span><span class="op">(</span>type <span class="op">=</span> <span class="st">"random"</span>, degree <span class="op">=</span> <span class="fl">4</span><span class="op">)</span><span class="op">)</span>, <span class="va">local_go</span>,</span>
-<span>                 ticks <span class="op">=</span> <span class="fl">400</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
-<span></span>
-<span><span class="fu">shares</span><span class="op">(</span><span class="va">local</span><span class="op">$</span><span class="va">agents</span>, <span class="fl">400</span><span class="op">)</span></span>
-<span><span class="co">#&gt; x</span></span>
+<span><span class="fu">shares</span><span class="op">(</span><span class="va">local</span>, <span class="fl">400</span><span class="op">)</span></span>
+<span><span class="co">#&gt; type</span></span>
 <span><span class="co">#&gt; ethnocentric     altruist       egoist      traitor </span></span>
 <span><span class="co">#&gt;        0.399        0.317        0.173        0.111</span></span></code></pre></div>
-<p>Egoists collapse, from about half the population to about an eighth,
-and the two strategies that cooperate with their own kind take three
-quarters of it between them. That is the paper’s result and it
-replicates: over five population draws egoists average 0.37 well mixed
-and 0.15 locally.</p>
-<p>Which of the two in-group strategies leads is a weaker claim than the
-vignette used to make. Ethnocentrics average 0.37 against altruists’
-0.33 across those five draws, but they lead in only two of them, and
-this seed is one where the altruists are marginally ahead. The reason is
-visible in the network: clustering this strong means out-group
-encounters are rare, and a strategy that pays a cost to refuse them
-saves little by doing so.</p>
+<p>Egoists collapse, from about half the population to about a sixth,
+and the two strategies that cooperate with their own kind take almost
+three quarters of it between them. That is the paper’s result and it
+replicates: over five population draws egoists average 0.38 with random
+placement and 0.15 locally.</p>
+<p>Which of the two in-group strategies leads is a weaker claim.
+Ethnocentrics average 0.40 against altruists’ 0.31 across those five
+draws and lead in four of them. The margin is small because clustering
+this strong makes out-group encounters rare, and a strategy that pays a
+cost to refuse them saves little by doing so.</p>
 <div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">edges</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_edges.html">abm_edges</a></span><span class="op">(</span><span class="va">local</span><span class="op">)</span></span>
 <span><span class="va">final</span> <span class="op">&lt;-</span> <span class="va">local</span><span class="op">$</span><span class="va">agents</span><span class="op">[</span><span class="va">local</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">400</span>, <span class="op">]</span></span>
@@ -320,7 +310,7 @@ saves little by doing so.</p>
 <span><span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">tags</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/character.html" class="external-link">as.character</a></span><span class="op">(</span><span class="va">edges</span><span class="op">$</span><span class="va">from</span><span class="op">)</span><span class="op">]</span> <span class="op">==</span> <span class="va">tags</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/character.html" class="external-link">as.character</a></span><span class="op">(</span><span class="va">edges</span><span class="op">$</span><span class="va">to</span><span class="op">)</span><span class="op">]</span>, na.rm <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] 0.8546423</span></span></code></pre></div>
 <p>Around 0.5 would mean neighbours are random with respect to tag. What
-you get is around 0.84: local reproduction has sorted the population
+you get is around 0.85: local reproduction has sorted the population
 into same-tag neighbourhoods, and that is the whole mechanism.</p>
 <div class="section level3">
 <h3 id="what-one-edge-per-newborn-was-doing">What one edge per newborn was doing<a class="anchor" aria-label="anchor" href="#what-one-edge-per-newborn-was-doing"></a>
@@ -330,15 +320,15 @@ showing, because the model runs perfectly well without it and reports a
 <em>better</em> number.</p>
 <p>With one edge per newborn, deaths prune four edges and births replace
 one. The 4-regular graph the run starts on is gone within twenty-five
-ticks. Over five draws it ends at a mean degree of 0.97, with 27% of the
+ticks. Over five draws it ends at a mean degree of 0.92, with 29% of the
 population joined to nobody at all and sitting out every match. What is
-left is a forest of parent-child pairs, and 0.955 of those edges join
+left is a forest of parent-child pairs, and 0.954 of those edges join
 agents of the same tag, which is close to 1 for the trivial reason that
 most of them are a parent and its own child.</p>
 <p>With <code>links = 4</code> the network is a network: mean degree
-3.3, 5% isolated, and a same-tag share of 0.85 that describes
-neighbourhoods rather than kinship dyads. The strategy shares barely
-move, 0.39 ethnocentrics against 0.37, which is the good outcome: the
+3.4, 5% isolated, and a same-tag share of 0.87 that describes
+neighbourhoods rather than kinship dyads. The strategy shares move
+little, 0.40 ethnocentrics against 0.35, which is the good outcome: the
 mechanism was real, and the eroded network was overstating the evidence
 for it.</p>
 </div>
@@ -357,7 +347,7 @@ not its result.</li>
 </ul>
 <p>El Farol needed no change to the package. Ethnocentrism needed two
 arguments, and both were the same missing idea: a newborn has to arrive
-<em>somewhere</em>. <code>from = "parent"</code> says where, and
+<em>somewhere</em>. <code>attach = "parent"</code> says where, and
 <code>links</code> says how much of a neighbourhood it gets when it
 lands. Without the first there is no kin structure. Without the second
 the kin structure eats the network.</p>

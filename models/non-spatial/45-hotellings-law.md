@@ -97,7 +97,7 @@ grammar, but both are the kind of thing that makes a hill-climbing ABM quietly
 produce a plausible wrong answer.*
 
 *One real limitation showed up here and was closed later. `pair = "nearest"`
-had a single fixed metric, Euclidean distance in the `by` columns, and the
+had a single fixed metric, Euclidean distance in the `coords` columns, and the
 price-competition version of this model, d'Aspremont, Gabszewicz & Thisse
 (1979), where shops set prices too and the answer flips to* maximum
 *differentiation, needs "nearest in price plus travel cost". That is

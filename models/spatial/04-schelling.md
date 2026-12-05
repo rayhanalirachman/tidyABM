@@ -13,10 +13,10 @@
 ```r
 town <- abm_setup(
   agents = abm_agents(
-    occ  = ~sample(c(rep(TRUE, n_occ), rep(FALSE, n - n_occ))),
+    occ  = ~sample(seq_len(n) <= round(0.9 * n)),        # 90% occupied
     type = ~if_else(occ, sample(c("A", "B"), n, TRUE, c(0.7, 0.3)),
                     NA_character_),
-      same = NA_real_, unhappy = FALSE),
+    same = NA_real_, unhappy = FALSE),
   space = abm_space(type = "grid", dims = c(51, 51),
                     diagonals = TRUE, torus = TRUE),
   globals = list(tol = 0.30), seed = 6)

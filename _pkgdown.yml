@@ -5,6 +5,8 @@ template:
 
 home:
   links:
+  - text: Comparison with Agents.jl, Ark.jl and Mesa
+    href: https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison
   - text: The model corpus
     href: https://github.com/rayhanalirachman/tidyABM/blob/main/models/README.md
   - text: The 54 non-spatial models
@@ -35,6 +37,8 @@ navbar:
         href: articles/engines.html
       - text: Corrections
         href: articles/corrections.html
+      - text: Framework comparison
+        href: https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison
 
 reference:
 - title: The three parts

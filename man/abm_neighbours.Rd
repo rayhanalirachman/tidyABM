@@ -20,7 +20,9 @@ A condition of the shape \verb{<col> == own_<col>} (optionally \code{&}-ed with
 more) is recognised and resolved as a hash join rather than by building
 every pair, so the co-location lookup
 \code{within = .group == "patches" & .id == own_.cell} -- "the cell I am
-standing on" -- is linear in the population rather than quadratic.
+standing on" -- is linear in the population rather than quadratic. To only
+read the patch you stand on, the read-only \verb{cell_<col>} in \code{\link[=abm_rules]{abm_rules()}}
+does it without a step.
 
 \code{within = .R} for a relation \code{R} (or \code{.R_back}, the reverse direction) is
 the neighbourhood \emph{being} the relation: the rows are the pairs, so it is
@@ -101,7 +103,7 @@ worth knowing before reaching for it on a very large population.
 }
 
 \section{One named lattice neighbour}{
-On a grid or line \code{\link[=abm_network]{abm_network()}} the two neighbours either side of a cell
+On a grid or line \code{\link[=abm_space]{abm_space()}} the two neighbours either side of a cell
 are not always interchangeable: a 1-D cellular automaton reads an \emph{ordered}
 triple, and "the cell to my north" is a different question from "my
 neighbourhood". \code{.where} restricts the aggregate to the single neighbour in

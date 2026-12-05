@@ -4,7 +4,7 @@ What a user types to write a spatial model in tidyABM, and what it means.
 Implementation is out of scope here — this is the surface Opus builds *to*.
 
 Companion to [`design-probe.md`](design-probe.md) (the 13-model probe that
-produced it), and the surface the ten models in
+produced it), and the surface the eleven models in
 [`README.md`](README.md) are written against.
 
 ---
@@ -16,7 +16,7 @@ lattices, or `type = "continuous"` for 1-D/2-D coordinate boxes), separate from
 undirected social connections in `abm_network()`. On a grid with patches,
 patches are ordinary agents so `abm_neighbours()`, `abm_match(pair = "network")`,
 and `abm_edges()` work unchanged (and `abm_network(type = "grid" | "line")`
-remains supported as a deprecated alias). A mobile agent's location is a patch
+remains supported as a backward-compatible alias). A mobile agent's location is a patch
 `.id` held in `.cell`, it reads its patch's columns as read-only `cell_<col>`,
 writes back via `abm_tell(..., to = .cell)`, and moves via `abm_move()`.
 
@@ -24,7 +24,7 @@ Three tiers, separable for scoping:
 
 | tier | adds | unlocks |
 |---|---|---|
-| **L0** | the lattice as a network type | every patch-only model — CA, spread, reaction–diffusion, patch + global feedback |
+| **L0** | the lattice, from `abm_space()` | every patch-only model — CA, spread, reaction–diffusion, patch + global feedback |
 | **L1** | reading one *named* neighbour | ordered-neighbour lattices (1-D CA) |
 | **L2** | mobile agents on the lattice | turtle-≠-patch models |
 | **L2+** | extra `abm_move()` arguments; neighbour-aware `abm_sequential()` | added per model, never ahead of one |
@@ -33,14 +33,17 @@ Three tiers, separable for scoping:
 
 ## L0 — the lattice
 
-### `abm_network(type = , dims = , diagonals = , torus = , on = )`
+### `abm_space(type = , dims = , diagonals = , torus = , on = )`
+
+Passed to `abm_setup(space = )`. `abm_network(type = "grid" | "line", ...)` takes the
+same arguments and still works as an alias.
 
 | arg | applies to | default | meaning |
 |---|---|---|---|
 | `type = "grid"` | — | — | a 2-D lattice |
-| `type = "line"` | — | — | a 1-D lattice |
-| `dims` | grid: `c(w, h)` · line: `w` | required | the shape; cell count is `prod(dims)` |
-| `diagonals` | grid only | `TRUE` | `TRUE` = 8-neighbour (orthogonal + diagonal); `FALSE` = 4-neighbour (orthogonal only). Error if passed with `type = "line"`. |
+| `type = "continuous"` | — | — | a 1-D or 2-D coordinate box (no cells; see `abm_move(to = offset()/forward())`) |
+| `dims` | grid: `c(w, h)` (or `w` for a 1-D line) | required | the shape; cell count is `prod(dims)` |
+| `diagonals` | grid only | `TRUE` | `TRUE` = 8-neighbour (orthogonal + diagonal); `FALSE` = 4-neighbour (orthogonal only). Error on a 1-D grid. |
 | `torus` | both | `TRUE` | `TRUE` = edges wrap; `FALSE` = bounded, border cells have fewer neighbours |
 | `on` | both *(L2)* | whole population | name of the agent group to wire; the rest of the population is not on this network |
 
@@ -49,7 +52,7 @@ Three tiers, separable for scoping:
 - the ordinary `from`/`to` edge tibble;
 - `.x`, `.y` — integer cell coordinates on the **wired group**, 1-based.
   Convention: row-major, `.id = .x + (.y - 1) * w`, `.y` increases **upward**.
-  `type = "line"` gives `.x` only.
+  A 1-D grid (`dims = w`) gives `.x` only.
 - `.cell` — on **every other group**: an integer holding a wired-group `.id`
   ("the cell this agent is on").
 
@@ -65,7 +68,7 @@ is allowed; a mismatch is an error.
 **Errors**
 
 - `dims` missing or not positive integer(s)
-- `diagonals` with `type = "line"`
+- `diagonals` on a 1-D grid
 - `on` naming a group not in `agents`
 - wired group's explicit `n` ≠ `prod(dims)`
 
@@ -116,7 +119,7 @@ value; a missing neighbour (bounded edge) yields `NA`.
 ```r
 abm_neighbours(s_w ~ sum(s), .where = "west"),
 abm_neighbours(s_e ~ sum(s), .where = "east"),
-abm_rules(s ~ rule[[4 * s_w + 2 * s + s_e + 1]])
+abm_rules(s ~ rule[4 * s_w + 2 * s + s_e + 1])
 ```
 
 L1 is the one place the network framing needs a new idea — a lattice edge has to
@@ -215,13 +218,15 @@ Effect: each mover's `.cell` is reassigned (or `.x` / `.y` on continuous space);
 
 ## Results — no API change
 
-The `abm_run()` output tibble carries `.x`, `.y` (wired group) and `.cell`
+`abm_run()` returns `$agents` (one row per agent per recorded tick) and `$model`
+(one row per tick). `$agents` carries `.x`, `.y` (wired group) and `.cell`
 (mobile groups) alongside the agent columns. `abm_edges()` returns the lattice.
 Analysis is ordinary dplyr / ggplot:
 
-- `filter(tick == t)` + `geom_raster(aes(.x, .y, fill = ...))` — a frame
-- `group_by(tick) |> summarise(...)` — a time series (or `abm_global()` for a
-  scalar kept every tick regardless of `record =`)
+- `filter(tick == t)` on `result$agents` + `geom_raster(aes(.x, .y, fill = ...))` — a frame
+- `result$model` — one row per tick, every global and measure (kept every tick
+  regardless of `record =`); `group_by(tick) |> summarise(...)` on `result$agents` for
+  anything else
 - `abm_edges()` as a spatial weights matrix — clusters via `igraph::components()`
   on the live sub-graph, Moran's I, etc.
 
@@ -313,7 +318,7 @@ lowering it starves the wolves out.
   grid-wired group.
 - `uphill(expr)` / `downhill(expr)` are recognised forms inside `abm_move(to = )`,
   not general functions.
-- `on =` is written here as general to `abm_network()` (any type). If L2 is out
+- `on =` is general to `abm_space()` (and to `abm_network()`). If L2 is out
   of the first build, `on =` and everything under L2 can be omitted entirely —
   L0 single-group models never need it.
 - Coordinate origin and `.y` direction are a call the maintainer can flip; the

@@ -3,7 +3,7 @@
 Fifty-four models implemented in tidyABM, one file each, with the concept, a
 NetLogo-style sketch of the original where one exists, the working package code,
 the numbers the run produced and a figure of the result. This is one half of
-[the corpus](../README.md); the other is the ten lattice models in
+[the corpus](../README.md); the other is the eleven lattice models in
 [`../spatial/`](../spatial/README.md). Every model here runs. Every one with a
 behavioural claim is pinned by a test in `../../tests/testthat/`.
 

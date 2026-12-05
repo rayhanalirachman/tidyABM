@@ -18,16 +18,16 @@ abm_setup(
 them for a model with several kinds of agent (for example
 \code{list(buyers = abm_agents(...), sellers = abm_agents(...))}). One element
 may be an \code{\link[=abm_grid]{abm_grid()}}, which is sugar for a group plus the grid
-\code{\link[=abm_network]{abm_network()}} wired to it.}
+\code{\link[=abm_space]{abm_space()}} wired to it.}
 
-\item{network}{Optionally an \code{\link[=abm_network]{abm_network()}} specification. A lattice
-(\code{type = "grid"} or \code{"line"}) is built before the agent columns are
-materialised, so the wired group's formulas can read \code{.x} and \code{.y} and its
-count is inherited from \code{dims}.}
+\item{network}{Optionally an \code{\link[=abm_network]{abm_network()}} specification: the social
+connections between agents.}
 
 \item{space}{Optionally an \code{\link[=abm_space]{abm_space()}} specification describing discrete
 grid or continuous coordinate geometry, separate from social connections in
-\code{network}.}
+\code{network}. A grid is built before the agent columns are materialised, so
+the wired group's formulas can read \code{.x} and \code{.y} and its count is
+inherited from \code{dims}.}
 
 \item{relations}{Optional named list of \code{\link[=abm_relation]{abm_relation()}} objects: directed,
 valued tables of agent pairs, for state that belongs to two agents

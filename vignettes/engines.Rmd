@@ -28,16 +28,16 @@ Set `options(tidyABM.engine = ...)` before calling `abm_run()`:
 
 ```{r}
 # Default: automatic Rust acceleration with R fallback
-res <- abm_run(world, go, ticks = 100, seed = 1)
+res <- abm_run(setup, go, ticks = 100, seed = 1)
 
 # Force the pure-R reference engine
 options(tidyABM.engine = "r")
-res_r <- abm_run(world, go, ticks = 100, seed = 1)
+res_r <- abm_run(setup, go, ticks = 100, seed = 1)
 
 # The default engine draws from its own generator, so the two runs are different
 # draws of the same model. With R's generator they are identical:
 options(tidyABM.engine = "auto", tidyABM.rng = "r")
-identical(abm_run(world, go, ticks = 100, seed = 1)$agents, res_r$agents)
+identical(abm_run(setup, go, ticks = 100, seed = 1)$agents, res_r$agents)
 #> [1] TRUE
 ```
 
@@ -47,7 +47,7 @@ Set `options(tidyABM.rng = ...)` to choose where the Rust tick loop draws from:
 
 | Option | Behaviour |
 |---|---|
-| `"fast"` (default) | tidyABM's own generator (xoshiro256++), seeded from R's random stream when each run starts. `set.seed()` and `abm_run(seed =)` still reproduce a run exactly, but the draws differ from the R engine's. Draw-heavy models run about twice as fast. |
+| `"fast"` (default) | tidyABM's own generator (xoshiro256++), seeded from R's random stream when each run starts. `set.seed()` and `abm_run(seed =)` still reproduce a run exactly, but the draws differ from the R engine's. Draw-heavy models run 1.5 to 2.3 times as fast as with R's generator (Deffuant 39 to 17 ms, Wealth 50 to 27 ms). |
 | `"r"` | R's own generator, draw for draw as the R engine draws, so results are `identical()` to the `"r"` engine's (see below). |
 
 Under `"fast"`, `runif()`, `rnorm()`, `rlnorm()`, `rexp()`, `sample()` and the
@@ -56,15 +56,24 @@ shuffles and partner draws of `abm_match()` come from tidyABM's generator.
 loop hands to R, still draw from R's generator. The `"r"` and `"both"` engines
 always use R's generator.
 
+## Threads
+
+Some work in the Rust loop splits cleanly across threads: grid neighbour sums
+(as in Schelling) and pair neighbour sums, once the work is above a threshold.
+`options(tidyABM.threads = n)` sets how many threads it may use. The default is
+the number of cores, at most 8, and `1` turns threads off. Results are identical
+for any thread count. This is separate from `cores` below, which shares the runs
+of a sweep between processes.
+
 ## Bit-for-bit identity
 
 With `options(tidyABM.rng = "r")`, results under `"auto"` and `"r"` are `identical()` on the same machine, R
 version, and dependency versions — including `.Random.seed`, column attributes,
 `NA` payloads, warnings, and classed error messages:
 
-* All random draws call R's own C RNG API on the main thread, so mixing native
-  Rust steps with R steps consumes the exact same random stream (this is what
-  `tidyABM.rng = "r"` buys; the default `"fast"` gives up this one guarantee).
+* With `tidyABM.rng = "r"`, all random draws call R's own C RNG API on the main
+  thread, so mixing native Rust steps with R steps consumes the exact same
+  random stream (the default `"fast"` gives up this one guarantee).
 * Floating-point sums and means match R's accumulator width (`long double` on
   x86_64, `double` on arm64).
 * Whenever a compiled formula or native step encounters a case that would warn,
@@ -143,21 +152,28 @@ options(tidyABM.cores = 4)
 More cores are not always faster: with unequal cores (Apple Silicon) or a busy
 machine, eight workers can be slower than four.
 
-## Measured speedups
+## Measured speed
 
-Representative timings comparing `options(tidyABM.engine = "r")` against the
-Rust engine (installed release build, Apple Silicon macOS, R 4.6, 1 core, all
-results `identical()`):
+Median time of one run, Apple Silicon macOS (arm64), from
+`dev/abm-comparison/results.md`, run 2026-12-05. The same six models are written
+for each framework; the table gives the time relative to Agents.jl (lower is
+faster) and in brackets the milliseconds.
 
-| Model | R | Rust (`"auto"`) | Speedup |
-|---|---:|---:|---:|
-| Hawks and Doves (2,000 agents, 200 ticks, pair-scoped rules) | 1.19 s | 0.21 s | **5.8×** |
-| Rebellion (22×22 torus, 842 agents, 200 ticks) | 11.72 s | 0.49 s | **24.1×** |
-| Kirman's ants (60 agents, 4,000 ticks) | 19.69 s | 0.69 s | **28.7×** |
-| Continuous flocking (20×20 torus, 200 agents, 100 ticks) | 1.24 s | 0.04 s | **31.7×** |
-| Ants pheromone foraging (35×35 grid, 400 ticks) | 3.70 s | 0.11 s | **35.3×** |
-| Relational trade economy (550 agents, 100 ticks) | 2.05 s | 0.02 s | **107.8×** |
+| Model | Agents.jl | Ark.jl | Mesa | tidyABM |
+|---|---|---|---|---|
+| WolfSheep large | 1.00 (107 ms) | 0.19 (19.8 ms) | 17.39 (1,860 ms) | 0.36 (38.3 ms) |
+| Flocking large | 1.00 (55.2 ms) | 0.26 (14.2 ms) | 32.97 (1,820 ms) | 0.49 (27.3 ms) |
+| Schelling large | 1.00 (16.2 ms) | 1.03 (16.7 ms) | 35.38 (572 ms) | 0.45 (7.34 ms) |
+| Wealth large | 1.00 (7 ms) | 1.55 (10.8 ms) | 36.75 (257 ms) | 1.34 (9.35 ms) |
+| Deffuant large | 1.00 (6.69 ms) | 1.46 (9.77 ms) | 37.03 (248 ms) | 0.95 (6.39 ms) |
+| SIR large | 1.00 (3.94 ms) | 1.88 (7.4 ms) | 28.57 (112 ms) | 3.48 (13.7 ms) |
 
-Models with steps that stay on R (such as user-defined R functions) or many
-tiny per-pair groups see smaller gains; models expressed in the built-in
-grammar typically run **6–100×** faster with zero code changes.
+The small sizes, the model code and how to rerun are in
+[`dev/abm-comparison`](https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison).
+tidyABM runs Schelling large on its default worker threads; the other
+frameworks and models run on one thread. With `options(tidyABM.threads = 1)`
+Schelling large takes about 12.4 ms.
+
+Models with steps that stay on R (such as user-defined R functions) or many tiny
+per-pair groups gain less from the Rust engine than models written in the
+built-in grammar. `NEWS.md` lists the before and after of each speed-up.

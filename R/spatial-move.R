@@ -19,7 +19,7 @@ new_abm_move <- function(along, to, mode, expr, who, direction, range,
   )
 }
 
-#' Move agents across a lattice
+#' Move agents across a lattice or a space
 #'
 #' A mobile agent's location is a patch `.id` held in a reserved `.cell`
 #' column, and moving is writing that column. `abm_move()` is the step that
@@ -38,6 +38,11 @@ new_abm_move <- function(along, to, mode, expr, who, direction, range,
 #' * `uphill(<expr>)` / `downhill(<expr>)` -- the candidate cell maximising or
 #'   minimising `expr`. The cell the agent is already standing on is itself a
 #'   candidate, so nothing can push an agent off the best cell in reach.
+#' * `"random_empty"` -- a uniformly drawn empty cell anywhere on the lattice,
+#'   wherever the mover is now (a relocation, not a step). `"random_cell"` is
+#'   the same without the emptiness condition.
+#' * `offset(dx, dy)` / `forward(by, heading)` -- on a continuous
+#'   [abm_space()], a displacement or a step along a heading.
 #' * `"stay"` -- nobody moves. Useful as the inert branch of a model that
 #'   switches movement on and off.
 #'
@@ -95,9 +100,10 @@ new_abm_move <- function(along, to, mode, expr, who, direction, range,
 #' @param direction A column holding a per-agent heading. The mover steps one
 #'   cell along it, rather than choosing a cell by value. Cannot be combined
 #'   with `to`, `range` or `axes_only`.
-#' @param range How many cells out to look. `1` (the default) is the adjacent
-#'   cells only. Larger values reach further, following the lattice's own
-#'   `diagonals` and `torus` settings.
+#' @param range How many cells out to look: a number, or an expression over the
+#'   mover's columns for a range of its own per agent (`range = vision`).
+#'   `NULL` (the default) is `1`, the adjacent cells only. Larger values reach
+#'   further, following the lattice's own `diagonals` and `torus` settings.
 #' @param axes_only Whether to scan only along the four axes (north, south,
 #'   east, west) rather than over the whole neighbourhood. With `range = 1` on
 #'   a Moore lattice that is the four orthogonal neighbours; with a larger
@@ -109,7 +115,7 @@ new_abm_move <- function(along, to, mode, expr, who, direction, range,
 #'
 #' @return An `abm_move` step object.
 #' @seealso [abm_go()], which lists every step and fixes the order they run in.
-#'   [abm_network()] for the lattice itself.
+#'   [abm_space()] for the lattice itself.
 #' @family agent update steps
 #' @export
 #' @examples
@@ -126,6 +132,9 @@ new_abm_move <- function(along, to, mode, expr, who, direction, range,
 #'
 #' # Langton's Ant: one cell along a stored heading
 #' abm_move(along = "patches", who = "ant", direction = heading)
+#'
+#' # only the hungry ones move, to a random empty cell anywhere
+#' abm_move(to = "random_empty", when = energy < 2)
 abm_move <- function(along = NULL, to = "random_neighbour", who = NULL,
                      when = NULL, direction = NULL, range = NULL,
                      axes_only = FALSE, avoid_occupied = FALSE) {

@@ -67,9 +67,9 @@ columns. `abm_move(to = uphill(...))` is the argmax flavour of movement.*
 *Two corrections to the design probe's sketch, and both are the grammar behaving
 as documented. `abm_tell()`'s right-hand side is evaluated in the **sender's**
 row, so the sketch's `abm_tell(chemical ~ chemical + 60, to = .cell)` reads the
-**ant's** `chemical`, which does not exist. An additive deposit wants a per-tick
-mailbox column: cleared at the top of the tick, written by every ant on the cell
-with `.resolve = "sum"`, then folded into the field. And a pure lattice argmax
+**ant's** `chemical`, which does not exist. The additive deposit is
+`abm_tell(chemical ~ 60, to = .cell, .resolve = "add")`, which increments the
+patch's own value, so no mailbox column is needed. And a pure lattice argmax
 traps an ant on a local maximum and it stops finding food — the probe flagged
 this as the likely friction, and it is. A small random term inside `uphill()`,
 the lattice analogue of NetLogo's `wiggle`, is what makes trails form at all.*

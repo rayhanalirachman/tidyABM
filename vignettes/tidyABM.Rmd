@@ -619,9 +619,9 @@ sizes
 ```
 
 A whole number keeps every *n*th tick plus the two ends. `"final"` keeps the
-last tick only, and `"globals"` keeps none of the populations. Globals are
-recorded every tick whatever you say, since they are one row each, so
-`"globals"` is the setting for a model whose output is an aggregate. The run
+last tick only, and `"globals"` keeps none of the populations. `$model` has a
+row for every tick whatever you say, so `"globals"` is the setting for a model
+whose output is an aggregate. The run
 itself is unchanged either way: the same seed gives the same final state at any
 setting.
 

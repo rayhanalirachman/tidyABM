@@ -1,5 +1,9 @@
 # What the first stress test changed
 
+> A historical record: each section says what was true when it was written. Later
+> changes (two result tables, `abm_space()`, `cell_<col>`, `sides =` / `coords =`)
+> are in [`NEWS.md`](../NEWS.md), and the current grammar is in [`grammar.md`](grammar.md).
+
 Ten models, five additions. Each addition was forced by at least one model that
 could not otherwise be written, and none of them is a special case for one model.
 

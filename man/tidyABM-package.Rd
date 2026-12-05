@@ -10,6 +10,14 @@
 
 A declarative grammar for writing agent-based models (ABMs) in R. Models are described as data rather than as loops, in three parts: 'abm_setup()' declares the agent population, an optional network and shared globals; 'abm_go()' declares an ordered sequence of typed steps (matching, rules, births, deaths and global updates) replayed once per tick; and 'abm_run()' takes the two and returns the result. Agents are stored as tibbles and rules are written as 'dplyr'-style formulas, so a model reads as a specification and its output is tidy data ready for analysis. The design follows the block structure of 'NetLogo' (setup / go) while keeping the interface idiomatic to the tidyverse.
 }
+\section{Options}{
+
+\code{options(tidyABM.engine = )} (\code{"auto"}, \code{"r"}, \code{"rust"}, \code{"both"}),
+\code{tidyABM.rng} (\code{"fast"}, \code{"r"}), \code{tidyABM.threads} (threads for the Rust
+loop; default the number of cores, at most 8) and \code{tidyABM.cores} (cores for
+a sweep) are described in \code{\link[=abm_run]{abm_run()}}.
+}
+
 \seealso{
 Useful links:
 \itemize{

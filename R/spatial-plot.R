@@ -44,7 +44,7 @@
 #'
 #' @return A ggplot object. Needs the ggplot2 package.
 #' @seealso [abm_view_lattice()] for the same frames as an interactive
-#'   playback; [abm_network()] for the lattice itself; [abm_move()] for the
+#'   playback; [abm_space()] for the lattice itself; [abm_move()] for the
 #'   agents standing on it.
 #' @export
 #' @examplesIf rlang::is_installed("ggplot2")

@@ -79,6 +79,6 @@ abm_plot_lattice(r, fill = alive, tick = c(0, 10, 20))
 }
 \seealso{
 \code{\link[=abm_view_lattice]{abm_view_lattice()}} for the same frames as an interactive
-playback; \code{\link[=abm_network]{abm_network()}} for the lattice itself; \code{\link[=abm_move]{abm_move()}} for the
+playback; \code{\link[=abm_space]{abm_space()}} for the lattice itself; \code{\link[=abm_move]{abm_move()}} for the
 agents standing on it.
 }

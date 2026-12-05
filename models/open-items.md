@@ -12,7 +12,7 @@ closed by relations: `abm_relation()`, `.R` and `R_v` in every pair view, `R_v
 and what was decided on the way, is in
 [what the Lengnick round changed](what-changed.md#what-the-lengnick-round-changed).
 
-That is a claim about the fifty-six models in this corpus, one model outside it,
-and nothing wider. The next thing the grammar cannot say will arrive with the
+That is a claim about the fifty-four non-spatial and eleven lattice models in
+this corpus, one model outside it, and nothing wider. The next thing the grammar cannot say will arrive with the
 next model that wants it, which is how every entry that has ever been on this
 page got here.

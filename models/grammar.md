@@ -14,8 +14,8 @@ of typed steps. `abm_run()` takes both and produces two tidy tibbles. The first 
 follow NetLogo's `setup` / `go`. What is different is that they are data rather
 than loops, so a model reads as a specification.
 
-Everything else in this reference sits inside one of the three. `abm_agents()`
-and `abm_network()` are specifications you hand to `abm_setup()`. Every other
+Everything else in this reference sits inside one of the three. `abm_agents()`,
+`abm_network()` and `abm_space()` are specifications you hand to `abm_setup()`. Every other
 `abm_*()` function is a step inside `abm_go()`.
 
 Every model here is written that way, and none of them builds `abm_go()` inside
@@ -25,14 +25,23 @@ the other varies.
 
 ## 1. `abm_setup()`: the world
 
-- `abm_setup(agents =, network =, relations =, globals =, seed =)` builds the model itself.
+- `abm_setup(agents =, network =, space =, relations =, globals =, seed =)` builds the model itself.
   `agents` is one `abm_agents()` or a named list of them. `globals` is a plain
-  list, and `seed` fixes the draws that build the population.
+  list (a `~expr` entry is a formula global, computed at tick 0), and `seed`
+  fixes the draws that build the population. Column formulas, `at =` and the
+  `n`, `degree` and `dims` arguments can read the plain values in `globals`, so a
+  model's constants live there rather than as R variables outside it.
 - `abm_agents(n, col = value_or_formula, ...)` declares one group. A plain value
   recycles. A one-sided formula is evaluated once and sees `n` and the columns
   before it. A column may be a **list column**, which is how an agent holds a
   set, a vector or a matrix rather than a number.
 - `abm_network(type =, degree =, edges =)` builds a persistent edge list.
+- `abm_space(type = "grid" | "continuous", dims =, diagonals =, torus =, on =)`
+  gives agents a place: a 1-D/2-D lattice or a continuous box, passed as
+  `space =`. It is separate from the network, so a model can have both (steps
+  then say `via = "space"` or `"network"` when it is ambiguous).
+  `abm_network(type = "grid" | "line")` still works as an alias. See the
+  [spatial grammar](spatial/grammar-spec.md).
 - `abm_relation(edges, v = default, ...)` declares a **relation**: a directed,
   valued table of agent pairs, for state that belongs to two agents together.
   Several per model, named, alongside the network. See *State that belongs to
@@ -40,7 +49,7 @@ the other varies.
 
 | `type` | what it builds |
 |---|---|
-| `"random"` | a `degree`-regular random graph, so every agent has *exactly* `degree` neighbours |
+| `"regular"` (alias `"random"`) | a `degree`-regular random graph, so every agent has *exactly* `degree` neighbours |
 | `"poisson"` | Erdős–Rényi `G(n, p)` with mean degree `degree`, giving a spread of degrees |
 | `"scale_free"` | Barabási–Albert, `degree` edges per new agent, giving a heavy tail |
 | `"ring"` | the one-dimensional lattice, `degree / 2` neighbours each side |
@@ -143,7 +152,7 @@ candidates all weigh nothing sits the step out. "Noticed in proportion to its
 size" is a `weight`, and so is preferential attachment written as a step rather
 than as a network type.
 
-**`by` and `cost`** are the two ways to say what "nearest" means. `by` names
+**`coords` and `cost`** are the two ways to say what "nearest" means. `coords` (formerly `by`) names
 coordinates and compares them by Euclidean distance. `cost` names a number the
 chooser is minimising, evaluated once per (chooser, candidate) pair with the
 candidate's columns under their own names and the chooser's under `own_<col>`,
@@ -337,7 +346,7 @@ state.
 
 ## 3. `abm_run()`: the run
 
-`abm_run(model, go, ticks, params, reps, measures, checks, seed, record)`
+`abm_run(model, go, ticks, params, reps, measures, checks, until, seed, record, cores)`
 returns two tibbles. `$agents` is one long tibble of `tick`, `.id`, `.group` and
 then the agent columns; `$model` is one row per tick with every global and
 measure. The final network and relations are read with `abm_edges()` and

@@ -91,9 +91,9 @@ changed on its own.
 
 *Needed no package change, and turned up a bug that did. The landscape, a
 10 × 2^(K+1) table of draws, is the natural thing to hold as a global, and
-`abm_setup(globals = list(nk = ...))` accepted one, but the globals log then
+`abm_setup(globals = list(nk = ...))` accepted one, but the model table then
 logged one row per matrix row per tick and quietly corrupted the tick column.
-Globals were assumed to be scalars because the log is a tibble with one row per
+Globals were assumed to be scalars because `$model` is a tibble with one row per
 tick. They are now list-columned when they are not, so a lookup table, a
 payoff matrix or a vector of prices can live where it belongs. The model as
 written keeps the landscape in the enclosing environment, which is also fine

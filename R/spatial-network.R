@@ -487,7 +487,7 @@ sync_cell_coords <- function(state) {
 #'   passed; neither can `at`, which places the groups standing *on* the grid).
 #'
 #' @return An `abm_grid` object, recognised by [abm_setup()].
-#' @seealso [abm_network()], [abm_agents()].
+#' @seealso [abm_space()], [abm_agents()].
 #' @export
 #' @examples
 #' life <- abm_setup(

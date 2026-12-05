@@ -27,14 +27,14 @@ new_abm_model <- function(groups, globals, edges, network_spec,
 #'   them for a model with several kinds of agent (for example
 #'   `list(buyers = abm_agents(...), sellers = abm_agents(...))`). One element
 #'   may be an [abm_grid()], which is sugar for a group plus the grid
-#'   [abm_network()] wired to it.
-#' @param network Optionally an [abm_network()] specification. A lattice
-#'   (`type = "grid"` or `"line"`) is built before the agent columns are
-#'   materialised, so the wired group's formulas can read `.x` and `.y` and its
-#'   count is inherited from `dims`.
+#'   [abm_space()] wired to it.
+#' @param network Optionally an [abm_network()] specification: the social
+#'   connections between agents.
 #' @param space Optionally an [abm_space()] specification describing discrete
 #'   grid or continuous coordinate geometry, separate from social connections in
-#'   `network`.
+#'   `network`. A grid is built before the agent columns are materialised, so
+#'   the wired group's formulas can read `.x` and `.y` and its count is
+#'   inherited from `dims`.
 #' @param relations Optional named list of [abm_relation()] objects: directed,
 #'   valued tables of agent pairs, for state that belongs to two agents
 #'   together. They sit alongside the network, which is unchanged. See

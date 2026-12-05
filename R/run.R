@@ -147,6 +147,27 @@
 #' does. In a sweep the error also names the run, with its parameters and the
 #' seed it ran on: a single run with that seed and those `params` reproduces it.
 #'
+#' @section Options:
+#'
+#' Four [options()] change how a run is carried out, none of them what the
+#' model means:
+#'
+#' * `tidyABM.engine` picks the engine: `"auto"` (the default) runs everything
+#'   it can in compiled Rust and hands the rest to R, `"r"` is the pure-R
+#'   reference engine, `"rust"` insists on Rust where a step has a native
+#'   version, and `"both"` runs every step on both engines and stops if they
+#'   differ (for tests and bug reports; user code in a step runs twice).
+#' * `tidyABM.rng` picks where the Rust loop draws from: `"fast"` (the default)
+#'   is tidyABM's own generator, seeded from R's stream at the start of each
+#'   run, so `set.seed()` and `seed` still reproduce a run; `"r"` is R's
+#'   generator, draw for draw, so a run is `identical()` to the R engine's.
+#' * `tidyABM.threads` is how many threads the Rust loop may use, for work that
+#'   splits cleanly, such as grid neighbour sums. The default is the number of
+#'   cores, at most 8; `1` turns threads off. Results do not depend on it.
+#' * `tidyABM.cores` is the default for `cores` below.
+#'
+#' See `vignette("engines")`.
+#'
 #' @param model An `abm_model` from [abm_setup()], built again for every run of
 #'   a sweep or replicates, or a function that builds one from a run's `params`
 #'   and is called once per run. See *A world per run*.

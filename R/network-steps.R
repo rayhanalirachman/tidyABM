@@ -361,7 +361,7 @@ run_unlink <- function(step, state) {
 #'
 #' # One named lattice neighbour
 #'
-#' On a grid or line [abm_network()] the two neighbours either side of a cell
+#' On a grid or line [abm_space()] the two neighbours either side of a cell
 #' are not always interchangeable: a 1-D cellular automaton reads an *ordered*
 #' triple, and "the cell to my north" is a different question from "my
 #' neighbourhood". `.where` restricts the aggregate to the single neighbour in
@@ -387,7 +387,9 @@ run_unlink <- function(step, state) {
 #'   more) is recognised and resolved as a hash join rather than by building
 #'   every pair, so the co-location lookup
 #'   `within = .group == "patches" & .id == own_.cell` -- "the cell I am
-#'   standing on" -- is linear in the population rather than quadratic.
+#'   standing on" -- is linear in the population rather than quadratic. To only
+#'   read the patch you stand on, the read-only `cell_<col>` in [abm_rules()]
+#'   does it without a step.
 #'
 #'   `within = .R` for a relation `R` (or `.R_back`, the reverse direction) is
 #'   the neighbourhood *being* the relation: the rows are the pairs, so it is

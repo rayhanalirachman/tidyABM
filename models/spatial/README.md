@@ -1,7 +1,7 @@
-# The spatial corpus: 10 lattice models
+# The spatial corpus: 11 lattice models
 
 The lattice half of [the corpus](../README.md), kept separate from the
-[fifty-six non-spatial models](../non-spatial/README.md). Those models live in
+[fifty-four non-spatial models](../non-spatial/README.md). Those models live in
 attribute space or on an abstract network; these live on a lattice, and they are
 what the spatial grammar was built against.
 
@@ -98,10 +98,9 @@ documented rather than a gap:
    call sees the state at the *start* of the step, so that needs two calls.
 3. **`abm_tell()`'s right-hand side is evaluated in the *sender's* row.** Ants'
    `abm_tell(chemical ~ chemical + 60, to = .cell)` reads the *ant's*
-   `chemical`, which does not exist. The ant already knows the cell's value
-   (`here_chem`, from the `within =` join), and an additive deposit wants a
-   per-tick mailbox column cleared at the top of the tick and summed with
-   `.resolve = "sum"` — see [`06-ants.md`](06-ants.md).
+   `chemical`, which does not exist. The deposit is
+   `abm_tell(chemical ~ 60, to = .cell, .resolve = "add")`, which increments the
+   patch's own value — see [`06-ants.md`](06-ants.md).
 
 Two of the probe's predicted *results* also did not survive contact:
 

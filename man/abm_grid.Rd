@@ -48,5 +48,5 @@ life <- abm_setup(
 )
 }
 \seealso{
-\code{\link[=abm_network]{abm_network()}}, \code{\link[=abm_agents]{abm_agents()}}.
+\code{\link[=abm_space]{abm_space()}}, \code{\link[=abm_agents]{abm_agents()}}.
 }

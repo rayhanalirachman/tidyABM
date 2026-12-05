@@ -245,6 +245,30 @@ does. In a sweep the error also names the run, with its parameters and the
 seed it ran on: a single run with that seed and those \code{params} reproduces it.
 }
 
+\section{Options}{
+
+
+Four \code{\link[=options]{options()}} change how a run is carried out, none of them what the
+model means:
+\itemize{
+\item \code{tidyABM.engine} picks the engine: \code{"auto"} (the default) runs everything
+it can in compiled Rust and hands the rest to R, \code{"r"} is the pure-R
+reference engine, \code{"rust"} insists on Rust where a step has a native
+version, and \code{"both"} runs every step on both engines and stops if they
+differ (for tests and bug reports; user code in a step runs twice).
+\item \code{tidyABM.rng} picks where the Rust loop draws from: \code{"fast"} (the default)
+is tidyABM's own generator, seeded from R's stream at the start of each
+run, so \code{set.seed()} and \code{seed} still reproduce a run; \code{"r"} is R's
+generator, draw for draw, so a run is \code{identical()} to the R engine's.
+\item \code{tidyABM.threads} is how many threads the Rust loop may use, for work that
+splits cleanly, such as grid neighbour sums. The default is the number of
+cores, at most 8; \code{1} turns threads off. Results do not depend on it.
+\item \code{tidyABM.cores} is the default for \code{cores} below.
+}
+
+See \code{vignette("engines")}.
+}
+
 \examples{
 economy <- abm_setup(agents = abm_agents(n = 50, money = 100))
 go <- abm_go(

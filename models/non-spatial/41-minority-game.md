@@ -35,8 +35,10 @@ minority_game <- function(n = 101, m = 5, s = 2, ticks = 2000, seed = 1) {
   )
 
   go <- abm_go(
+    # play the strategy that has done best so far, ties broken by the first
     abm_rules(action ~ vapply(seq_along(strategies), function(i) {
-      as.integer(strategies[[i]][history, which.max(score[[i]])])
+      best <- which.max(score[[i]])
+      as.integer(strategies[[i]][history, best])
     }, integer(1))),
 
     abm_global(attendance ~ sum(action)),

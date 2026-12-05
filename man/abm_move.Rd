@@ -2,7 +2,7 @@
 % Please edit documentation in R/spatial-move.R
 \name{abm_move}
 \alias{abm_move}
-\title{Move agents across a lattice}
+\title{Move agents across a lattice or a space}
 \usage{
 abm_move(
   along = NULL,
@@ -37,9 +37,10 @@ where \code{when} is \code{FALSE} stay put and still occupy their cells for
 cell along it, rather than choosing a cell by value. Cannot be combined
 with \code{to}, \code{range} or \code{axes_only}.}
 
-\item{range}{How many cells out to look. \code{1} (the default) is the adjacent
-cells only. Larger values reach further, following the lattice's own
-\code{diagonals} and \code{torus} settings.}
+\item{range}{How many cells out to look: a number, or an expression over the
+mover's columns for a range of its own per agent (\code{range = vision}).
+\code{NULL} (the default) is \code{1}, the adjacent cells only. Larger values reach
+further, following the lattice's own \code{diagonals} and \code{torus} settings.}
 
 \item{axes_only}{Whether to scan only along the four axes (north, south,
 east, west) rather than over the whole neighbourhood. With \code{range = 1} on
@@ -71,6 +72,11 @@ standing on. This is \code{"random_neighbour"} with \code{avoid_occupied = TRUE}
 \item \verb{uphill(<expr>)} / \verb{downhill(<expr>)} -- the candidate cell maximising or
 minimising \code{expr}. The cell the agent is already standing on is itself a
 candidate, so nothing can push an agent off the best cell in reach.
+\item \code{"random_empty"} -- a uniformly drawn empty cell anywhere on the lattice,
+wherever the mover is now (a relocation, not a step). \code{"random_cell"} is
+the same without the emptiness condition.
+\item \code{offset(dx, dy)} / \code{forward(by, heading)} -- on a continuous
+\code{\link[=abm_space]{abm_space()}}, a displacement or a step along a heading.
 \item \code{"stay"} -- nobody moves. Useful as the inert branch of a model that
 switches movement on and off.
 }
@@ -129,10 +135,13 @@ abm_move(along = "patches", who = "people", to = uphill(psugar),
 
 # Langton's Ant: one cell along a stored heading
 abm_move(along = "patches", who = "ant", direction = heading)
+
+# only the hungry ones move, to a random empty cell anywhere
+abm_move(to = "random_empty", when = energy < 2)
 }
 \seealso{
 \code{\link[=abm_go]{abm_go()}}, which lists every step and fixes the order they run in.
-\code{\link[=abm_network]{abm_network()}} for the lattice itself.
+\code{\link[=abm_space]{abm_space()}} for the lattice itself.
 
 Other agent update steps:
 \code{\link[=abm_global]{abm_global()}},

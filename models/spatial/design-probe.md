@@ -6,6 +6,13 @@ tidyABM. The question for each is only: **what does the grammar need before this
 model can be written the way the rest of the corpus is written** — as three
 statements, typed steps, tidy output.
 
+> A historical record. The sketches below use the syntax of the time: the lattice as
+> `abm_network(type = "grid" | "line")` (now `abm_space(type = "grid")` passed as
+> `abm_setup(space =)`, the network form kept as an alias), `abm_match(by =)` (now
+> `sides =` / `coords =`), and a mobile agent's patch read through
+> `abm_neighbours(within = .id == own_.cell)` (now the read-only `cell_<col>`). The
+> current surface is [`grammar-spec.md`](grammar-spec.md).
+
 Models 1–8 span the difficulty axis; 9–13 were added to check the findings
 generalise across domains (physics, political science) and edge cases (a single
 deterministic agent, sequential dynamics, 1-D traffic, global feedback).

@@ -104,7 +104,10 @@ impl Lanes {
         let s = &mut self.s;
         let mut r = [0u64; 4];
         for l in 0..4 {
-            r[l] = s[0][l].wrapping_add(s[3][l]).rotate_left(23).wrapping_add(s[0][l]);
+            r[l] = s[0][l]
+                .wrapping_add(s[3][l])
+                .rotate_left(23)
+                .wrapping_add(s[0][l]);
             let t = s[1][l] << 17;
             s[2][l] ^= s[0][l];
             s[3][l] ^= s[1][l];
@@ -206,7 +209,11 @@ pub fn shuffle(g: &mut Xoshiro, x: &mut [i32]) {
             pos = 0;
         }
         let w = buf[pos >> 1];
-        let h = if pos & 1 == 0 { w as u32 } else { (w >> 32) as u32 };
+        let h = if pos & 1 == 0 {
+            w as u32
+        } else {
+            (w >> 32) as u32
+        };
         pos += 1;
         h
     };
@@ -234,7 +241,10 @@ mod tests {
         for _ in 0..70_000 {
             seen[g.index(7) as usize] += 1;
         }
-        assert!(seen.iter().all(|&c| (9_000..11_000).contains(&c)), "{seen:?}");
+        assert!(
+            seen.iter().all(|&c| (9_000..11_000).contains(&c)),
+            "{seen:?}"
+        );
         assert_eq!(g.index(1), 0);
     }
 
@@ -260,7 +270,10 @@ mod tests {
     fn the_same_seed_gives_the_same_stream() {
         let (mut a, mut b) = (Xoshiro::seeded(9, 9), Xoshiro::seeded(9, 9));
         assert!((0..100).all(|_| a.next_u64() == b.next_u64()));
-        assert_ne!(Xoshiro::seeded(9, 9).next_u64(), Xoshiro::seeded(9, 10).next_u64());
+        assert_ne!(
+            Xoshiro::seeded(9, 9).next_u64(),
+            Xoshiro::seeded(9, 10).next_u64()
+        );
     }
 
     #[test]
@@ -314,7 +327,10 @@ mod tests {
             *count.entry(x).or_insert(0u32) += 1;
         }
         assert_eq!(count.len(), 24);
-        assert!(count.values().all(|&c| (9_400..10_600).contains(&c)), "{count:?}");
+        assert!(
+            count.values().all(|&c| (9_400..10_600).contains(&c)),
+            "{count:?}"
+        );
         let mut first = [0u32; 70];
         for _ in 0..70_000 {
             let mut x: Vec<i32> = (0..70).collect();
@@ -326,7 +342,10 @@ mod tests {
                 assert!(y == (0..70).collect::<Vec<_>>());
             }
         }
-        assert!(first.iter().all(|&c| (800..1_200).contains(&c)), "{first:?}");
+        assert!(
+            first.iter().all(|&c| (800..1_200).contains(&c)),
+            "{first:?}"
+        );
         let run = || {
             let mut g = Xoshiro::seeded(5, 5);
             let mut x: Vec<i32> = (0..1_000).collect();

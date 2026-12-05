@@ -1022,7 +1022,11 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
     let pool: std::borrow::Cow<[i32]> = if elig.iter().all(|&e| e) {
         std::borrow::Cow::Borrowed(&ids[..])
     } else {
-        (0..n).filter(|&i| elig[i]).map(|i| ids[i]).collect::<Vec<_>>().into()
+        (0..n)
+            .filter(|&i| elig[i])
+            .map(|i| ids[i])
+            .collect::<Vec<_>>()
+            .into()
     };
     let mut out_id: Vec<i32> = Vec::new();
     let mut out_partner: Vec<i32> = Vec::new();
@@ -1172,7 +1176,11 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                     let cands: std::borrow::Cow<[i32]> = if among.iter().all(|&a| a) {
                         std::borrow::Cow::Borrowed(&ids[..])
                     } else {
-                        (0..n).filter(|&i| among[i]).map(|i| ids[i]).collect::<Vec<_>>().into()
+                        (0..n)
+                            .filter(|&i| among[i])
+                            .map(|i| ids[i])
+                            .collect::<Vec<_>>()
+                            .into()
                     };
                     if pool.is_empty() || cands.is_empty() {
                         return Ok(Some(()));
@@ -1194,7 +1202,9 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                         // clashes are rare: a branch-free test per block first
                         if d.iter().zip(q).fold(false, |a, (x, y)| a | (x == y)) {
                             clash.extend(
-                                (0..d.len()).filter(|&j| d[j] == q[j]).map(|j| (c * 256 + j) as u32),
+                                (0..d.len())
+                                    .filter(|&j| d[j] == q[j])
+                                    .map(|j| (c * 256 + j) as u32),
                             );
                         }
                     }
@@ -1865,7 +1875,10 @@ fn emit_pairs(p: &[i32], roles: Option<(&[u8], &[SEXP])>, ix: &IdIndex) -> Paire
     };
     let mut scatter = |j: usize, m: usize, x: i32, y: i32| {
         if let Some((min, _)) = shift {
-            let (u, v) = (x.wrapping_sub(min) as u32 as usize, y.wrapping_sub(min) as u32 as usize);
+            let (u, v) = (
+                x.wrapping_sub(min) as u32 as usize,
+                y.wrapping_sub(min) as u32 as usize,
+            );
             mrow[u] = j as u32;
             mrow[v] = (m + j) as u32;
             prow[u] = v as u32;
@@ -1912,13 +1925,21 @@ fn emit_pairs(p: &[i32], roles: Option<(&[u8], &[SEXP])>, ix: &IdIndex) -> Paire
     let gid: Vec<i32> = (1..=m as i32).chain(1..=m as i32).collect();
     // each agent is in at most one pair, so every agent is placed when 2 * m cover them
     let direct = shift.map(|(_, len)| (mrow, prow, 2 * m == len));
-    Paired { id, partner, gid, role, direct }
+    Paired {
+        id,
+        partner,
+        gid,
+        role,
+        direct,
+    }
 }
 
 /// Each agent's match row and partner row for choosers `a[i]` (match row `i`) each with partner `b[i]`,
 /// who need not be matched themselves.
 fn chooser_rows(ix: &IdIndex, a: &[i32], b: &[i32]) -> Option<PairRows> {
-    let IdIndex::Shift { min, len } = *ix else { return None };
+    let IdIndex::Shift { min, len } = *ix else {
+        return None;
+    };
     let (mut mrow, mut prow) = (vec![NO_ROW; len], vec![NO_ROW; len]);
     for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
         let p = x.wrapping_sub(min) as u32 as usize;
@@ -1976,7 +1997,8 @@ fn agent_rows(
     };
     // sufficient for "every agent is placed" (a match row with a group id)
     let placed = placed_by_pairing
-        || (mrow.iter().all(|&r| r != NO_ROW) && gid.iter().all(|&g| g != tidyabm_core::sample::NA_INT));
+        || (mrow.iter().all(|&r| r != NO_ROW)
+            && gid.iter().all(|&g| g != tidyabm_core::sample::NA_INT));
     (ids.to_vec(), mrow, prow, placed)
 }
 
@@ -1998,7 +2020,9 @@ fn pair_codes(
     at: impl Fn(i32) -> Option<usize>,
 ) -> savvy::Result<()> {
     for (k, (x, y)) in pairs.enumerate() {
-        let (Some(i), Some(j)) = (at(x), at(y)) else { return Err(bad("role: unknown id")) };
+        let (Some(i), Some(j)) = (at(x), at(y)) else {
+            return Err(bad("role: unknown id"));
+        };
         let (p, q) = (cc[i], cc[j]);
         code[k] = (p & q >> 1 & 1) | (q & p >> 1 & 1) << 1;
     }
@@ -2016,12 +2040,17 @@ fn role_codes(
     row_of: &IdIndex,
 ) -> savvy::Result<Vec<u8>> {
     let (c1, c2) = rc;
-    let cc: Vec<u8> = c1.iter().zip(c2).map(|(&x, &y)| x as u8 | (y as u8) << 1).collect();
+    let cc: Vec<u8> = c1
+        .iter()
+        .zip(c2)
+        .map(|(&x, &y)| x as u8 | (y as u8) << 1)
+        .collect();
     let mut code = vec![0u8; n];
     match *row_of {
         IdIndex::Shift { min, len } => pair_codes(pairs, &cc, &mut code, |id| {
             let d = i64::from(id) - i64::from(min);
-            (id != tidyabm_core::sample::NA_INT && (0..len as i64).contains(&d)).then_some(d as usize)
+            (id != tidyabm_core::sample::NA_INT && (0..len as i64).contains(&d))
+                .then_some(d as usize)
         })?,
         _ => pair_codes(pairs, &cc, &mut code, |id| row_of.get(id))?,
     }
@@ -2061,7 +2090,13 @@ fn assign_roles(
     b: &[i32],
     row_of: &IdIndex,
 ) -> savvy::Result<(Vec<i32>, Vec<i32>, Vec<SEXP>, Vec<SEXP>)> {
-    let code = role_codes(r, rc, a.iter().copied().zip(b.iter().copied()), a.len(), row_of)?;
+    let code = role_codes(
+        r,
+        rc,
+        a.iter().copied().zip(b.iter().copied()),
+        a.len(),
+        row_of,
+    )?;
     let n = a.len();
     let (mut ka, mut kb) = (vec![0; n], vec![0; n]);
     let (mut ra, mut rb) = (vec![names[0]; n], vec![names[0]; n]);

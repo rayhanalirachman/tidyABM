@@ -1,5 +1,9 @@
 use super::*;
 
+/// One group's rule evaluation, boxed so `exec_rules` can pick it at run time.
+type GroupEval<'a> =
+    dyn FnMut(&[Vals], usize) -> savvy::Result<Result<Vals<'static>, Decline>> + 'a;
+
 /// Write one relation target column from `exec_rules()` into `rels_s`, matching
 /// `write_relation_rule()` + `write_relation()`. Returns `Ok(None)` to decline.
 #[allow(clippy::too_many_arguments)]
@@ -216,10 +220,20 @@ pub(super) fn exec_rules(
     let groups = elt(st, gi);
     let gnames = names_of(groups)?;
     enum RuleWrite {
-        Direct { target: SEXP, val: Vals<'static> },
+        Direct {
+            target: SEXP,
+            val: Vals<'static>,
+        },
         /// only the rows a conditional update changes
-        Sparse { target: SEXP, rows: Vec<u32>, val: Vals<'static> },
-        Alloc { target: SEXP, out_idx: usize },
+        Sparse {
+            target: SEXP,
+            rows: Vec<u32>,
+            val: Vals<'static>,
+        },
+        Alloc {
+            target: SEXP,
+            out_idx: usize,
+        },
     }
     struct GroupCommit {
         k: usize,
@@ -514,7 +528,12 @@ pub(super) fn exec_rules(
             let Some(&t) = gp.targets.get(pos).filter(|_| cond_ok) else {
                 return Ok(None);
             };
-            let once = gp.targets.iter().filter(|&&u| find(&[u], t).is_some()).count() == 1;
+            let once = gp
+                .targets
+                .iter()
+                .filter(|&&u| find(&[u], t).is_some())
+                .count()
+                == 1;
             if !once || plan.rules_rels.iter().any(|x| x.name == t) {
                 return Ok(None);
             }
@@ -552,9 +571,8 @@ pub(super) fn exec_rules(
                 let _ = csr.set(c);
             }
             // only reached for integer keys, which `group_csr` always groups
-            let csr_of = || {
-                csr.get_or_init(|| tidyabm_core::expr::group_csr(&gid).expect("integer key"))
-            };
+            let csr_of =
+                || csr.get_or_init(|| tidyabm_core::expr::group_csr(&gid).expect("integer key"));
             let mut loc_cache: Option<Vec<Vec<usize>>> = None;
             let (nc, nm, ni) = (gp.cols.len(), gp.mcols.len(), ins.len());
             let mut vals = Vec::with_capacity(gp.order.len());
@@ -642,30 +660,29 @@ pub(super) fn exec_rules(
                         })
                         .collect()
                 });
-                let eval_groups = |mut run: Box<
-                    dyn FnMut(&[Vals], usize) -> savvy::Result<Result<Vals<'static>, Decline>> + '_,
-                >|
-                 -> savvy::Result<Result<Vec<Vals<'static>>, Decline>> {
-                    let mut parts = Vec::with_capacity(loc.len());
-                    for rows_g in loc.iter() {
-                        let sliced: Vec<Vals> = ins
-                            .iter()
-                            .enumerate()
-                            .map(|(j, v)| {
-                                if j < nc || j >= ni - nm {
-                                    tidyabm_core::expr::take(v, rows_g)
-                                } else {
-                                    v.clone()
-                                }
-                            })
-                            .collect();
-                        match run(&sliced, rows_g.len())? {
-                            Ok(v) => parts.push(v),
-                            Err(d) => return Ok(Err(d)),
+                let eval_groups =
+|mut run: Box<GroupEval<'_>>|
+                     -> savvy::Result<Result<Vec<Vals<'static>>, Decline>> {
+                        let mut parts = Vec::with_capacity(loc.len());
+                        for rows_g in loc.iter() {
+                            let sliced: Vec<Vals> = ins
+                                .iter()
+                                .enumerate()
+                                .map(|(j, v)| {
+                                    if j < nc || j >= ni - nm {
+                                        tidyabm_core::expr::take(v, rows_g)
+                                    } else {
+                                        v.clone()
+                                    }
+                                })
+                                .collect();
+                            match run(&sliced, rows_g.len())? {
+                                Ok(v) => parts.push(v),
+                                Err(d) => return Ok(Err(d)),
+                            }
                         }
-                    }
-                    Ok(Ok(parts))
-                };
+                        Ok(Ok(parts))
+                    };
                 // a drawing rule loads the generator once for all groups
                 let parts = if prog.draws_rule(k) {
                     crate::rng::with_rng(|r| {
@@ -760,7 +777,9 @@ pub(super) fn exec_rules(
                                             sparse.push(None);
                                         }
                                         expr::RuleOut::Sparse(sp) => {
-                                            full.push(Vals::Lgl(std::borrow::Cow::Owned(Vec::new())));
+                                            full.push(Vals::Lgl(std::borrow::Cow::Owned(
+                                                Vec::new(),
+                                            )));
                                             sparse.push(Some(sp));
                                         }
                                     }
@@ -805,7 +824,8 @@ pub(super) fn exec_rules(
         let active_rows = narrowed.as_ref().map(|(_, a)| a.as_slice());
         let mut group_targets: Vec<SEXP> = Vec::with_capacity(res.len());
         let mut group_vals: Vec<Vals> = Vec::with_capacity(res.len());
-        let mut group_sparse: Vec<Option<tidyabm_core::fused::Sparse>> = Vec::with_capacity(res.len());
+        let mut group_sparse: Vec<Option<tidyabm_core::fused::Sparse>> =
+            Vec::with_capacity(res.len());
         for (i, v) in res.into_iter().enumerate() {
             if let Some(sr) = plan.rules_rels.iter().find(|r| r.name == targets[i]) {
                 let rels_s = match &cur_rels {
@@ -841,7 +861,11 @@ pub(super) fn exec_rules(
         for (i, v) in group_vals.into_iter().enumerate() {
             let t = group_targets[i];
             if let Some(sp) = group_sparse[i].take() {
-                writes.push(RuleWrite::Sparse { target: t, rows: sp.rows, val: sp.vals });
+                writes.push(RuleWrite::Sparse {
+                    target: t,
+                    rows: sp.rows,
+                    val: sp.vals,
+                });
                 continue;
             }
             let existing = find(cn, t).map(|j| elt(g, j));
@@ -981,7 +1005,9 @@ pub(super) fn exec_rules(
                         },
                     )?;
                     if !ok {
-                        return Err(bad("in-place sparse write failed after compatibility check"));
+                        return Err(bad(
+                            "in-place sparse write failed after compatibility check",
+                        ));
                     }
                 }
                 RuleWrite::Alloc { target, out_idx } => {

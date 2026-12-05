@@ -222,13 +222,4 @@ extern "C" {
         ngroups: c_int,
         narm: c_int,
     ) -> c_int;
-    pub fn tidyabm_ld_seg_agg(
-        x: *const f64,
-        seg_agent: *const usize,
-        seg_end: *const usize,
-        nseg: isize,
-        out: *mut f64,
-        narm: c_int,
-        is_mean: c_int,
-    );
 }

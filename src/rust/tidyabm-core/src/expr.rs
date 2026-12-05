@@ -2900,9 +2900,17 @@ fn pick2<T: Copy>(c: &[i32], t: &[T], f: &[T], na: T) -> Vec<T> {
     };
     let n = c.len();
     // the lazy callers pass an empty slice for a branch no row takes
-    let (t0, f0) = (t.first().copied().unwrap_or(na), f.first().copied().unwrap_or(na));
+    let (t0, f0) = (
+        t.first().copied().unwrap_or(na),
+        f.first().copied().unwrap_or(na),
+    );
     match (t.len() == n, f.len() == n) {
-        (true, true) => c.iter().zip(t).zip(f).map(|((&ci, &tv), &fv)| sel(ci, tv, fv)).collect(),
+        (true, true) => c
+            .iter()
+            .zip(t)
+            .zip(f)
+            .map(|((&ci, &tv), &fv)| sel(ci, tv, fv))
+            .collect(),
         (true, false) => {
             let fv = f0;
             c.iter().zip(t).map(|(&ci, &tv)| sel(ci, tv, fv)).collect()
@@ -3556,9 +3564,9 @@ impl FastDblProg {
                                 let conv = |s: &DblSlice<'_>| -> Option<Vec<f64>> {
                                     match s {
                                         DblSlice::F64(_) => None,
-                                        DblSlice::Lgl(x) => {
-                                            Some(x.iter().map(|&c| lgl_to_f64(c, na_real)).collect())
-                                        }
+                                        DblSlice::Lgl(x) => Some(
+                                            x.iter().map(|&c| lgl_to_f64(c, na_real)).collect(),
+                                        ),
                                     }
                                 };
                                 let (cx, cy) = (conv(&xa), conv(&yb));
@@ -4151,12 +4159,18 @@ pub(crate) mod tests {
         let (c1, c2, c3): (&[i32], &[i32], &[i32]) = (&[1, 0, NA_INT, 0], &[1, 1, 1, 0], &[1]);
         let (v1, v2): (&[i32], &[i32]) = (&[10, 11, 12, 13], &[20]);
         // vector and scalar values, a vector default, `NA` no match
-        assert_eq!(pick(4, &[c1, c2], &[v1, v2], Some(&[0, 1, 2, 3]), -1), [10, 20, 20, 3]);
+        assert_eq!(
+            pick(4, &[c1, c2], &[v1, v2], Some(&[0, 1, 2, 3]), -1),
+            [10, 20, 20, 3]
+        );
         // no default: NA; a scalar TRUE condition last catches the rest
         assert_eq!(pick(4, &[c1, c2], &[v1, v2], None, -1), [10, 20, 20, -1]);
         assert_eq!(pick(4, &[c1, c3], &[v1, v2], None, -1), [10, 20, 20, 20]);
         // a scalar FALSE condition first is skipped
-        assert_eq!(pick(4, &[&[0], c2], &[v1, v1], Some(&[7]), -1), [10, 11, 12, 7]);
+        assert_eq!(
+            pick(4, &[&[0], c2], &[v1, v1], Some(&[7]), -1),
+            [10, 11, 12, 7]
+        );
     }
 
     #[test]
@@ -4427,7 +4441,7 @@ pub(crate) mod tests {
             panic!()
         };
         assert_eq!(*v, [1.5, 2.5, 1.5]);
-            let e = Node::RDist(
+        let e = Node::RDist(
             2,
             false,
             Box::new(Node::ConstVec(Vals::Dbl(Cow::Owned(vec![1.0, 2.0])))),

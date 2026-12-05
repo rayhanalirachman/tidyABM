@@ -14,7 +14,8 @@ use tidyabm_core::xoshiro::Xoshiro;
 fn fast_fill(g: &mut Xoshiro, out: &mut [f64], d: Draw) -> bool {
     // the same Rmath function (fn pointers compared by address)
     let is = |f: usize, h: usize| f == h;
-    let (runif, rnorm, rlnorm): (Rmath2, Rmath2, Rmath2) = (rapi::Rf_runif, rapi::Rf_rnorm, rapi::Rf_rlnorm);
+    let (runif, rnorm, rlnorm): (Rmath2, Rmath2, Rmath2) =
+        (rapi::Rf_runif, rapi::Rf_rnorm, rapi::Rf_rlnorm);
     let rexp: Rmath1 = rapi::Rf_rexp;
     let bulk = out.len() >= tidyabm_core::xoshiro::LANES_MIN;
     match d {
@@ -33,9 +34,9 @@ fn fast_fill(g: &mut Xoshiro, out: &mut [f64], d: Draw) -> bool {
         Draw::Exp => out.iter_mut().for_each(|o| *o = -g.unif().ln()),
         Draw::Index(dn) => out.iter_mut().for_each(|o| *o = g.index(dn as u64) as f64),
         // `?runif`, `?rnorm`, `?rlnorm`: callers have checked the parameters
-        Draw::Rmath2(f, a, b) if is(f as usize, runif as usize) => {
-            out.iter_mut().for_each(|o| *o = if a == b { a } else { a + (b - a) * g.unif() })
-        }
+        Draw::Rmath2(f, a, b) if is(f as usize, runif as usize) => out
+            .iter_mut()
+            .for_each(|o| *o = if a == b { a } else { a + (b - a) * g.unif() }),
         Draw::Rmath2(f, a, b) if is(f as usize, rnorm as usize) => {
             out.iter_mut().for_each(|o| *o = a + b * g.norm())
         }
@@ -167,7 +168,9 @@ impl RRng {
     /// Fill `out` with random bits from the fast generator; `false` (nothing drawn)
     /// when the run uses R's generator.
     pub fn fill_bits(&mut self, out: &mut [u64]) -> bool {
-        let Some(g) = self.fast.as_mut() else { return false };
+        let Some(g) = self.fast.as_mut() else {
+            return false;
+        };
         out.iter_mut().for_each(|o| *o = g.next_u64());
         true
     }
@@ -236,4 +239,3 @@ impl RDraws for RRng {
         crate::reduce::sum(x, false)
     }
 }
-

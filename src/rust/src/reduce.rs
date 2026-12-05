@@ -117,6 +117,11 @@ pub fn group_sum(x: &[f64], g: &[i32], ngroups: usize, na_rm: bool) -> Result<Ve
 
 /// Batched per-segment `sum` (`is_mean == false`) or `mean` (`is_mean == true`)
 /// of `x`, writing `out[seg_agent[s]]` for each segment `seg_end`.
+///
+/// Accumulates in `f64`, not long double: the R engine reduces neighbour pair
+/// summaries with a double accumulator, so a long double here differs from it in the
+/// last bit on x86_64 (and on Windows worker threads start with the x87 unit at
+/// double precision, so a long double would also depend on the thread count).
 pub fn seg_agg(
     x: &[f64],
     seg_agent: &[usize],
@@ -126,21 +131,34 @@ pub fn seg_agg(
     is_mean: bool,
 ) {
     assert_eq!(seg_agent.len(), seg_end.len());
-    assert!(seg_agent.iter().all(|&i| i < out.len()));
-    assert!(seg_end.last().copied().unwrap_or(0) <= x.len());
-    assert!(seg_end.windows(2).all(|w| w[0] <= w[1]));
-    // SAFETY: every index in `seg_agent` is `< out.len()`, `seg_end` is monotonic
-    // and bounded by `x.len()`, and C only reads `x`/`seg_agent`/`seg_end` and
-    // writes `out[dst]`.
-    unsafe {
-        rapi::tidyabm_ld_seg_agg(
-            x.as_ptr(),
-            seg_agent.as_ptr(),
-            seg_end.as_ptr(),
-            seg_agent.len() as isize,
-            out.as_mut_ptr(),
-            na_rm as std::os::raw::c_int,
-            is_mean as std::os::raw::c_int,
-        );
+    let empty = if is_mean { mean(&[]) } else { 0.0 };
+    let mut a = 0;
+    for (&dst, &b) in seg_agent.iter().zip(seg_end) {
+        let seg = &x[a..b];
+        let (mut s, mut cnt) = (0.0f64, 0u32);
+        for &e in seg {
+            if !(na_rm && e.is_nan()) {
+                s += e;
+                cnt += 1;
+            }
+        }
+        out[dst] = if !is_mean {
+            s
+        } else if cnt == 0 {
+            empty
+        } else {
+            let mut m = s / f64::from(cnt);
+            if m.is_finite() {
+                let mut resid = 0.0f64;
+                for &e in seg {
+                    if !(na_rm && e.is_nan()) {
+                        resid += e - m;
+                    }
+                }
+                m += resid / f64::from(cnt);
+            }
+            m
+        };
+        a = b;
     }
 }

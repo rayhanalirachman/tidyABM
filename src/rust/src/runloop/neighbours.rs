@@ -677,7 +677,11 @@ fn csr_threaded(
             .iter()
             .map(|&f| (f != 0).then(|| vec![inp.na_real; n]))
             .collect();
-        let mut its: Vec<_> = cols.iter_mut().flatten().map(|c| c.chunks_mut(bsz)).collect();
+        let mut its: Vec<_> = cols
+            .iter_mut()
+            .flatten()
+            .map(|c| c.chunks_mut(bsz))
+            .collect();
         let blocks: Vec<CsrBlk> = seen
             .chunks_mut(bsz)
             .enumerate()
@@ -1569,7 +1573,14 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 (None, None) => {
                     if let Some(d) = dists {
                         Vals::Dbl(Cow::Owned(d.to_vec()))
+                    } else if cxy.is_none() && !cp.rules_need_dist {
+                        // Only the rules' inputs arrive without distances or coordinates
+                        // (a grid index measures `.dist` from cells, not `.x` / `.y`), and
+                        // then only `within` reads `.dist`, never the rules.
+                        Vals::Dbl(Cow::Borrowed(&[0.0]))
                     } else {
+                        // `.dist` is read here, so the caller passed distances (a spatial
+                        // index) or ensured the coordinates (no index).
                         let (cx, cy) = cxy.as_ref().expect("has_dist");
                         let fy = cy.as_ref().map(|y| y[i]);
                         let dv: Vec<f64> = match rows {

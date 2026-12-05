@@ -2981,7 +2981,12 @@ pub(super) fn read_match_view<'a>(
             cost: nm.cost.as_deref(),
             size: nm.size,
             index: MatchIndex::Lazy(&nm.index, &nm.id),
-            agent: Some((&nm.agent_ids, &nm.agent_mrow, nm.agent_placed, &nm.agent_prow)),
+            agent: Some((
+                &nm.agent_ids,
+                &nm.agent_mrow,
+                nm.agent_placed,
+                &nm.agent_prow,
+            )),
         })));
     }
     let Some(mi) = find_str(st, b"match")? else {
@@ -3258,7 +3263,13 @@ fn match_inputs_with_cells(
         let partner: Option<Vec<i32>> = if needs_partner {
             Some(
                 idx.iter()
-                    .map(|&r| if r == NO_ROW { NA_INT } else { mv.partner[r as usize] })
+                    .map(|&r| {
+                        if r == NO_ROW {
+                            NA_INT
+                        } else {
+                            mv.partner[r as usize]
+                        }
+                    })
                     .collect(),
             )
         } else {
@@ -3375,14 +3386,26 @@ fn match_inputs_with_cells(
             )),
             b".group_id" => Vals::Int(Cow::Owned(
                 idx.iter()
-                    .map(|&r| if r == NO_ROW { NA_INT } else { mv.gid[r as usize] })
+                    .map(|&r| {
+                        if r == NO_ROW {
+                            NA_INT
+                        } else {
+                            mv.gid[r as usize]
+                        }
+                    })
                     .collect(),
             )),
             b".role" => Vals::Str(Cow::Owned(if mv.role.is_empty() {
                 vec![na_str; gids.len()]
             } else {
                 idx.iter()
-                    .map(|&r| if r == NO_ROW { na_str } else { mv.role[r as usize] as usize })
+                    .map(|&r| {
+                        if r == NO_ROW {
+                            na_str
+                        } else {
+                            mv.role[r as usize] as usize
+                        }
+                    })
                     .collect()
             })),
             b".cost" => Vals::Dbl(Cow::Owned(
@@ -3409,7 +3432,9 @@ fn match_inputs_with_cells(
                     };
                     // the pairing already wrote each agent's partner row when the stack is
                     // the population it matched
-                    let same = mv.agent.is_some_and(|a| a.0 == gids && !a.3.is_empty() && a.0 == &all[..]);
+                    let same = mv
+                        .agent
+                        .is_some_and(|a| a.0 == gids && !a.3.is_empty() && a.0 == &all[..]);
                     stack = Some((sizes, (!same).then(|| IdIndex::new(&all))));
                 }
                 let (sizes, at) = stack.as_ref().ok_or_else(|| bad("stack"))?;
@@ -3418,10 +3443,18 @@ fn match_inputs_with_cells(
                 };
                 // combined[[col]][match(partner, combined$.id)]
                 let rows_p = rows_p.get_or_insert_with(|| {
-                    let part = |r: u32| if r == NO_ROW { NA_INT } else { mv.partner[r as usize] };
+                    let part = |r: u32| {
+                        if r == NO_ROW {
+                            NA_INT
+                        } else {
+                            mv.partner[r as usize]
+                        }
+                    };
                     match (at, mv.agent) {
                         (None, Some(a)) => Cow::Borrowed(a.3),
-                        (None, None) => unreachable!("stack without an index needs the agent arrays"),
+                        (None, None) => {
+                            unreachable!("stack without an index needs the agent arrays")
+                        }
                         (Some(IdIndex::Shift { min, len }), _) => {
                             let (min, len) = (*min, *len);
                             // a wrapped difference (NA included) is >= len: see `IdIndex::new`
@@ -3429,7 +3462,11 @@ fn match_inputs_with_cells(
                                 idx.iter()
                                     .map(|&r| {
                                         let a = part(r).wrapping_sub(min) as u32 as usize;
-                                        if a < len { a as u32 } else { NO_ROW }
+                                        if a < len {
+                                            a as u32
+                                        } else {
+                                            NO_ROW
+                                        }
                                     })
                                     .collect(),
                             )
@@ -3446,16 +3483,28 @@ fn match_inputs_with_cells(
                 });
                 match &v {
                     Vals::Dbl(x) => Vals::Dbl(Cow::Owned(
-                        rows_p.iter().map(|&r| if r == NO_ROW { na_real } else { x[r as usize] }).collect(),
+                        rows_p
+                            .iter()
+                            .map(|&r| if r == NO_ROW { na_real } else { x[r as usize] })
+                            .collect(),
                     )),
                     Vals::Int(x) => Vals::Int(Cow::Owned(
-                        rows_p.iter().map(|&r| if r == NO_ROW { NA_INT } else { x[r as usize] }).collect(),
+                        rows_p
+                            .iter()
+                            .map(|&r| if r == NO_ROW { NA_INT } else { x[r as usize] })
+                            .collect(),
                     )),
                     Vals::Lgl(x) => Vals::Lgl(Cow::Owned(
-                        rows_p.iter().map(|&r| if r == NO_ROW { NA_INT } else { x[r as usize] }).collect(),
+                        rows_p
+                            .iter()
+                            .map(|&r| if r == NO_ROW { NA_INT } else { x[r as usize] })
+                            .collect(),
                     )),
                     Vals::Str(x) => Vals::Str(Cow::Owned(
-                        rows_p.iter().map(|&r| if r == NO_ROW { na_str } else { x[r as usize] }).collect(),
+                        rows_p
+                            .iter()
+                            .map(|&r| if r == NO_ROW { na_str } else { x[r as usize] })
+                            .collect(),
                     )),
                 }
             }
@@ -3853,7 +3902,11 @@ impl IdIndex {
                 .map(|&id| {
                     // a wrapped difference (NA included) is >= len: see `IdIndex::new`
                     let a = id.wrapping_sub(*min) as u32 as usize;
-                    if a < *len { a as u32 } else { NO_ROW }
+                    if a < *len {
+                        a as u32
+                    } else {
+                        NO_ROW
+                    }
                 })
                 .collect(),
             IdIndex::Dense { min, table } => ids
@@ -3862,10 +3915,16 @@ impl IdIndex {
                     if id == NA_INT || id < *min {
                         return NO_ROW;
                     }
-                    table.get((i64::from(id) - i64::from(*min)) as usize).copied().unwrap_or(NO_ROW)
+                    table
+                        .get((i64::from(id) - i64::from(*min)) as usize)
+                        .copied()
+                        .unwrap_or(NO_ROW)
                 })
                 .collect(),
-            IdIndex::Open { .. } => ids.iter().map(|&id| self.get(id).map_or(NO_ROW, |r| r as u32)).collect(),
+            IdIndex::Open { .. } => ids
+                .iter()
+                .map(|&id| self.get(id).map_or(NO_ROW, |r| r as u32))
+                .collect(),
         }
     }
 

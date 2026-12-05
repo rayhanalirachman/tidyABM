@@ -4,8 +4,8 @@
 //! for bit; whatever it cannot (an unsupported node, or a value where `eval` declines)
 //! is left to the tree evaluator, which is told so by [`Fallback`].
 
-use crate::expr::{any_of, libm_into, libm_warns, Bin, Host, Konst, Libm, Node, Un, Vals};
 use crate::calls::Fun;
+use crate::expr::{any_of, libm_into, libm_warns, Bin, Host, Konst, Libm, Node, Un, Vals};
 use crate::sample::NA_INT;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -360,9 +360,7 @@ fn m2<A: Copy, B: Copy, O: Copy>(
 /// `if_else()`'s pick per row.
 #[inline(always)]
 fn sel2<T: Lane>(c: Vw<'_, i32>, t: Vw<'_, T>, f: Vw<'_, T>, na: T, len: usize, o: &mut [T]) {
-    let sel = |ci: i32, tv: T, fv: T| {
-        T::pick(ci == NA_INT, na, T::pick(ci != 0, tv, fv))
-    };
+    let sel = |ci: i32, tv: T, fv: T| T::pick(ci == NA_INT, na, T::pick(ci != 0, tv, fv));
     let o = &mut o[..len];
     match (c, t, f) {
         (Vw::V(c), Vw::V(t), Vw::V(f)) => {
@@ -396,22 +394,46 @@ macro_rules! cmp_dispatch {
         let isna = $isna;
         match $op {
             Bin::Lt => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) { NA_INT } else { (p < q) as i32 }
+                if isna(p) || isna(q) {
+                    NA_INT
+                } else {
+                    (p < q) as i32
+                }
             }),
             Bin::Gt => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) { NA_INT } else { (p > q) as i32 }
+                if isna(p) || isna(q) {
+                    NA_INT
+                } else {
+                    (p > q) as i32
+                }
             }),
             Bin::Le => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) { NA_INT } else { (p <= q) as i32 }
+                if isna(p) || isna(q) {
+                    NA_INT
+                } else {
+                    (p <= q) as i32
+                }
             }),
             Bin::Ge => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) { NA_INT } else { (p >= q) as i32 }
+                if isna(p) || isna(q) {
+                    NA_INT
+                } else {
+                    (p >= q) as i32
+                }
             }),
             Bin::Eq => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) { NA_INT } else { (p == q) as i32 }
+                if isna(p) || isna(q) {
+                    NA_INT
+                } else {
+                    (p == q) as i32
+                }
             }),
             _ => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) { NA_INT } else { (p != q) as i32 }
+                if isna(p) || isna(q) {
+                    NA_INT
+                } else {
+                    (p != q) as i32
+                }
             }),
         }
     }};
@@ -461,7 +483,11 @@ impl Cx {
     fn emit(&mut self, k: K, s: Vec<Opd>, ty: Ty, sc: bool) -> Opd {
         let d = self.reg(ty);
         self.ops.push(Op { k, s, d, sc });
-        Opd { src: Src::Reg(d), ty, sc }
+        Opd {
+            src: Src::Reg(d),
+            ty,
+            sc,
+        }
     }
 
     fn as_dbl(&mut self, v: Opd) -> Option<Opd> {
@@ -470,7 +496,11 @@ impl Cx {
             Ty::Str => None,
             _ => Some(match v.src {
                 Src::KI(x) => Opd {
-                    src: Src::KD(if x == NA_INT { self.na_real } else { f64::from(x) }),
+                    src: Src::KD(if x == NA_INT {
+                        self.na_real
+                    } else {
+                        f64::from(x)
+                    }),
                     ty: Ty::Dbl,
                     sc: true,
                 },
@@ -486,9 +516,11 @@ impl Cx {
         match (v.ty, to) {
             (Ty::Lgl, Ty::Int) => Some(Opd { ty: Ty::Int, ..v }),
             (Ty::Lgl | Ty::Int, Ty::Dbl) => self.as_dbl(v),
-            (Ty::Lgl, Ty::Str) if matches!(v.src, Src::KI(NA_INT)) => {
-                Some(Opd { src: Src::KS(self.na_str), ty: Ty::Str, sc: true })
-            }
+            (Ty::Lgl, Ty::Str) if matches!(v.src, Src::KI(NA_INT)) => Some(Opd {
+                src: Src::KS(self.na_str),
+                ty: Ty::Str,
+                sc: true,
+            }),
             _ => None,
         }
     }
@@ -522,7 +554,11 @@ impl Cx {
                 if *slot >= self.cse.len() {
                     self.cse.resize(*slot + 1, None);
                 }
-                let hit = if *last { self.cse[*slot].take() } else { self.cse[*slot] };
+                let hit = if *last {
+                    self.cse[*slot].take()
+                } else {
+                    self.cse[*slot]
+                };
                 if let Some(h) = hit {
                     return Some(h);
                 }
@@ -533,16 +569,36 @@ impl Cx {
                 Some(v)
             }
             Node::Const(k) => Some(match *k {
-                Konst::Lgl(x) => Opd { src: Src::KI(x), ty: Ty::Lgl, sc: true },
-                Konst::Int(x) => Opd { src: Src::KI(x), ty: Ty::Int, sc: true },
-                Konst::Dbl(x) => Opd { src: Src::KD(x), ty: Ty::Dbl, sc: true },
-                Konst::Str(x) => Opd { src: Src::KS(x), ty: Ty::Str, sc: true },
+                Konst::Lgl(x) => Opd {
+                    src: Src::KI(x),
+                    ty: Ty::Lgl,
+                    sc: true,
+                },
+                Konst::Int(x) => Opd {
+                    src: Src::KI(x),
+                    ty: Ty::Int,
+                    sc: true,
+                },
+                Konst::Dbl(x) => Opd {
+                    src: Src::KD(x),
+                    ty: Ty::Dbl,
+                    sc: true,
+                },
+                Konst::Str(x) => Opd {
+                    src: Src::KS(x),
+                    ty: Ty::Str,
+                    sc: true,
+                },
             }),
             Node::Input(k) => self.cur.get(*k).copied(),
             Node::Runif => {
                 let k = self.sites;
                 self.sites += 1;
-                Some(Opd { src: Src::Site(k), ty: Ty::Dbl, sc: false })
+                Some(Opd {
+                    src: Src::Site(k),
+                    ty: Ty::Dbl,
+                    sc: false,
+                })
             }
             Node::Unary(op, x) => {
                 let x = self.node(x)?;
@@ -724,7 +780,11 @@ impl Cx {
 /// Registers reused once their last reader has run; scalar registers keep their own.
 /// `keep` operands stay live to the end and are renamed like the rest.
 fn allocate(pro: &mut [Op], body: &mut [Op], nv: [usize; 3], keep: &mut [Opd]) -> [usize; 3] {
-    let mut phys = [vec![usize::MAX; nv[0]], vec![usize::MAX; nv[1]], vec![usize::MAX; nv[2]]];
+    let mut phys = [
+        vec![usize::MAX; nv[0]],
+        vec![usize::MAX; nv[1]],
+        vec![usize::MAX; nv[2]],
+    ];
     let mut total = [0usize; 3];
     for op in pro.iter().chain(body.iter()) {
         if op.sc {
@@ -733,8 +793,16 @@ fn allocate(pro: &mut [Op], body: &mut [Op], nv: [usize; 3], keep: &mut [Opd]) -
             total[b] += 1;
         }
     }
-    let mut last = [vec![0usize; nv[0]], vec![0usize; nv[1]], vec![0usize; nv[2]]];
-    let mut def = [vec![0usize; nv[0]], vec![0usize; nv[1]], vec![0usize; nv[2]]];
+    let mut last = [
+        vec![0usize; nv[0]],
+        vec![0usize; nv[1]],
+        vec![0usize; nv[2]],
+    ];
+    let mut def = [
+        vec![0usize; nv[0]],
+        vec![0usize; nv[1]],
+        vec![0usize; nv[2]],
+    ];
     for (i, op) in body.iter().enumerate() {
         for s in &op.s {
             if let (Src::Reg(r), false) = (s.src, s.sc) {
@@ -802,12 +870,32 @@ impl Op {
 /// The bank an operation's result lives in.
 fn result_bank(op: &Op) -> usize {
     match op.k {
-        K::NegD | K::DivI | K::DblArith(_) | K::I2D | K::Libm(_) | K::AbsD | K::Round0
-        | K::Pow2D | K::Pow2I | K::PMinMaxD(_) => 1,
+        K::NegD
+        | K::DivI
+        | K::DblArith(_)
+        | K::I2D
+        | K::Libm(_)
+        | K::AbsD
+        | K::Round0
+        | K::Pow2D
+        | K::Pow2I
+        | K::PMinMaxD(_) => 1,
         K::Sel(b) | K::Case(b, ..) => b,
-        K::NegI | K::NotL | K::AndL | K::OrL | K::IntArith(_) | K::CmpI(_) | K::CmpD(_)
-        | K::CmpS(_) | K::IsNa(_) | K::IsFinite(_) | K::IsInf(_) | K::IsNaN(_) | K::D2I
-        | K::AbsI | K::PMinMaxI(_) => 0,
+        K::NegI
+        | K::NotL
+        | K::AndL
+        | K::OrL
+        | K::IntArith(_)
+        | K::CmpI(_)
+        | K::CmpD(_)
+        | K::CmpS(_)
+        | K::IsNa(_)
+        | K::IsFinite(_)
+        | K::IsInf(_)
+        | K::IsNaN(_)
+        | K::D2I
+        | K::AbsI
+        | K::PMinMaxI(_) => 0,
         K::Store => op.s[0].ty.bank(),
     }
 }
@@ -839,7 +927,11 @@ impl FusedProg {
         let cur = sig
             .iter()
             .enumerate()
-            .map(|(k, s)| Opd { src: Src::In(k), ty: s.0, sc: s.1 })
+            .map(|(k, s)| Opd {
+                src: Src::In(k),
+                ty: s.0,
+                sc: s.1,
+            })
             .collect();
         Cx {
             sig,
@@ -863,7 +955,11 @@ impl FusedProg {
             _ => None,
         }));
         let nregs = allocate(&mut pro, &mut body, cx.nv, &mut keep);
-        let cond = cond.map(|c| CondSpec { cond: keep[0], new: keep[1], target: c.target });
+        let cond = cond.map(|c| CondSpec {
+            cond: keep[0],
+            new: keep[1],
+            target: c.target,
+        });
         let mut renamed = keep.into_iter().skip(ones);
         for o in &mut outs {
             if let OutSpec::One(v) = o {
@@ -904,7 +1000,12 @@ impl FusedProg {
                     let b = res.ty.bank();
                     let idx = cx.nouts[b];
                     cx.nouts[b] += 1;
-                    cx.ops.push(Op { k: K::Store, s: vec![res], d: idx, sc: false });
+                    cx.ops.push(Op {
+                        k: K::Store,
+                        s: vec![res],
+                        d: idx,
+                        sc: false,
+                    });
                     OutSpec::Buf(res.ty, idx)
                 }
             };
@@ -914,7 +1015,11 @@ impl FusedProg {
                     return None;
                 }
                 cx.cur[w] = match spec {
-                    OutSpec::Buf(ty, idx) => Opd { src: Src::Out(idx), ty, sc: false },
+                    OutSpec::Buf(ty, idx) => Opd {
+                        src: Src::Out(idx),
+                        ty,
+                        sc: false,
+                    },
                     _ => res,
                 };
             }
@@ -925,7 +1030,12 @@ impl FusedProg {
     /// Compile `if_else(c, new, <input target>)` as a conditional update of the
     /// target column; `None` for any other rule, or where the new value's type is not
     /// the target's.
-    pub fn compile_cond(rule: &Node, target: usize, ins: &[Vals<'_>], h: &dyn Host) -> Option<Self> {
+    pub fn compile_cond(
+        rule: &Node,
+        target: usize,
+        ins: &[Vals<'_>],
+        h: &dyn Host,
+    ) -> Option<Self> {
         let Node::IfElse(c, t, f) = rule else {
             return None;
         };
@@ -943,7 +1053,11 @@ impl FusedProg {
             return None;
         }
         let new = cx.cast_to(t, old.ty)?;
-        let spec = CondSpec { cond: c, new, target };
+        let spec = CondSpec {
+            cond: c,
+            new,
+            target,
+        };
         Some(Self::finish(cx, Vec::new(), Some(spec), h))
     }
 
@@ -951,9 +1065,10 @@ impl FusedProg {
     pub fn can_run(&self, ins: &[Vals<'_>], n: usize) -> bool {
         n >= 2
             && ins.len() == self.sig.len()
-            && ins.iter().zip(&self.sig).all(|(v, s)| {
-                Ty::of(v) == s.0 && v.len() == if s.1 { 1 } else { n }
-            })
+            && ins
+                .iter()
+                .zip(&self.sig)
+                .all(|(v, s)| Ty::of(v) == s.0 && v.len() == if s.1 { 1 } else { n })
     }
 
     /// The number of `runif(n)` draws to supply to [`FusedProg::eval`].
@@ -963,7 +1078,10 @@ impl FusedProg {
 
     /// Elementwise operations per row; a lone one gains nothing from fusing.
     pub fn row_ops(&self) -> usize {
-        self.body.iter().filter(|o| !matches!(o.k, K::Store)).count()
+        self.body
+            .iter()
+            .filter(|o| !matches!(o.k, K::Store))
+            .count()
     }
 
     pub fn is_cond(&self) -> bool {
@@ -1036,64 +1154,104 @@ impl<'a, 'v> Run<'a, 'v> {
         let (na_real, na_str, nan) = (self.na_real, self.na_str, self.nan);
         let na_low = na_real.to_bits() & 0xFFFF_FFFF;
         match op.k {
-            K::NegD => self.with_dst::<f64>(op.d, |st, o| m1(st.v::<f64>(s[0], c0, len), len, o, |x| -x)),
+            K::NegD => {
+                self.with_dst::<f64>(op.d, |st, o| m1(st.v::<f64>(s[0], c0, len), len, o, |x| -x))
+            }
             K::NegI => self.with_dst::<i32>(op.d, |st, o| {
-                m1(st.v::<i32>(s[0], c0, len), len, o, |x| if x == NA_INT { NA_INT } else { -x })
+                m1(st.v::<i32>(s[0], c0, len), len, o, |x| {
+                    if x == NA_INT {
+                        NA_INT
+                    } else {
+                        -x
+                    }
+                })
             }),
             K::NotL => self.with_dst::<i32>(op.d, |st, o| {
                 m1(st.v::<i32>(s[0], c0, len), len, o, |x| {
-                    if x == NA_INT { NA_INT } else { (x == 0) as i32 }
+                    if x == NA_INT {
+                        NA_INT
+                    } else {
+                        (x == 0) as i32
+                    }
                 })
             }),
             K::AndL => self.with_dst::<i32>(op.d, |st, o| {
-                m2(st.v::<i32>(s[0], c0, len), st.v::<i32>(s[1], c0, len), len, o, |p, q| {
-                    if p == 0 || q == 0 {
-                        0
-                    } else if p == NA_INT || q == NA_INT {
-                        NA_INT
-                    } else {
-                        1
-                    }
-                })
+                m2(
+                    st.v::<i32>(s[0], c0, len),
+                    st.v::<i32>(s[1], c0, len),
+                    len,
+                    o,
+                    |p, q| {
+                        if p == 0 || q == 0 {
+                            0
+                        } else if p == NA_INT || q == NA_INT {
+                            NA_INT
+                        } else {
+                            1
+                        }
+                    },
+                )
             }),
             K::OrL => self.with_dst::<i32>(op.d, |st, o| {
-                m2(st.v::<i32>(s[0], c0, len), st.v::<i32>(s[1], c0, len), len, o, |p, q| {
-                    if p == 1 || q == 1 {
-                        1
-                    } else if p == NA_INT || q == NA_INT {
-                        NA_INT
-                    } else {
-                        0
-                    }
-                })
+                m2(
+                    st.v::<i32>(s[0], c0, len),
+                    st.v::<i32>(s[1], c0, len),
+                    len,
+                    o,
+                    |p, q| {
+                        if p == 1 || q == 1 {
+                            1
+                        } else if p == NA_INT || q == NA_INT {
+                            NA_INT
+                        } else {
+                            0
+                        }
+                    },
+                )
             }),
             K::IntArith(bop) => self.with_dst::<i32>(op.d, |st, o| {
                 let mut ovf = false;
-                m2(st.v::<i32>(s[0], c0, len), st.v::<i32>(s[1], c0, len), len, o, |p, q| {
-                    if p == NA_INT || q == NA_INT {
-                        return NA_INT;
-                    }
-                    let r = match bop {
-                        Bin::Add => i64::from(p) + i64::from(q),
-                        Bin::Sub => i64::from(p) - i64::from(q),
-                        _ => i64::from(p) * i64::from(q),
-                    };
-                    match i32::try_from(r) {
-                        Ok(r) if r != NA_INT => r,
-                        _ => {
-                            ovf = true;
-                            0
+                m2(
+                    st.v::<i32>(s[0], c0, len),
+                    st.v::<i32>(s[1], c0, len),
+                    len,
+                    o,
+                    |p, q| {
+                        if p == NA_INT || q == NA_INT {
+                            return NA_INT;
                         }
-                    }
-                });
+                        let r = match bop {
+                            Bin::Add => i64::from(p) + i64::from(q),
+                            Bin::Sub => i64::from(p) - i64::from(q),
+                            _ => i64::from(p) * i64::from(q),
+                        };
+                        match i32::try_from(r) {
+                            Ok(r) if r != NA_INT => r,
+                            _ => {
+                                ovf = true;
+                                0
+                            }
+                        }
+                    },
+                );
                 if ovf {
                     st.bad.set(true);
                 }
             }),
             K::DivI => self.with_dst::<f64>(op.d, |st, o| {
-                m2(st.v::<i32>(s[0], c0, len), st.v::<i32>(s[1], c0, len), len, o, |p, q| {
-                    if p == NA_INT || q == NA_INT { na_real } else { f64::from(p) / f64::from(q) }
-                })
+                m2(
+                    st.v::<i32>(s[0], c0, len),
+                    st.v::<i32>(s[1], c0, len),
+                    len,
+                    o,
+                    |p, q| {
+                        if p == NA_INT || q == NA_INT {
+                            na_real
+                        } else {
+                            f64::from(p) / f64::from(q)
+                        }
+                    },
+                )
             }),
             K::DblArith(bop) => self.with_dst::<f64>(op.d, |st, o| {
                 let (a, b) = (st.v::<f64>(s[0], c0, len), st.v::<f64>(s[1], c0, len));
@@ -1122,7 +1280,13 @@ impl<'a, 'v> Run<'a, 'v> {
                     _ => None,
                 };
                 if let Some((many, sv)) = one.filter(|&(_, sv)| sv != na_str && st.is_ascii(sv)) {
-                    m1(many, len, o, |p| if p == na_str { NA_INT } else { i32::from((p == sv) == eq) });
+                    m1(many, len, o, |p| {
+                        if p == na_str {
+                            NA_INT
+                        } else {
+                            i32::from((p == sv) == eq)
+                        }
+                    });
                     return;
                 }
                 for (i, d) in o[..len].iter_mut().enumerate() {
@@ -1141,17 +1305,29 @@ impl<'a, 'v> Run<'a, 'v> {
                 }
             }),
             K::IsNa(t) => self.with_dst::<i32>(op.d, |st, o| match t {
-                Ty::Dbl => m1(st.v::<f64>(s[0], c0, len), len, o, |x| i32::from(x.is_nan())),
-                Ty::Str => m1(st.v::<usize>(s[0], c0, len), len, o, |x| i32::from(x == na_str)),
-                _ => m1(st.v::<i32>(s[0], c0, len), len, o, |x| i32::from(x == NA_INT)),
+                Ty::Dbl => m1(st.v::<f64>(s[0], c0, len), len, o, |x| {
+                    i32::from(x.is_nan())
+                }),
+                Ty::Str => m1(st.v::<usize>(s[0], c0, len), len, o, |x| {
+                    i32::from(x == na_str)
+                }),
+                _ => m1(st.v::<i32>(s[0], c0, len), len, o, |x| {
+                    i32::from(x == NA_INT)
+                }),
             }),
             K::IsFinite(t) => self.with_dst::<i32>(op.d, |st, o| match t {
-                Ty::Dbl => m1(st.v::<f64>(s[0], c0, len), len, o, |x| i32::from(x.is_finite())),
+                Ty::Dbl => m1(st.v::<f64>(s[0], c0, len), len, o, |x| {
+                    i32::from(x.is_finite())
+                }),
                 Ty::Str => m1(st.v::<usize>(s[0], c0, len), len, o, |_| 0),
-                _ => m1(st.v::<i32>(s[0], c0, len), len, o, |x| i32::from(x != NA_INT)),
+                _ => m1(st.v::<i32>(s[0], c0, len), len, o, |x| {
+                    i32::from(x != NA_INT)
+                }),
             }),
             K::IsInf(t) => self.with_dst::<i32>(op.d, |st, o| match t {
-                Ty::Dbl => m1(st.v::<f64>(s[0], c0, len), len, o, |x| i32::from(x.is_infinite())),
+                Ty::Dbl => m1(st.v::<f64>(s[0], c0, len), len, o, |x| {
+                    i32::from(x.is_infinite())
+                }),
                 Ty::Str => m1(st.v::<usize>(s[0], c0, len), len, o, |_| 0),
                 _ => m1(st.v::<i32>(s[0], c0, len), len, o, |_| 0),
             }),
@@ -1163,7 +1339,13 @@ impl<'a, 'v> Run<'a, 'v> {
                 _ => m1(st.v::<i32>(s[0], c0, len), len, o, |_| 0),
             }),
             K::I2D => self.with_dst::<f64>(op.d, |st, o| {
-                m1(st.v::<i32>(s[0], c0, len), len, o, |x| if x == NA_INT { na_real } else { f64::from(x) })
+                m1(st.v::<i32>(s[0], c0, len), len, o, |x| {
+                    if x == NA_INT {
+                        na_real
+                    } else {
+                        f64::from(x)
+                    }
+                })
             }),
             K::D2I => self.with_dst::<i32>(op.d, |st, o| {
                 let mut bad = false;
@@ -1198,9 +1380,17 @@ impl<'a, 'v> Run<'a, 'v> {
                 o.resize(CHUNK, 0.0);
             }),
             K::AbsI => self.with_dst::<i32>(op.d, |st, o| {
-                m1(st.v::<i32>(s[0], c0, len), len, o, |e| if e == NA_INT { e } else { e.abs() })
+                m1(st.v::<i32>(s[0], c0, len), len, o, |e| {
+                    if e == NA_INT {
+                        e
+                    } else {
+                        e.abs()
+                    }
+                })
             }),
-            K::AbsD => self.with_dst::<f64>(op.d, |st, o| m1(st.v::<f64>(s[0], c0, len), len, o, f64::abs)),
+            K::AbsD => self.with_dst::<f64>(op.d, |st, o| {
+                m1(st.v::<f64>(s[0], c0, len), len, o, f64::abs)
+            }),
             K::Round0 => self.with_dst::<f64>(op.d, |st, o| {
                 m1(st.v::<f64>(s[0], c0, len), len, o, |v| {
                     if !v.is_nan() {
@@ -1212,7 +1402,9 @@ impl<'a, 'v> Run<'a, 'v> {
                     }
                 })
             }),
-            K::Pow2D => self.with_dst::<f64>(op.d, |st, o| m1(st.v::<f64>(s[0], c0, len), len, o, |v| v * v)),
+            K::Pow2D => self.with_dst::<f64>(op.d, |st, o| {
+                m1(st.v::<f64>(s[0], c0, len), len, o, |v| v * v)
+            }),
             K::Pow2I => self.with_dst::<f64>(op.d, |st, o| {
                 m1(st.v::<i32>(s[0], c0, len), len, o, |x| {
                     if x == NA_INT {
@@ -1269,13 +1461,34 @@ impl<'a, 'v> Run<'a, 'v> {
                 }
             }),
             K::Sel(0) => self.with_dst::<i32>(op.d, |st, o| {
-                sel2(st.v(s[0], c0, len), st.v(s[1], c0, len), st.v(s[2], c0, len), NA_INT, len, o)
+                sel2(
+                    st.v(s[0], c0, len),
+                    st.v(s[1], c0, len),
+                    st.v(s[2], c0, len),
+                    NA_INT,
+                    len,
+                    o,
+                )
             }),
             K::Sel(1) => self.with_dst::<f64>(op.d, |st, o| {
-                sel2(st.v(s[0], c0, len), st.v(s[1], c0, len), st.v(s[2], c0, len), na_real, len, o)
+                sel2(
+                    st.v(s[0], c0, len),
+                    st.v(s[1], c0, len),
+                    st.v(s[2], c0, len),
+                    na_real,
+                    len,
+                    o,
+                )
             }),
             K::Sel(_) => self.with_dst::<usize>(op.d, |st, o| {
-                sel2(st.v(s[0], c0, len), st.v(s[1], c0, len), st.v(s[2], c0, len), na_str, len, o)
+                sel2(
+                    st.v(s[0], c0, len),
+                    st.v(s[1], c0, len),
+                    st.v(s[2], c0, len),
+                    na_str,
+                    len,
+                    o,
+                )
             }),
             K::Case(0, nc, has_def) => {
                 self.with_dst::<i32>(op.d, |st, o| st.case(s, nc, has_def, NA_INT, c0, len, o))
@@ -1286,13 +1499,11 @@ impl<'a, 'v> Run<'a, 'v> {
             K::Case(_, nc, has_def) => {
                 self.with_dst::<usize>(op.d, |st, o| st.case(s, nc, has_def, na_str, c0, len, o))
             }
-            K::Store => {
-                match s[0].ty.bank() {
-                    0 => self.store::<i32>(s[0], op.d, c0, len),
-                    1 => self.store::<f64>(s[0], op.d, c0, len),
-                    _ => self.store::<usize>(s[0], op.d, c0, len),
-                }
-            }
+            K::Store => match s[0].ty.bank() {
+                0 => self.store::<i32>(s[0], op.d, c0, len),
+                1 => self.store::<f64>(s[0], op.d, c0, len),
+                _ => self.store::<usize>(s[0], op.d, c0, len),
+            },
         }
     }
 
@@ -1319,7 +1530,11 @@ impl<'a, 'v> Run<'a, 'v> {
         o: &mut [T],
     ) {
         let o = &mut o[..len];
-        match if has_def { Some(self.v::<T>(s[2 * nc], c0, len)) } else { None } {
+        match if has_def {
+            Some(self.v::<T>(s[2 * nc], c0, len))
+        } else {
+            None
+        } {
             Some(Vw::V(d)) => o.copy_from_slice(d),
             Some(Vw::S(d)) => o.fill(d),
             None => o.fill(na),
@@ -1411,7 +1626,9 @@ impl FusedProg {
             per_chunk(&run, c0, len);
             c0 += len;
         }
-        let Run { regs, outs, bad, .. } = run;
+        let Run {
+            regs, outs, bad, ..
+        } = run;
         scratch.regs = regs;
         if bad.get() {
             return Err(Fallback);
@@ -1513,9 +1730,36 @@ impl FusedProg {
         }
         let target = spec.target;
         self.run(ins, sites, h, scratch, n, |run, c0, len| match ty {
-            Ty::Dbl => push(run, spec, f64::of(&ins[target]), na_real, c0, len, &mut rows, &mut nd),
-            Ty::Str => push(run, spec, usize::of(&ins[target]), na_str, c0, len, &mut rows, &mut ns),
-            _ => push(run, spec, i32::of(&ins[target]), NA_INT, c0, len, &mut rows, &mut ni),
+            Ty::Dbl => push(
+                run,
+                spec,
+                f64::of(&ins[target]),
+                na_real,
+                c0,
+                len,
+                &mut rows,
+                &mut nd,
+            ),
+            Ty::Str => push(
+                run,
+                spec,
+                usize::of(&ins[target]),
+                na_str,
+                c0,
+                len,
+                &mut rows,
+                &mut ns,
+            ),
+            _ => push(
+                run,
+                spec,
+                i32::of(&ins[target]),
+                NA_INT,
+                c0,
+                len,
+                &mut rows,
+                &mut ni,
+            ),
         })?;
         Ok(Sparse {
             rows,
@@ -1564,7 +1808,9 @@ mod tests {
             Node::Const(match ty {
                 Ty::Lgl => Konst::Lgl(self.pick(&[0, 1, NA_INT])),
                 Ty::Int => Konst::Int(self.pick(&[0, 1, -1, 2, 7, NA_INT, i32::MAX, 46341])),
-                Ty::Dbl => Konst::Dbl(self.pick(&[0.0, -0.0, 1.0, 2.0, -0.5, 100.0, na_real(), f64::NAN])),
+                Ty::Dbl => {
+                    Konst::Dbl(self.pick(&[0.0, -0.0, 1.0, 2.0, -0.5, 100.0, na_real(), f64::NAN]))
+                }
                 Ty::Str => Konst::Str(self.pick(&[NA_STR, 1, 2, 3])),
             })
         }
@@ -1576,7 +1822,9 @@ mod tests {
 
         fn gen(&mut self, ty: Ty, d: usize) -> Node {
             if d > 0 && !self.pool.is_empty() && self.below(100) < 12 {
-                let same: Vec<usize> = (0..self.pool.len()).filter(|&i| self.pool[i].0 == ty).collect();
+                let same: Vec<usize> = (0..self.pool.len())
+                    .filter(|&i| self.pool[i].0 == ty)
+                    .collect();
                 if !same.is_empty() {
                     let i = self.pick(&same);
                     return self.pool[i].1.clone();
@@ -1592,7 +1840,11 @@ mod tests {
         fn gen_new(&mut self, ty: Ty, d: usize) -> Node {
             let bx = |n: Node| Box::new(n);
             if d == 0 || self.below(100) < 15 {
-                return if self.below(100) < 70 { self.input(ty) } else { self.konst(ty) };
+                return if self.below(100) < 70 {
+                    self.input(ty)
+                } else {
+                    self.konst(ty)
+                };
             }
             let d = d - 1;
             let cond = |g: &mut Gen| g.gen(Ty::Lgl, d);
@@ -1622,8 +1874,16 @@ mod tests {
                     5 => Node::Bin(Bin::Div, bx(self.gen(Ty::Int, d)), bx(self.gen(Ty::Int, d))),
                     6 => {
                         let f = self.pick(&[
-                            Libm::Sqrt, Libm::Exp, Libm::Ln, Libm::Floor, Libm::Sin, Libm::Log1p,
-                            Libm::Tanh, Libm::Sign, Libm::Log(2.5), Libm::Acos,
+                            Libm::Sqrt,
+                            Libm::Exp,
+                            Libm::Ln,
+                            Libm::Floor,
+                            Libm::Sin,
+                            Libm::Log1p,
+                            Libm::Tanh,
+                            Libm::Sign,
+                            Libm::Log(2.5),
+                            Libm::Acos,
                         ]);
                         Node::Libm(f, bx(self.num(d)))
                     }
@@ -1640,7 +1900,11 @@ mod tests {
                                 (c, branch(self))
                             })
                             .collect();
-                        let def = if self.below(2) == 0 { Some(bx(branch(self))) } else { None };
+                        let def = if self.below(2) == 0 {
+                            Some(bx(branch(self)))
+                        } else {
+                            None
+                        };
                         Node::CaseWhen(pairs, def)
                     }
                     10 => {
@@ -1651,11 +1915,17 @@ mod tests {
                     11 => Node::Cast(false, bx(self.num(d))),
                     12 => Node::Fun(
                         Fun::Round(false),
-                        vec![self.num(d), Node::Const(self.pick(&[Konst::Dbl(0.0), Konst::Int(0)]))],
+                        vec![
+                            self.num(d),
+                            Node::Const(self.pick(&[Konst::Dbl(0.0), Konst::Int(0)])),
+                        ],
                     ),
                     13 => Node::Fun(
                         Fun::Pow,
-                        vec![self.num(d), Node::Const(self.pick(&[Konst::Dbl(2.0), Konst::Int(2)]))],
+                        vec![
+                            self.num(d),
+                            Node::Const(self.pick(&[Konst::Dbl(2.0), Konst::Int(2)])),
+                        ],
                     ),
                     _ => {
                         if self.runifs < 3 {
@@ -1717,7 +1987,11 @@ mod tests {
                 },
                 Ty::Str => {
                     let c = cond(self);
-                    let a = if self.below(100) < 10 { Node::Const(Konst::Lgl(NA_INT)) } else { self.gen(Ty::Str, d) };
+                    let a = if self.below(100) < 10 {
+                        Node::Const(Konst::Lgl(NA_INT))
+                    } else {
+                        self.gen(Ty::Str, d)
+                    };
                     Node::IfElse(bx(c), bx(a), bx(self.gen(Ty::Str, d)))
                 }
             }
@@ -1730,22 +2004,63 @@ mod tests {
         match ty {
             Ty::Dbl => {
                 let pool = [
-                    0.0, -0.0, 1.0, -1.0, 0.5, 2.5, -2.5, 1e300, -1e300, f64::INFINITY,
-                    f64::NEG_INFINITY, f64::NAN, na_real(), 3.0, 4.0, 1e-300, 0.1, 7.0,
+                    0.0,
+                    -0.0,
+                    1.0,
+                    -1.0,
+                    0.5,
+                    2.5,
+                    -2.5,
+                    1e300,
+                    -1e300,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NAN,
+                    na_real(),
+                    3.0,
+                    4.0,
+                    1e-300,
+                    0.1,
+                    7.0,
                 ];
-                Vals::Dbl(Cow::Owned((0..len).map(|_| pool[pick(pool.len())]).collect()))
+                Vals::Dbl(Cow::Owned(
+                    (0..len).map(|_| pool[pick(pool.len())]).collect(),
+                ))
             }
             Ty::Int => {
-                let pool = [NA_INT, 0, 1, -1, 2, 5, -7, i32::MAX, i32::MAX - 1, -i32::MAX, 100_000, 46_341, 3, 4];
-                Vals::Int(Cow::Owned((0..len).map(|_| pool[pick(pool.len())]).collect()))
+                let pool = [
+                    NA_INT,
+                    0,
+                    1,
+                    -1,
+                    2,
+                    5,
+                    -7,
+                    i32::MAX,
+                    i32::MAX - 1,
+                    -i32::MAX,
+                    100_000,
+                    46_341,
+                    3,
+                    4,
+                ];
+                Vals::Int(Cow::Owned(
+                    (0..len).map(|_| pool[pick(pool.len())]).collect(),
+                ))
             }
             Ty::Lgl => {
                 let pool = [0, 1, NA_INT];
-                Vals::Lgl(Cow::Owned((0..len).map(|_| pool[pick(pool.len())]).collect()))
+                Vals::Lgl(Cow::Owned(
+                    (0..len).map(|_| pool[pick(pool.len())]).collect(),
+                ))
             }
             Ty::Str => {
                 let pool = [NA_STR, 1, 2, 3, 1, 2, NON_ASCII];
-                let top = if pick(10) == 0 { pool.len() } else { pool.len() - 1 };
+                let top = if pick(10) == 0 {
+                    pool.len()
+                } else {
+                    pool.len() - 1
+                };
                 Vals::Str(Cow::Owned((0..len).map(|_| pool[pick(top)]).collect()))
             }
         }
@@ -1769,7 +2084,9 @@ mod tests {
 
     fn loose(rules: &[Node]) -> bool {
         let d = format!("{rules:?}");
-        ["Add,", "Sub,", "Mul,", "Div,"].iter().any(|k| d.contains(&format!("Bin({k}")))
+        ["Add,", "Sub,", "Mul,", "Div,"]
+            .iter()
+            .any(|k| d.contains(&format!("Bin({k}")))
     }
 
     /// The tree evaluator over the rules, as `RxProgram::compute` runs it.
@@ -1808,7 +2125,17 @@ mod tests {
         let mut multi_chunk = 0;
         for case in 0..30_000 {
             let n = [2, 3, 17, 255, 256, 257, 520][rng.index(7) as usize];
-            let tys = vec![Ty::Dbl, Ty::Dbl, Ty::Dbl, Ty::Int, Ty::Int, Ty::Lgl, Ty::Lgl, Ty::Str, Ty::Str];
+            let tys = vec![
+                Ty::Dbl,
+                Ty::Dbl,
+                Ty::Dbl,
+                Ty::Int,
+                Ty::Int,
+                Ty::Lgl,
+                Ty::Lgl,
+                Ty::Str,
+                Ty::Str,
+            ];
             let ins: Vec<Vals<'static>> = tys
                 .iter()
                 .enumerate()
@@ -1817,7 +2144,12 @@ mod tests {
                     column(&mut rng, t, n, one)
                 })
                 .collect();
-            let mut g = Gen { rng: Xoshiro::seeded(case, 99), tys: tys.clone(), pool: vec![], runifs: 0 };
+            let mut g = Gen {
+                rng: Xoshiro::seeded(case, 99),
+                tys: tys.clone(),
+                pool: vec![],
+                runifs: 0,
+            };
             let nr = 1 + g.below(3);
             let mut rules = Vec::new();
             let mut writes = Vec::new();
@@ -1825,11 +2157,17 @@ mod tests {
                 let t = g.pick(&[Ty::Dbl, Ty::Dbl, Ty::Int, Ty::Lgl, Ty::Str]);
                 rules.push(g.gen(t, 4));
                 let same_ty: Vec<usize> = (0..tys.len()).filter(|&k| tys[k] == t).collect();
-                writes.push(if g.below(4) == 0 { Some(g.pick(&same_ty)) } else { None });
+                writes.push(if g.below(4) == 0 {
+                    Some(g.pick(&same_ty))
+                } else {
+                    None
+                });
             }
             let slots = compile_cse(&mut rules, &writes);
             let draws: Vec<f64> = (0..n * 20).map(|_| g.rng.unif()).collect();
-            let mut th = Plain { draws: draws.clone() };
+            let mut th = Plain {
+                draws: draws.clone(),
+            };
             let want = tree(&rules, &writes, &ins, n, slots, &mut th);
             let Some(fp) = FusedProg::compile(&rules, &writes, &ins, &h0) else {
                 refused += 1;
@@ -1860,8 +2198,14 @@ mod tests {
                 }
             }
         }
-        assert!(compiled > 12_000, "too few programs compiled: {compiled} of 30000 ({refused} refused)");
-        assert!(agreed > 10_000 && declined > 100, "agreed {agreed}, declined {declined}");
+        assert!(
+            compiled > 12_000,
+            "too few programs compiled: {compiled} of 30000 ({refused} refused)"
+        );
+        assert!(
+            agreed > 10_000 && declined > 100,
+            "agreed {agreed}, declined {declined}"
+        );
         assert!(multi_chunk > 3_000);
     }
 
@@ -1872,17 +2216,32 @@ mod tests {
         let (mut ran, mut changed) = (0, 0);
         for case in 0..12_000 {
             let n = [2, 5, 256, 300, 600][rng.index(5) as usize];
-            let tys = vec![Ty::Dbl, Ty::Dbl, Ty::Int, Ty::Lgl, Ty::Str, Ty::Dbl, Ty::Str];
+            let tys = vec![
+                Ty::Dbl,
+                Ty::Dbl,
+                Ty::Int,
+                Ty::Lgl,
+                Ty::Str,
+                Ty::Dbl,
+                Ty::Str,
+            ];
             let ins: Vec<Vals<'static>> =
                 tys.iter().map(|&t| column(&mut rng, t, n, false)).collect();
-            let mut g = Gen { rng: Xoshiro::seeded(case, 3), tys: tys.clone(), pool: vec![], runifs: 0 };
+            let mut g = Gen {
+                rng: Xoshiro::seeded(case, 3),
+                tys: tys.clone(),
+                pool: vec![],
+                runifs: 0,
+            };
             let target = g.below(5);
             let t = tys[target];
             let c = g.gen(Ty::Lgl, 3);
             let new = g.gen(t, 3);
             let rule = Node::IfElse(Box::new(c), Box::new(new), Box::new(Node::Input(target)));
             let draws: Vec<f64> = (0..n * 20).map(|_| g.rng.unif()).collect();
-            let mut th = Plain { draws: draws.clone() };
+            let mut th = Plain {
+                draws: draws.clone(),
+            };
             let want = tree(std::slice::from_ref(&rule), &[None], &ins, n, 0, &mut th);
             let Some(fp) = FusedProg::compile_cond(&rule, target, &ins, &h0) else {
                 continue;
@@ -1900,19 +2259,31 @@ mod tests {
                     for (q, &r) in sp.rows.iter().enumerate() {
                         let r = r as usize;
                         match (&mut col, &sp.vals) {
-                            (Vals::Lgl(c) | Vals::Int(c), Vals::Lgl(v) | Vals::Int(v)) => c.to_mut()[r] = v[q],
+                            (Vals::Lgl(c) | Vals::Int(c), Vals::Lgl(v) | Vals::Int(v)) => {
+                                c.to_mut()[r] = v[q]
+                            }
                             (Vals::Dbl(c), Vals::Dbl(v)) => c.to_mut()[r] = v[q],
                             (Vals::Str(c), Vals::Str(v)) => c.to_mut()[r] = v[q],
                             _ => panic!("case {case}: update of another type"),
                         }
                     }
-                    assert!(same(&col, &want, loose(std::slice::from_ref(&rule))), "case {case}: {col:?} vs {want:?}\n{rule:?}\n{ins:?}");
+                    assert!(
+                        same(&col, &want, loose(std::slice::from_ref(&rule))),
+                        "case {case}: {col:?} vs {want:?}\n{rule:?}\n{ins:?}"
+                    );
                 }
                 (Err(Fallback), Err(_)) => {}
-                (Err(Fallback), Ok(w)) => panic!("case {case}: fell back where eval succeeds: {w:?}\n{rule:?}"),
-                (Ok(_), Err(d)) => panic!("case {case}: eval declines ({d:?}) but the update runs\n{rule:?}"),
+                (Err(Fallback), Ok(w)) => {
+                    panic!("case {case}: fell back where eval succeeds: {w:?}\n{rule:?}")
+                }
+                (Ok(_), Err(d)) => {
+                    panic!("case {case}: eval declines ({d:?}) but the update runs\n{rule:?}")
+                }
             }
         }
-        assert!(ran > 3_000 && changed > 10_000, "ran {ran}, changed {changed}");
+        assert!(
+            ran > 3_000 && changed > 10_000,
+            "ran {ran}, changed {changed}"
+        );
     }
 }

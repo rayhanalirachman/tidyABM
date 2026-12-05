@@ -495,9 +495,7 @@ fn runif_sites_of(n: &Node) -> Option<usize> {
     match n {
         Node::Runif => Some(1),
         Node::Const(_) | Node::Input(_) | Node::ConstVec(_) => Some(0),
-        Node::Unary(_, x) | Node::Libm(_, x) | Node::Cast(_, x) | Node::Abs(x) => {
-            runif_sites_of(x)
-        }
+        Node::Unary(_, x) | Node::Libm(_, x) | Node::Cast(_, x) | Node::Abs(x) => runif_sites_of(x),
         Node::Bin(_, a, b) => Some(runif_sites_of(a)? + runif_sites_of(b)?),
         Node::IfElse(a, b, c) | Node::Between(a, b, c) => {
             Some(runif_sites_of(a)? + runif_sites_of(b)? + runif_sites_of(c)?)
@@ -1103,7 +1101,9 @@ impl RxProgram {
         }
         let key = FusedProg::key(ins, n)?;
         let mut fc = self.fused.try_borrow_mut().ok()?;
-        let FusedCache { entries, scratch, .. } = &mut *fc;
+        let FusedCache {
+            entries, scratch, ..
+        } = &mut *fc;
         let at = match entries
             .iter()
             .position(|e| e.start == start && e.end == end && e.writes == writes && e.key == key)
@@ -1114,9 +1114,19 @@ impl RxProgram {
                     entries.clear();
                 }
                 let none = vec![None; end - start];
-                let w = if writes { &self.writes[start..end] } else { &none[..] };
+                let w = if writes {
+                    &self.writes[start..end]
+                } else {
+                    &none[..]
+                };
                 let prog = FusedProg::compile(&self.rules[start..end], w, ins, &*h);
-                entries.push(FusedEntry { start, end, writes, key, prog });
+                entries.push(FusedEntry {
+                    start,
+                    end,
+                    writes,
+                    key,
+                    prog,
+                });
                 entries.len() - 1
             }
         };
@@ -1174,7 +1184,13 @@ impl RxProgram {
                     conds.clear();
                 }
                 let prog = FusedProg::compile_cond(&self.rules[k], target, ins, &*h);
-                conds.push(CondEntry { rule: k, target, key, prog, skip: 0 });
+                conds.push(CondEntry {
+                    rule: k,
+                    target,
+                    key,
+                    prog,
+                    skip: 0,
+                });
                 conds.len() - 1
             }
         };

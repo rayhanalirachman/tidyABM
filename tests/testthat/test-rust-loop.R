@@ -134,6 +134,22 @@ test_that("within-neighbour summaries over all pairs at once give R's values", {
   expect_identical(.rl_last$stats[[2]], 0L)
 })
 
+test_that("grid neighbours whose rules do not read .dist run in the loop (Rebellion)", {
+  # the grid index measures `.dist` from cells, so no coordinates are built; the
+  # rules' inputs still carry the `.dist` slot of `within` (a panic before)
+  m <- abm_setup(
+    agents = list(patches = abm_agents(z = 0),
+                  people = abm_agents(n = 120, active = ~runif(n) < 0.3),
+                  cops = abm_agents(n = 10)),
+    space = abm_space(type = "grid", dims = c(15, 15), on = "patches", torus = TRUE),
+    globals = list(vision = 3), seed = 1)
+  go <- abm_go(
+    abm_neighbours(C ~ sum(.group == "cops"), A ~ 1 + sum(.group == "people" & active),
+                   within = .group != "patches" & .id != own_.id & .dist <= vision),
+    abm_move(to = "random_empty_neighbour", who = c("people", "cops")))
+  expect_engines_agree(m, go, ticks = 3, seed = 2, what = "grid neighbours, rules without .dist")
+})
+
 test_that("a within-neighbourhood plan is not reused in a world of other dims", {
   # the cached plan held the first world's dims: `.dist` across the torus edge
   # in the second world was measured with them

@@ -249,3 +249,78 @@ test_that("R conditions raised while loading the RNG state pass through safely",
   set.seed(1)
   expect_identical(a, runif(2))
 })
+
+test_that("the run loop's own generator (tidyABM.rng = \"fast\") is reproducible and sound", {
+  model <- abm_setup(agents = abm_agents(n = 20000, u = 0, z = 0, e = 0, b = 0L, money = 10L))
+  go <- abm_go(
+    abm_rules(u ~ runif(n()), z ~ rnorm(n(), 2, 3), e ~ rexp(n(), 2), b ~ rbinom(n(), 10, 0.3)),
+    abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE)),
+    abm_rules(money ~ if_else(.role == "giver", money - 1L, money + 1L)))
+  run <- function(rng, seed, engine = "auto") {
+    withr::local_options(tidyABM.rng = rng, tidyABM.engine = engine)
+    abm_run(model, go, ticks = 3, seed = seed, record = "final", progress = FALSE)$agents
+  }
+  a <- run("fast", 1)
+  expect_identical(run("fast", 1), a)
+  expect_false(identical(run("fast", 2), a))
+  # the loop draws from its own stream, not R's
+  expect_false(identical(run("r", 1), a))
+  # the R engine ignores the option
+  expect_identical(run("fast", 1, "r"), run("r", 1, "r"))
+  # the distributions R's would give (rbinom() still comes from R's stream)
+  expect_true(all(a$u > 0 & a$u < 1))
+  expect_equal(mean(a$u), 0.5, tolerance = 0.02)
+  expect_equal(c(mean(a$z), sd(a$z)), c(2, 3), tolerance = 0.03)
+  expect_equal(mean(a$e), 0.5, tolerance = 0.03)
+  expect_equal(mean(a$b), 3, tolerance = 0.03)
+  expect_identical(sum(a$money), 200000L)
+})
+
+test_that("tidyABM.rng must be \"fast\" or \"r\"", {
+  withr::local_options(tidyABM.rng = "mt", tidyABM.engine = "auto")
+  model <- abm_setup(agents = abm_agents(n = 5, x = 0))
+  expect_error(abm_run(model, abm_go(abm_rules(x ~ runif(n()))), ticks = 1, progress = FALSE),
+               class = "tidyABM_bad_rng")
+})
+
+test_that("fast mode: a Wealth-like model conserves money and repeats for a seed", {
+  withr::local_options(tidyABM.rng = "fast", tidyABM.engine = "auto")
+  model <- abm_setup(agents = abm_agents(n = 3000, money = 10L))
+  go <- abm_go(
+    abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE)),
+    abm_rules(money ~ if_else(.role == "giver", money - 1L, money + 1L)))
+  run <- function(seed) abm_run(model, go, ticks = 4, seed = seed, record = "final", progress = FALSE)$agents
+  a <- run(3)
+  expect_identical(run(3), a)
+  expect_false(identical(run(4), a))
+  expect_identical(sum(a$money), 3000L * 10L)
+})
+
+test_that("fast mode: random pairing pairs every agent exactly once, one_of never picks itself", {
+  withr::local_options(tidyABM.rng = "fast", tidyABM.engine = "auto")
+  n <- 2000L
+  model <- abm_setup(agents = abm_agents(n = n, k = seq_len(n), pk = 0L))
+  rnd <- abm_run(model, abm_go(abm_match(pair = "random"), abm_rules(pk ~ partner_k)),
+                 ticks = 1, seed = 5, record = "final", progress = FALSE)$agents
+  expect_false(anyNA(rnd$pk))
+  expect_true(all(rnd$pk != rnd$k))
+  expect_identical(rnd$pk[rnd$pk], rnd$k)
+  one <- abm_run(model, abm_go(abm_match(pair = "one_of"), abm_rules(pk ~ partner_k)),
+                 ticks = 3, seed = 5, record = "final", progress = FALSE)$agents
+  expect_false(anyNA(one$pk))
+  expect_true(all(one$pk != one$k))
+  expect_true(all(one$pk %in% one$k))
+})
+
+test_that("a birth `when` with runif() over another group is reproducible under the fast generator", {
+  model <- abm_setup(agents = list(a = abm_agents(n = 50, e = 5), b = abm_agents(n = 40, e = 5)))
+  go <- abm_go(abm_birth(when = .group == "a" & runif(n()) <= 0.5))
+  run <- function(rng, seed) {
+    withr::local_options(tidyABM.rng = rng, tidyABM.engine = "auto")
+    abm_run(model, go, ticks = 5, seed = seed, record = "final", progress = FALSE)$agents
+  }
+  a <- run("fast", 1)
+  expect_identical(run("fast", 1), a)
+  expect_false(identical(run("fast", 2), a))
+  expect_gt(nrow(a), 90L)
+})

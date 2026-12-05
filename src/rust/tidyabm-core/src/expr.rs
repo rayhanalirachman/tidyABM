@@ -1,16 +1,11 @@
-//! The expression evaluator of the Rust engine (migration phase 5): a rule's
-//! formula, compiled by R (`R/rust-expr.R`) into a tree of [`Node`]s, evaluated a
-//! column at a time with R's and dplyr's semantics.
+//! The expression evaluator of the Rust engine: a rule's formula, compiled by R
+//! (`R/rust-expr.R`) into a tree of [`Node`]s, evaluated a column at a time with R's and
+//! dplyr's semantics. Wherever it cannot reproduce R exactly it returns [`Decline`]
+//! (dev/adr/0001).
 //!
-//! The evaluator never guesses. Wherever R would warn, error, or produce bits it
-//! cannot reproduce exactly (an integer overflow, `log()` of a negative number, a
-//! NaN reaching `pmin()`, a non-ASCII string comparison, a size rule dplyr rejects),
-//! it returns [`Decline`] and the caller runs the whole step on the R path from the
-//! state and random stream it started from, so R raises its own condition.
-//!
-//! What touches R (the random stream, Rmath, the long-double loops in C, R's
-//! `NA_real_` and `NA_character_`) goes through [`Host`], implemented by the bridge
-//! crate; tests use a plain implementation.
+//! What touches R (the random stream, Rmath, the long-double loops in C, R's `NA_real_`
+//! and `NA_character_`) goes through [`Host`], implemented by the bridge crate; tests use
+//! a plain implementation.
 
 use crate::calls::{self, Fun};
 use crate::sample::NA_INT;
@@ -134,14 +129,67 @@ extern "C" {
     fn atanh(x: f64) -> f64;
 }
 
-/// `f` over `x`: a `NaN` (or `NA`) comes back as it is.
-fn libm(x: &[f64], f: impl Fn(f64) -> f64) -> Vec<f64> {
-    x.iter()
-        .map(|&v| if v.is_nan() { v } else { f(v) })
-        .collect()
+pub(crate) fn libm_warns(f: Libm, x: &[f64]) -> bool {
+    match f {
+        Libm::Sin | Libm::Cos | Libm::Tan => any_of(x, f64::is_infinite),
+        Libm::Ln | Libm::Log2 | Libm::Log10 | Libm::Log(_) | Libm::Sqrt => any_of(x, |v| v < 0.0),
+        Libm::Log1p => any_of(x, |v| v < -1.0),
+        Libm::Asin | Libm::Acos | Libm::Atanh => any_of(x, |v| v.abs() > 1.0),
+        Libm::Acosh => any_of(x, |v| v < 1.0),
+        _ => false,
+    }
 }
 
-/// Group 1's vector functions (one `Node::Vec1` each).
+pub(crate) fn libm_into(f: Libm, x: &[f64], out: &mut Vec<f64>) {
+    out.clear();
+    let map_into = |out: &mut Vec<f64>, g: fn(f64) -> f64| {
+        out.extend(x.iter().map(|&v| if v.is_nan() { v } else { g(v) }));
+    };
+    // `+ 0.0`: R's sin(-0), expm1(-0) and the like are 0, not -0
+    match f {
+        Libm::Sin => map_into(out, |v| (v + 0.0).sin()),
+        Libm::Cos => map_into(out, f64::cos),
+        Libm::Tan => map_into(out, |v| (v + 0.0).tan()),
+        Libm::Tanh => map_into(out, |v| (v + 0.0).tanh()),
+        Libm::Exp => map_into(out, f64::exp),
+        Libm::Ln => map_into(out, f64::ln),
+        Libm::Log2 | Libm::Log(2.0) => map_into(out, f64::log2),
+        Libm::Log10 | Libm::Log(10.0) => map_into(out, f64::log10),
+        Libm::Log1p => map_into(out, |v| (v + 0.0).ln_1p()),
+        Libm::Expm1 => map_into(out, |v| (v + 0.0).exp_m1()),
+        Libm::Sqrt => map_into(out, f64::sqrt),
+        Libm::Floor => map_into(out, f64::floor),
+        Libm::Ceiling => map_into(out, f64::ceil),
+        Libm::Trunc => map_into(out, f64::trunc),
+        Libm::Sign => map_into(out, |v| {
+            if v > 0.0 {
+                1.0
+            } else if v < 0.0 {
+                -1.0
+            } else {
+                0.0
+            }
+        }),
+        Libm::Asin => map_into(out, |v| (v + 0.0).asin()),
+        Libm::Acos => map_into(out, f64::acos),
+        Libm::Atan => map_into(out, |v| (v + 0.0).atan()),
+        Libm::Sinh => map_into(out, |v| (v + 0.0).sinh()),
+        Libm::Cosh => map_into(out, f64::cosh),
+        // the C library's: Rust's own formulas are less accurate
+        // SAFETY: pure functions of libm.
+        Libm::Asinh => map_into(out, |v| unsafe { asinh(v + 0.0) }),
+        // SAFETY: pure functions of libm.
+        Libm::Acosh => map_into(out, |v| unsafe { acosh(v) }),
+        // SAFETY: pure functions of libm.
+        Libm::Atanh => map_into(out, |v| unsafe { atanh(v + 0.0) }),
+        Libm::Log(b) => {
+            let d = b.ln();
+            out.extend(x.iter().map(|&v| if v.is_nan() { v } else { v.ln() / d }));
+        }
+    }
+}
+
+/// Vector functions (one `Node::Vec1` each).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Vec1 {
     /// `rev(x)`
@@ -157,7 +205,7 @@ pub enum Vec1 {
     Order(bool, u8),
     /// `prod(x, na.rm =)`
     Prod(bool),
-    /// group 2: `match(x, table, nomatch =)`
+    /// `match(x, table, nomatch =)`
     Match(i32),
     /// `duplicated(x, fromLast =)`
     Duplicated(bool),
@@ -182,7 +230,7 @@ pub enum Red {
 }
 
 impl Vec1 {
-    /// group 2's (out of line in `vec1()`)
+    /// Evaluated out of line in `vec1()`.
     fn group2(self) -> bool {
         !matches!(
             self,
@@ -234,14 +282,14 @@ pub enum Node {
     Rand(bool, Box<Node>, Box<Node>),
     /// `x[i]`, `i` positive whole numbers or `NA`
     Index(Box<Node>, Box<Node>),
-    /// base `if (c) t else f`: one value of `c`, then only the branch taken (FR8)
+    /// base `if (c) t else f`: one value of `c`, then only the branch taken
     If(Box<Node>, Box<Node>, Box<Node>),
     /// `runif(1, a, b)` (`false`) / `rnorm(1, a, b)` (`true`): one draw whatever
-    /// the number of rows (FR8)
+    /// the number of rows
     Draw1(bool, Box<Node>, Box<Node>),
-    /// `as.integer(x)` (`true`) / `as.numeric(x)`, `as.double(x)` of numbers (FR8)
+    /// `as.integer(x)` (`true`) / `as.numeric(x)`, `as.double(x)` of numbers
     Cast(bool, Box<Node>),
-    /// base `abs(x)` of numbers: logicals and integers as integers (FR12)
+    /// base `abs(x)` of numbers: logicals and integers as integers
     Abs(Box<Node>),
     /// base `min(...)` (`false`) / `max(...)` (`true`), `na.rm` second (numeric/int/lgl)
     Extreme(bool, bool, Vec<Node>),
@@ -263,7 +311,7 @@ pub enum Node {
     /// `rbinom` (0), `rpois` (1), `rexp` (2), `rlnorm` (3), `rbeta` (4), `rgamma` with
     /// `scale` (5), `rgeom` (6); `one` = scalar draw (1 vs n())
     RDist(u8, bool, Box<Node>, Option<Box<Node>>),
-    /// groups 1 and 2 (`rev`, `sort`, `match`, `rep`, `pnorm`, ...) of the arguments
+    /// `rev`, `sort`, `match`, `rep`, `pnorm`, ... of the arguments
     Vec1(Vec1, Vec<Node>),
     /// Common subexpression slot: `(slot, is_last_use, inner)`.
     Cse(usize, bool, Box<Node>),
@@ -538,59 +586,12 @@ fn eval_with<'a>(
         }
         Node::Libm(f, x) => {
             let x = as_dbl(eval_with(x, inputs, n, h, cse)?, h.na_real())?;
-            let warns = match f {
-                Libm::Sin | Libm::Cos | Libm::Tan => any_of(&x, f64::is_infinite),
-                Libm::Ln | Libm::Log2 | Libm::Log10 | Libm::Log(_) | Libm::Sqrt => {
-                    any_of(&x, |v| v < 0.0)
-                }
-                Libm::Log1p => any_of(&x, |v| v < -1.0),
-                Libm::Asin | Libm::Acos | Libm::Atanh => any_of(&x, |v| v.abs() > 1.0),
-                Libm::Acosh => any_of(&x, |v| v < 1.0),
-                _ => false,
-            };
-            if warns {
+            if libm_warns(*f, &x) {
                 return Err(Decline("a math function where R warns"));
             }
-            // `+ 0.0`: R's sin(-0), expm1(-0) and the like are 0, not -0
-            Ok(Vals::Dbl(Cow::Owned(match *f {
-                Libm::Sin => libm(&x, |v| (v + 0.0).sin()),
-                Libm::Cos => libm(&x, f64::cos),
-                Libm::Tan => libm(&x, |v| (v + 0.0).tan()),
-                Libm::Tanh => libm(&x, |v| (v + 0.0).tanh()),
-                Libm::Exp => libm(&x, f64::exp),
-                Libm::Ln => libm(&x, f64::ln),
-                Libm::Log2 | Libm::Log(2.0) => libm(&x, f64::log2),
-                Libm::Log10 | Libm::Log(10.0) => libm(&x, f64::log10),
-                Libm::Log1p => libm(&x, |v| (v + 0.0).ln_1p()),
-                Libm::Expm1 => libm(&x, |v| (v + 0.0).exp_m1()),
-                Libm::Sqrt => libm(&x, f64::sqrt),
-                Libm::Floor => libm(&x, f64::floor),
-                Libm::Ceiling => libm(&x, f64::ceil),
-                Libm::Trunc => libm(&x, f64::trunc),
-                Libm::Sign => libm(&x, |v| {
-                    if v > 0.0 {
-                        1.0
-                    } else if v < 0.0 {
-                        -1.0
-                    } else {
-                        0.0
-                    }
-                }),
-                Libm::Asin => libm(&x, |v| (v + 0.0).asin()),
-                Libm::Acos => libm(&x, f64::acos),
-                Libm::Atan => libm(&x, |v| (v + 0.0).atan()),
-                Libm::Sinh => libm(&x, |v| (v + 0.0).sinh()),
-                Libm::Cosh => libm(&x, f64::cosh),
-                // the C library's: Rust's own formulas are less accurate
-                // SAFETY: pure functions of libm.
-                Libm::Asinh => libm(&x, |v| unsafe { asinh(v + 0.0) }),
-                Libm::Acosh => libm(&x, |v| unsafe { acosh(v) }),
-                Libm::Atanh => libm(&x, |v| unsafe { atanh(v + 0.0) }),
-                Libm::Log(b) => {
-                    let d = b.ln();
-                    libm(&x, |v| v.ln() / d)
-                }
-            })))
+            let mut out = Vec::with_capacity(x.len());
+            libm_into(*f, &x, &mut out);
+            Ok(Vals::Dbl(Cow::Owned(out)))
         }
         Node::Runif => Ok(Vals::Dbl(Cow::Owned(h.runif(n)?))),
         Node::Reduce(r, x) => reduce(*r, eval_with(x, inputs, n, h, cse)?, h),
@@ -662,8 +663,8 @@ fn eval_with<'a>(
     }
 }
 
-/// FR8's nodes, out of line: `eval()` is the hot recursion of every compiled
-/// rule, and its frame and inlining stay as they were without them.
+/// `If`, `Draw1`, `Cast` and `Abs`, out of line: `eval()` is the hot recursion of
+/// every compiled rule, and these keep out of its frame and inlining.
 #[inline(never)]
 fn eval_fr8<'a>(
     node: &Node,
@@ -1375,7 +1376,7 @@ pub fn compile_cse(rules: &mut [Node], writes: &[Option<usize>]) -> usize {
     n_slots
 }
 
-/// Group 1 over evaluated arguments: `x` first, then `n` / `lag, differences`.
+/// The `Vec1` functions that are not `group2()`, over evaluated arguments: `x` first, then `n` / `lag, differences`.
 fn vec1<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
     if op.group2() {
         return vec2(op, vals, h);
@@ -1446,7 +1447,7 @@ fn vec1<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
     }
 }
 
-/// Group 2 over evaluated arguments, `x` first.
+/// The `group2()` functions over evaluated arguments, `x` first.
 #[inline(never)]
 pub(crate) fn vec2<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
     let x = vals.remove(0);
@@ -2146,6 +2147,84 @@ pub fn group_rows(key: &Vals) -> Option<Vec<Vec<usize>>> {
     }
 }
 
+/// Is every row its own group, in row order: an integer or logical key that is
+/// strictly increasing with no `NA` (then [`group_csr`] is the identity)?
+pub fn singletons(key: &Vals) -> bool {
+    match key {
+        Vals::Int(v) | Vals::Lgl(v) => {
+            // strictly increasing from a non-NA first value leaves no room for an NA;
+            // no early exit, so the loop vectorises
+            !v.is_empty() && v[0] != NA_INT && v.windows(2).fold(true, |ok, w| ok & (w[0] < w[1]))
+        }
+        _ => false,
+    }
+}
+
+/// [`group_rows`] flattened: the rows listed group after group, and the group
+/// sizes; the same groups in the same order, `None` in the same cases. Integer
+/// and logical keys of bounded span use a counting sort (no hashing, no sort, no
+/// allocation per group); anything else is built from `group_rows`.
+pub fn group_csr(key: &Vals) -> Option<(Vec<usize>, Vec<usize>)> {
+    if let Vals::Int(v) | Vals::Lgl(v) = key {
+        // already sorted, no NA: the counting sort would return the identity
+        if !v.is_empty() && v[0] != NA_INT && v.windows(2).all(|w| w[1] != NA_INT && w[0] <= w[1]) {
+            let mut sizes = Vec::new();
+            let mut run = 1;
+            for w in v.windows(2) {
+                if w[0] == w[1] {
+                    run += 1;
+                } else {
+                    sizes.push(run);
+                    run = 1;
+                }
+            }
+            sizes.push(run);
+            return Some(((0..v.len()).collect(), sizes));
+        }
+        let (mut min, mut max) = (i32::MAX, i32::MIN);
+        for &x in v.iter() {
+            if x != NA_INT {
+                min = min.min(x);
+                max = max.max(x);
+            }
+        }
+        // no non-NA value: one NA group (or none), the same counting sort over span 0
+        let span = if min > max {
+            0
+        } else {
+            (i64::from(max) - i64::from(min) + 1) as usize
+        };
+        if span <= 4 * v.len() + 256 {
+            // counts per key, NA last in slot `span`
+            let slot = |x: i32| {
+                if x == NA_INT {
+                    span
+                } else {
+                    (i64::from(x) - i64::from(min)) as usize
+                }
+            };
+            let mut start = vec![0usize; span + 2];
+            for &x in v.iter() {
+                start[slot(x) + 1] += 1;
+            }
+            let sizes: Vec<usize> = start[1..].iter().copied().filter(|&c| c > 0).collect();
+            for k in 0..=span {
+                start[k + 1] += start[k];
+            }
+            let mut rows = vec![0usize; v.len()];
+            for (i, &x) in v.iter().enumerate() {
+                let k = slot(x);
+                rows[start[k]] = i;
+                start[k] += 1;
+            }
+            return Some((rows, sizes));
+        }
+    }
+    let g = group_rows(key)?;
+    let sizes = g.iter().map(Vec::len).collect();
+    Some((g.into_iter().flatten().collect(), sizes))
+}
+
 /// `v`'s elements at `rows`.
 pub fn take<'a>(v: &Vals, rows: &[usize]) -> Vals<'a> {
     match v {
@@ -2780,27 +2859,63 @@ fn cmp_vec<T: PartialOrd + Copy>(op: Bin, x: &[T], y: &[T], na: impl Fn(T) -> bo
 /// `case_when()`'s pick per row: the first value whose condition is `TRUE`, else
 /// the default, else `na`.
 fn pick<T: Copy>(n: usize, conds: &[&[i32]], vals: &[&[T]], def: Option<&[T]>, na: T) -> Vec<T> {
-    (0..n)
-        .map(|i| {
-            for (c, v) in conds.iter().zip(vals) {
-                if at(c, i) == 1 {
-                    return at(v, i);
+    // column by column, the last condition first, so the first `TRUE` one wins as
+    // it does row by row; each pass is a branch-free select (`NA` is no match)
+    let mut out: Vec<T> = match def {
+        Some(d) if d.len() == n => d.to_vec(),
+        Some(d) => vec![d[0]; n],
+        None => vec![na; n],
+    };
+    for (c, v) in conds.iter().zip(vals).rev() {
+        if c.len() != n {
+            if c[0] == 1 {
+                for (i, o) in out.iter_mut().enumerate() {
+                    *o = at(v, i);
                 }
             }
-            def.map_or(na, |d| at(d, i))
-        })
-        .collect()
+        } else if v.len() != n {
+            let x = v[0];
+            for (o, &ci) in out.iter_mut().zip(c.iter()) {
+                *o = if ci == 1 { x } else { *o };
+            }
+        } else {
+            for ((o, &ci), &vi) in out.iter_mut().zip(c.iter()).zip(v.iter()) {
+                *o = if ci == 1 { vi } else { *o };
+            }
+        }
+    }
+    out
 }
 
 /// `if_else()`'s pick per row.
 fn pick2<T: Copy>(c: &[i32], t: &[T], f: &[T], na: T) -> Vec<T> {
-    (0..c.len())
-        .map(|i| match c[i] {
-            NA_INT => na,
-            0 => at(f, i),
-            _ => at(t, i),
-        })
-        .collect()
+    // a select per row, no recycling test in the loop (conditions are often random)
+    let sel = |ci: i32, tv: T, fv: T| {
+        let v = if ci == 0 { fv } else { tv };
+        if ci == NA_INT {
+            na
+        } else {
+            v
+        }
+    };
+    let n = c.len();
+    // the lazy callers pass an empty slice for a branch no row takes
+    let (t0, f0) = (t.first().copied().unwrap_or(na), f.first().copied().unwrap_or(na));
+    match (t.len() == n, f.len() == n) {
+        (true, true) => c.iter().zip(t).zip(f).map(|((&ci, &tv), &fv)| sel(ci, tv, fv)).collect(),
+        (true, false) => {
+            let fv = f0;
+            c.iter().zip(t).map(|(&ci, &tv)| sel(ci, tv, fv)).collect()
+        }
+        (false, true) => {
+            let tv = t0;
+            c.iter().zip(f).map(|(&ci, &fv)| sel(ci, tv, fv)).collect()
+        }
+        (false, false) => {
+            let (tv, fv) = (t0, f0);
+            c.iter().map(|&ci| sel(ci, tv, fv)).collect()
+        }
+    }
 }
 
 fn if_else<'a>(c: Vals<'a>, t: Vals<'a>, f: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {
@@ -2986,6 +3101,754 @@ fn pminmax<'a>(max: bool, vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
     Ok(Vals::Dbl(Cow::Owned(out)))
 }
 
+/// Reusable buffer arena for [`FastDblProg`], eliminating per-chunk allocations.
+#[derive(Default)]
+pub struct FastScratch {
+    dbl: Vec<Vec<f64>>,
+    lgl: Vec<Vec<i32>>,
+}
+
+impl FastScratch {
+    fn ensure(&mut self, n_dbl: usize, n_lgl: usize) {
+        if self.dbl.len() < n_dbl {
+            self.dbl.resize_with(n_dbl, Vec::new);
+        }
+        if self.lgl.len() < n_lgl {
+            self.lgl.resize_with(n_lgl, Vec::new);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DblSrc {
+    Input(usize),
+    Reg(usize),
+    Const(f64),
+    LglReg(usize),
+    ConstLgl(i32),
+}
+
+#[derive(Clone, Copy)]
+enum LglSrc {
+    Reg(usize),
+    Const(i32),
+}
+
+#[derive(Clone, Copy)]
+enum FastVal {
+    Dbl(DblSrc),
+    Lgl(LglSrc),
+    IntConst(i32),
+}
+
+enum FastOp {
+    BinDbl(Bin, DblSrc, DblSrc, usize),
+    CmpDbl(Bin, DblSrc, DblSrc, usize),
+    BinLgl(bool, LglSrc, LglSrc, usize),
+    NegDbl(DblSrc, usize),
+    NotLgl(LglSrc, usize),
+    Round0(DblSrc, usize),
+    LibmOp(Libm, DblSrc, usize),
+    AbsDbl(DblSrc, usize),
+    Pow2(DblSrc, usize),
+    PMinMaxDbl(bool, Vec<DblSrc>, usize),
+}
+
+/// Output slot produced by [`FastDblProg::eval`].
+#[derive(Clone, Copy)]
+pub enum FastOut {
+    InputDbl(usize),
+    RegDbl(usize),
+    ConstDbl(f64),
+    RegLgl(usize),
+    ConstLgl(i32),
+}
+
+impl FastOut {
+    /// Borrow the evaluated output slice (zero copy for inputs and registers).
+    pub fn as_vals<'a>(&self, ins: &'a [Vals<'a>], scratch: &'a FastScratch) -> Vals<'a> {
+        match *self {
+            FastOut::InputDbl(k) => match &ins[k] {
+                Vals::Dbl(x) => Vals::Dbl(Cow::Borrowed(&x[..])),
+                _ => unreachable!("FastDblProg::can_run checked input types"),
+            },
+            FastOut::RegDbl(r) => Vals::Dbl(Cow::Borrowed(&scratch.dbl[r])),
+            FastOut::ConstDbl(v) => Vals::Dbl(Cow::Owned(vec![v])),
+            FastOut::RegLgl(r) => Vals::Lgl(Cow::Borrowed(&scratch.lgl[r])),
+            FastOut::ConstLgl(v) => Vals::Lgl(Cow::Owned(vec![v])),
+        }
+    }
+}
+
+/// Pre-compiled flat evaluator for pure numeric elementwise rules over `Dbl`
+/// inputs, preserving CSE sharing without per-node heap allocations.
+pub struct FastDblProg {
+    used_inputs: Vec<usize>,
+    n_dbl_regs: usize,
+    n_lgl_regs: usize,
+    ops: Vec<FastOp>,
+    outputs: Vec<FastOut>,
+}
+
+struct FastCompile {
+    used_inputs: Vec<usize>,
+    n_dbl_regs: usize,
+    n_lgl_regs: usize,
+    ops: Vec<FastOp>,
+    cse: Vec<Option<FastVal>>,
+}
+
+impl FastCompile {
+    fn alloc_dbl(&mut self) -> usize {
+        let r = self.n_dbl_regs;
+        self.n_dbl_regs += 1;
+        r
+    }
+
+    fn alloc_lgl(&mut self) -> usize {
+        let r = self.n_lgl_regs;
+        self.n_lgl_regs += 1;
+        r
+    }
+
+    fn as_dbl_src(v: FastVal) -> Option<DblSrc> {
+        match v {
+            FastVal::Dbl(s) => Some(s),
+            FastVal::Lgl(LglSrc::Reg(r)) => Some(DblSrc::LglReg(r)),
+            FastVal::Lgl(LglSrc::Const(c)) => Some(DblSrc::ConstLgl(c)),
+            FastVal::IntConst(k) => Some(if k == NA_INT {
+                DblSrc::ConstLgl(NA_INT)
+            } else {
+                DblSrc::Const(f64::from(k))
+            }),
+        }
+    }
+
+    fn compile_node(&mut self, node: &Node) -> Option<FastVal> {
+        match node {
+            Node::Cse(slot, _, inner) => {
+                if *slot < self.cse.len() {
+                    if let Some(hit) = self.cse[*slot] {
+                        return Some(hit);
+                    }
+                } else {
+                    self.cse.resize(*slot + 1, None);
+                }
+                let val = self.compile_node(inner)?;
+                self.cse[*slot] = Some(val);
+                Some(val)
+            }
+            Node::Input(k) => {
+                if !self.used_inputs.contains(k) {
+                    self.used_inputs.push(*k);
+                }
+                Some(FastVal::Dbl(DblSrc::Input(*k)))
+            }
+            Node::Const(Konst::Dbl(v)) => Some(FastVal::Dbl(DblSrc::Const(*v))),
+            Node::Const(Konst::Lgl(v)) => Some(FastVal::Lgl(LglSrc::Const(*v))),
+            Node::Const(Konst::Int(v)) => Some(FastVal::IntConst(*v)),
+            Node::Unary(Un::Neg, x) => match self.compile_node(x)? {
+                FastVal::Dbl(s) => {
+                    let r = self.alloc_dbl();
+                    self.ops.push(FastOp::NegDbl(s, r));
+                    Some(FastVal::Dbl(DblSrc::Reg(r)))
+                }
+                FastVal::IntConst(k) => {
+                    Some(FastVal::IntConst(if k == NA_INT { NA_INT } else { -k }))
+                }
+                FastVal::Lgl(_) => None,
+            },
+            Node::Unary(Un::Not, x) => match self.compile_node(x)? {
+                FastVal::Lgl(s) => {
+                    let r = self.alloc_lgl();
+                    self.ops.push(FastOp::NotLgl(s, r));
+                    Some(FastVal::Lgl(LglSrc::Reg(r)))
+                }
+                _ => None,
+            },
+            Node::Bin(op, a, b) => {
+                let va = self.compile_node(a)?;
+                let vb = self.compile_node(b)?;
+                match op {
+                    Bin::Add | Bin::Sub | Bin::Mul | Bin::Div => {
+                        if !matches!(va, FastVal::Dbl(_)) && !matches!(vb, FastVal::Dbl(_)) {
+                            return None;
+                        }
+                        let (sa, sb) = (Self::as_dbl_src(va)?, Self::as_dbl_src(vb)?);
+                        let r = self.alloc_dbl();
+                        self.ops.push(FastOp::BinDbl(*op, sa, sb, r));
+                        Some(FastVal::Dbl(DblSrc::Reg(r)))
+                    }
+                    Bin::Lt | Bin::Le | Bin::Gt | Bin::Ge | Bin::Eq | Bin::Ne => {
+                        if !matches!(va, FastVal::Dbl(_)) && !matches!(vb, FastVal::Dbl(_)) {
+                            return None;
+                        }
+                        let (sa, sb) = (Self::as_dbl_src(va)?, Self::as_dbl_src(vb)?);
+                        let r = self.alloc_lgl();
+                        self.ops.push(FastOp::CmpDbl(*op, sa, sb, r));
+                        Some(FastVal::Lgl(LglSrc::Reg(r)))
+                    }
+                    Bin::And | Bin::Or => match (va, vb) {
+                        (FastVal::Lgl(sa), FastVal::Lgl(sb)) => {
+                            let r = self.alloc_lgl();
+                            self.ops.push(FastOp::BinLgl(*op == Bin::Or, sa, sb, r));
+                            Some(FastVal::Lgl(LglSrc::Reg(r)))
+                        }
+                        _ => None,
+                    },
+                }
+            }
+            Node::Fun(Fun::Round(false), args) if args.len() == 2 => {
+                let is_zero = matches!(
+                    &args[1],
+                    Node::Const(Konst::Dbl(d)) if *d == 0.0
+                ) || matches!(&args[1], Node::Const(Konst::Int(0)));
+                if !is_zero {
+                    return None;
+                }
+                let src = Self::as_dbl_src(self.compile_node(&args[0])?)?;
+                let r = self.alloc_dbl();
+                self.ops.push(FastOp::Round0(src, r));
+                Some(FastVal::Dbl(DblSrc::Reg(r)))
+            }
+            Node::Fun(Fun::Pow, args) if args.len() == 2 => {
+                let is_two = matches!(
+                    &args[1],
+                    Node::Const(Konst::Dbl(d)) if *d == 2.0
+                ) || matches!(&args[1], Node::Const(Konst::Int(2)));
+                if !is_two {
+                    return None;
+                }
+                let FastVal::Dbl(src) = self.compile_node(&args[0])? else {
+                    return None;
+                };
+                let r = self.alloc_dbl();
+                self.ops.push(FastOp::Pow2(src, r));
+                Some(FastVal::Dbl(DblSrc::Reg(r)))
+            }
+            Node::Libm(f, x) => {
+                let src = Self::as_dbl_src(self.compile_node(x)?)?;
+                let r = self.alloc_dbl();
+                self.ops.push(FastOp::LibmOp(*f, src, r));
+                Some(FastVal::Dbl(DblSrc::Reg(r)))
+            }
+            Node::Abs(x) => match self.compile_node(x)? {
+                FastVal::Dbl(src) => {
+                    let r = self.alloc_dbl();
+                    self.ops.push(FastOp::AbsDbl(src, r));
+                    Some(FastVal::Dbl(DblSrc::Reg(r)))
+                }
+                _ => None,
+            },
+            Node::PMinMax(is_max, args) if args.len() >= 2 => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.compile_node(a)?);
+                }
+                if !vals.iter().any(|v| matches!(v, FastVal::Dbl(_))) {
+                    return None;
+                }
+                let srcs = vals
+                    .into_iter()
+                    .map(Self::as_dbl_src)
+                    .collect::<Option<Vec<_>>>()?;
+                let r = self.alloc_dbl();
+                self.ops.push(FastOp::PMinMaxDbl(*is_max, srcs, r));
+                Some(FastVal::Dbl(DblSrc::Reg(r)))
+            }
+            _ => None,
+        }
+    }
+}
+
+enum DblSlice<'a> {
+    F64(&'a [f64]),
+    Lgl(&'a [i32]),
+}
+
+impl<'a> DblSlice<'a> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        match self {
+            DblSlice::F64(s) => s.len(),
+            DblSlice::Lgl(s) => s.len(),
+        }
+    }
+}
+
+#[inline(always)]
+fn resolve_dbl<'a>(
+    src: DblSrc,
+    ins: &'a [Vals<'a>],
+    scratch: &'a FastScratch,
+    s_f64: &'a mut [f64; 1],
+    s_lgl: &'a mut [i32; 1],
+) -> DblSlice<'a> {
+    match src {
+        DblSrc::Input(k) => match &ins[k] {
+            Vals::Dbl(x) => DblSlice::F64(&x[..]),
+            _ => unreachable!("can_run checked input types"),
+        },
+        DblSrc::Reg(r) => DblSlice::F64(&scratch.dbl[r]),
+        DblSrc::Const(v) => {
+            s_f64[0] = v;
+            DblSlice::F64(&s_f64[..])
+        }
+        DblSrc::LglReg(r) => DblSlice::Lgl(&scratch.lgl[r]),
+        DblSrc::ConstLgl(c) => {
+            s_lgl[0] = c;
+            DblSlice::Lgl(&s_lgl[..])
+        }
+    }
+}
+
+#[inline(always)]
+fn resolve_lgl<'a>(src: LglSrc, scratch: &'a FastScratch, s_lgl: &'a mut [i32; 1]) -> &'a [i32] {
+    match src {
+        LglSrc::Reg(r) => &scratch.lgl[r],
+        LglSrc::Const(c) => {
+            s_lgl[0] = c;
+            &s_lgl[..]
+        }
+    }
+}
+
+#[inline(always)]
+fn lgl_to_f64(c: i32, na_real: f64) -> f64 {
+    if c == NA_INT {
+        na_real
+    } else {
+        c as f64
+    }
+}
+
+#[inline(always)]
+fn bin_f64_into(op: Bin, a: &[f64], b: &[f64], out: &mut Vec<f64>) {
+    out.clear();
+    match (a.len(), b.len()) {
+        (1, _) => {
+            let x = a[0];
+            match op {
+                Bin::Add => out.extend(b.iter().map(|&y| x + y)),
+                Bin::Sub => out.extend(b.iter().map(|&y| x - y)),
+                Bin::Mul => out.extend(b.iter().map(|&y| x * y)),
+                _ => out.extend(b.iter().map(|&y| x / y)),
+            }
+        }
+        (_, 1) => {
+            let y = b[0];
+            match op {
+                Bin::Add => out.extend(a.iter().map(|&x| x + y)),
+                Bin::Sub => out.extend(a.iter().map(|&x| x - y)),
+                Bin::Mul => out.extend(a.iter().map(|&x| x * y)),
+                _ => out.extend(a.iter().map(|&x| x / y)),
+            }
+        }
+        _ => match op {
+            Bin::Add => out.extend(a.iter().zip(b).map(|(&x, &y)| x + y)),
+            Bin::Sub => out.extend(a.iter().zip(b).map(|(&x, &y)| x - y)),
+            Bin::Mul => out.extend(a.iter().zip(b).map(|(&x, &y)| x * y)),
+            _ => out.extend(a.iter().zip(b).map(|(&x, &y)| x / y)),
+        },
+    }
+}
+
+#[inline(always)]
+fn cmp_f64_into(op: Bin, a: &[f64], b: &[f64], out: &mut Vec<i32>) {
+    out.clear();
+    let cmp = |p: f64, q: f64| -> i32 {
+        if p.is_nan() || q.is_nan() {
+            NA_INT
+        } else {
+            let ok = match op {
+                Bin::Lt => p < q,
+                Bin::Le => p <= q,
+                Bin::Gt => p > q,
+                Bin::Ge => p >= q,
+                Bin::Eq => p == q,
+                _ => p != q,
+            };
+            ok as i32
+        }
+    };
+    match (a.len(), b.len()) {
+        (1, _) => {
+            let x = a[0];
+            out.extend(b.iter().map(|&y| cmp(x, y)));
+        }
+        (_, 1) => {
+            let y = b[0];
+            out.extend(a.iter().map(|&x| cmp(x, y)));
+        }
+        _ => out.extend(a.iter().zip(b).map(|(&x, &y)| cmp(x, y))),
+    }
+}
+
+impl FastDblProg {
+    /// Compile `rules` into a zero-alloc numeric program when every rule is a
+    /// supported pure elementwise expression.
+    pub fn compile(rules: &[Node], cse_slots: usize) -> Option<Self> {
+        let mut ctx = FastCompile {
+            used_inputs: Vec::new(),
+            n_dbl_regs: 0,
+            n_lgl_regs: 0,
+            ops: Vec::new(),
+            cse: vec![None; cse_slots],
+        };
+        let mut outputs = Vec::with_capacity(rules.len());
+        for rule in rules {
+            let out = match ctx.compile_node(rule)? {
+                FastVal::Dbl(DblSrc::Input(k)) => FastOut::InputDbl(k),
+                FastVal::Dbl(DblSrc::Reg(r)) => FastOut::RegDbl(r),
+                FastVal::Dbl(DblSrc::Const(v)) => FastOut::ConstDbl(v),
+                FastVal::Lgl(LglSrc::Reg(r)) => FastOut::RegLgl(r),
+                FastVal::Lgl(LglSrc::Const(v)) => FastOut::ConstLgl(v),
+                FastVal::Dbl(DblSrc::LglReg(_) | DblSrc::ConstLgl(_)) | FastVal::IntConst(_) => {
+                    return None
+                }
+            };
+            outputs.push(out);
+        }
+        Some(Self {
+            used_inputs: ctx.used_inputs,
+            n_dbl_regs: ctx.n_dbl_regs,
+            n_lgl_regs: ctx.n_lgl_regs,
+            ops: ctx.ops,
+            outputs,
+        })
+    }
+
+    pub fn can_run(&self, ins: &[Vals<'_>], n: usize) -> bool {
+        n > 0
+            && self
+                .used_inputs
+                .iter()
+                .all(|&k| matches!(ins.get(k), Some(Vals::Dbl(v)) if v.len() == n || v.len() == 1))
+    }
+
+    pub fn outputs(&self) -> &[FastOut] {
+        &self.outputs
+    }
+
+    pub fn eval<'a>(
+        &self,
+        ins: &[Vals<'a>],
+        na_real: f64,
+        nan: f64,
+        scratch: &mut FastScratch,
+    ) -> R<()> {
+        scratch.ensure(self.n_dbl_regs, self.n_lgl_regs);
+        let na_low = na_real.to_bits() & 0xFFFF_FFFF;
+        for op in &self.ops {
+            match op {
+                FastOp::BinDbl(bop, sa, sb, dst) => {
+                    let mut out = std::mem::take(&mut scratch.dbl[*dst]);
+                    {
+                        let (mut a0, mut a1, mut b0, mut b1) = ([0.0], [0], [0.0], [0]);
+                        let a = resolve_dbl(*sa, ins, scratch, &mut a0, &mut a1);
+                        let b = resolve_dbl(*sb, ins, scratch, &mut b0, &mut b1);
+                        match (a, b) {
+                            (DblSlice::F64(x), DblSlice::F64(y)) => {
+                                bin_f64_into(*bop, x, y, &mut out)
+                            }
+                            (xa, yb) => {
+                                // a logical operand becomes a double vector, then the plain loop
+                                let conv = |s: &DblSlice<'_>| -> Option<Vec<f64>> {
+                                    match s {
+                                        DblSlice::F64(_) => None,
+                                        DblSlice::Lgl(x) => {
+                                            Some(x.iter().map(|&c| lgl_to_f64(c, na_real)).collect())
+                                        }
+                                    }
+                                };
+                                let (cx, cy) = (conv(&xa), conv(&yb));
+                                let xs: &[f64] = match (&xa, &cx) {
+                                    (DblSlice::F64(x), _) => x,
+                                    (_, Some(v)) => v,
+                                    _ => unreachable!("a logical operand was converted"),
+                                };
+                                let ys: &[f64] = match (&yb, &cy) {
+                                    (DblSlice::F64(y), _) => y,
+                                    (_, Some(v)) => v,
+                                    _ => unreachable!("a logical operand was converted"),
+                                };
+                                bin_f64_into(*bop, xs, ys, &mut out);
+                            }
+                        }
+                    }
+                    scratch.dbl[*dst] = out;
+                }
+                FastOp::CmpDbl(cop, sa, sb, dst) => {
+                    let mut out = std::mem::take(&mut scratch.lgl[*dst]);
+                    {
+                        let (mut a0, mut a1, mut b0, mut b1) = ([0.0], [0], [0.0], [0]);
+                        let a = resolve_dbl(*sa, ins, scratch, &mut a0, &mut a1);
+                        let b = resolve_dbl(*sb, ins, scratch, &mut b0, &mut b1);
+                        match (a, b) {
+                            (DblSlice::F64(x), DblSlice::F64(y)) => {
+                                cmp_f64_into(*cop, x, y, &mut out)
+                            }
+                            (xa, yb) => {
+                                out.clear();
+                                let m = xa.len().max(yb.len());
+                                let get = |s: &DblSlice<'_>, i: usize| -> f64 {
+                                    match s {
+                                        DblSlice::F64(x) => at(x, i),
+                                        DblSlice::Lgl(x) => lgl_to_f64(at(x, i), na_real),
+                                    }
+                                };
+                                out.extend((0..m).map(|i| {
+                                    let (p, q) = (get(&xa, i), get(&yb, i));
+                                    if p.is_nan() || q.is_nan() {
+                                        NA_INT
+                                    } else {
+                                        let ok = match cop {
+                                            Bin::Lt => p < q,
+                                            Bin::Le => p <= q,
+                                            Bin::Gt => p > q,
+                                            Bin::Ge => p >= q,
+                                            Bin::Eq => p == q,
+                                            _ => p != q,
+                                        };
+                                        ok as i32
+                                    }
+                                }));
+                            }
+                        }
+                    }
+                    scratch.lgl[*dst] = out;
+                }
+                FastOp::BinLgl(is_or, sa, sb, dst) => {
+                    let mut out = std::mem::take(&mut scratch.lgl[*dst]);
+                    {
+                        let (mut a0, mut b0) = ([0], [0]);
+                        let x = resolve_lgl(*sa, scratch, &mut a0);
+                        let y = resolve_lgl(*sb, scratch, &mut b0);
+                        out.clear();
+                        let m = x.len().max(y.len());
+                        if *is_or {
+                            out.extend((0..m).map(|i| {
+                                let (p, q) = (at(x, i), at(y, i));
+                                if p == 1 || q == 1 {
+                                    1
+                                } else if p == NA_INT || q == NA_INT {
+                                    NA_INT
+                                } else {
+                                    0
+                                }
+                            }));
+                        } else {
+                            out.extend((0..m).map(|i| {
+                                let (p, q) = (at(x, i), at(y, i));
+                                if p == 0 || q == 0 {
+                                    0
+                                } else if p == NA_INT || q == NA_INT {
+                                    NA_INT
+                                } else {
+                                    1
+                                }
+                            }));
+                        }
+                    }
+                    scratch.lgl[*dst] = out;
+                }
+                FastOp::NegDbl(src, dst) => {
+                    let mut out = std::mem::take(&mut scratch.dbl[*dst]);
+                    {
+                        let (mut a0, mut a1) = ([0.0], [0]);
+                        let DblSlice::F64(x) = resolve_dbl(*src, ins, scratch, &mut a0, &mut a1)
+                        else {
+                            unreachable!("NegDbl expects F64")
+                        };
+                        out.clear();
+                        out.extend(x.iter().map(|&v| -v));
+                    }
+                    scratch.dbl[*dst] = out;
+                }
+                FastOp::NotLgl(src, dst) => {
+                    let mut out = std::mem::take(&mut scratch.lgl[*dst]);
+                    {
+                        let mut a0 = [0];
+                        let x = resolve_lgl(*src, scratch, &mut a0);
+                        out.clear();
+                        out.extend(x.iter().map(|&v| {
+                            if v == NA_INT {
+                                NA_INT
+                            } else {
+                                (v == 0) as i32
+                            }
+                        }));
+                    }
+                    scratch.lgl[*dst] = out;
+                }
+                FastOp::Round0(src, dst) => {
+                    let mut out = std::mem::take(&mut scratch.dbl[*dst]);
+                    {
+                        let (mut a0, mut a1) = ([0.0], [0]);
+                        out.clear();
+                        match resolve_dbl(*src, ins, scratch, &mut a0, &mut a1) {
+                            DblSlice::F64(x) => {
+                                if !any_of(x, f64::is_nan) {
+                                    out.extend(x.iter().map(|&v| v.round_ties_even()));
+                                } else {
+                                    out.extend(x.iter().map(|&v| {
+                                        if v.is_nan() {
+                                            if (v.to_bits() & 0xFFFF_FFFF) == na_low {
+                                                na_real
+                                            } else {
+                                                nan
+                                            }
+                                        } else {
+                                            v.round_ties_even()
+                                        }
+                                    }));
+                                }
+                            }
+                            DblSlice::Lgl(x) => {
+                                out.extend(x.iter().map(|&c| lgl_to_f64(c, na_real)));
+                            }
+                        }
+                    }
+                    scratch.dbl[*dst] = out;
+                }
+                FastOp::LibmOp(f, src, dst) => {
+                    let mut out = std::mem::take(&mut scratch.dbl[*dst]);
+                    let res = {
+                        let (mut a0, mut a1) = ([0.0], [0]);
+                        match resolve_dbl(*src, ins, scratch, &mut a0, &mut a1) {
+                            DblSlice::F64(x) => {
+                                if libm_warns(*f, x) {
+                                    Err(Decline("a math function where R warns"))
+                                } else {
+                                    libm_into(*f, x, &mut out);
+                                    Ok(())
+                                }
+                            }
+                            DblSlice::Lgl(x) => {
+                                out.clear();
+                                out.extend(x.iter().map(|&c| lgl_to_f64(c, na_real)));
+                                if libm_warns(*f, &out) {
+                                    Err(Decline("a math function where R warns"))
+                                } else {
+                                    let tmp: Vec<f64> = out.clone();
+                                    libm_into(*f, &tmp, &mut out);
+                                    Ok(())
+                                }
+                            }
+                        }
+                    };
+                    scratch.dbl[*dst] = out;
+                    res?;
+                }
+                FastOp::AbsDbl(src, dst) => {
+                    let mut out = std::mem::take(&mut scratch.dbl[*dst]);
+                    {
+                        let (mut a0, mut a1) = ([0.0], [0]);
+                        let DblSlice::F64(x) = resolve_dbl(*src, ins, scratch, &mut a0, &mut a1)
+                        else {
+                            unreachable!("AbsDbl expects F64")
+                        };
+                        out.clear();
+                        out.extend(x.iter().map(|&v| v.abs()));
+                    }
+                    scratch.dbl[*dst] = out;
+                }
+                FastOp::Pow2(src, dst) => {
+                    let mut out = std::mem::take(&mut scratch.dbl[*dst]);
+                    {
+                        let (mut a0, mut a1) = ([0.0], [0]);
+                        let DblSlice::F64(x) = resolve_dbl(*src, ins, scratch, &mut a0, &mut a1)
+                        else {
+                            unreachable!("Pow2 expects F64")
+                        };
+                        out.clear();
+                        out.extend(x.iter().map(|&v| v * v));
+                    }
+                    scratch.dbl[*dst] = out;
+                }
+                FastOp::PMinMaxDbl(is_max, srcs, dst) => {
+                    let mut out = std::mem::take(&mut scratch.dbl[*dst]);
+                    let res = (|| -> R<()> {
+                        let (mut a0, mut a1) = ([0.0], [0]);
+                        out.clear();
+                        let first = resolve_dbl(srcs[0], ins, scratch, &mut a0, &mut a1);
+                        let mut m = first.len();
+                        match first {
+                            DblSlice::F64(x) => {
+                                if any_of(x, f64::is_nan) {
+                                    return Err(Decline("NA or NaN in pmin()/pmax()"));
+                                }
+                                out.extend_from_slice(x);
+                            }
+                            DblSlice::Lgl(x) => {
+                                if x.contains(&NA_INT) {
+                                    return Err(Decline("NA or NaN in pmin()/pmax()"));
+                                }
+                                out.extend(x.iter().map(|&c| c as f64));
+                            }
+                        }
+                        for &s in &srcs[1..] {
+                            let (mut b0, mut b1) = ([0.0], [0]);
+                            let nxt = resolve_dbl(s, ins, scratch, &mut b0, &mut b1);
+                            let nl = nxt.len();
+                            if nl != 1 && m == 1 {
+                                let v0 = out[0];
+                                out.resize(nl, v0);
+                                m = nl;
+                            }
+                            match nxt {
+                                DblSlice::F64(y) => {
+                                    if any_of(y, f64::is_nan) {
+                                        return Err(Decline("NA or NaN in pmin()/pmax()"));
+                                    }
+                                    if y.len() == 1 {
+                                        let q = y[0];
+                                        for r in out.iter_mut() {
+                                            if (*is_max && q > *r) || (!*is_max && q < *r) {
+                                                *r = q;
+                                            }
+                                        }
+                                    } else {
+                                        for (r, &q) in out.iter_mut().zip(y) {
+                                            if (*is_max && q > *r) || (!*is_max && q < *r) {
+                                                *r = q;
+                                            }
+                                        }
+                                    }
+                                }
+                                DblSlice::Lgl(y) => {
+                                    if y.contains(&NA_INT) {
+                                        return Err(Decline("NA or NaN in pmin()/pmax()"));
+                                    }
+                                    if y.len() == 1 {
+                                        let q = y[0] as f64;
+                                        for r in out.iter_mut() {
+                                            if (*is_max && q > *r) || (!*is_max && q < *r) {
+                                                *r = q;
+                                            }
+                                        }
+                                    } else {
+                                        for (r, &c) in out.iter_mut().zip(y) {
+                                            let q = c as f64;
+                                            if (*is_max && q > *r) || (!*is_max && q < *r) {
+                                                *r = q;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    })();
+                    scratch.dbl[*dst] = out;
+                    res?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn reduce<'a>(r: Red, x: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {
     Ok(match (r, x) {
         (Red::Sum, Vals::Dbl(v)) => Vals::Dbl(Cow::Owned(vec![h.sum(&v)])),
@@ -3007,16 +3870,19 @@ fn reduce<'a>(r: Red, x: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // not a const: const f64::from_bits needs Rust 1.83, the MSRV is 1.81
-    fn na_real() -> f64 {
+    pub(crate) fn na_real() -> f64 {
         f64::from_bits(0x7ff0_0000_0000_07a2)
     }
 
-    struct Plain {
-        draws: Vec<f64>,
+    /// The address `Plain` treats as a non-ASCII string.
+    pub(crate) const NON_ASCII: usize = usize::MAX;
+
+    pub(crate) struct Plain {
+        pub(crate) draws: Vec<f64>,
     }
 
     impl Host for Plain {
@@ -3026,8 +3892,8 @@ mod tests {
         fn na_str(&self) -> usize {
             0
         }
-        fn str_ascii(&self, _s: usize) -> bool {
-            true
+        fn str_ascii(&self, s: usize) -> bool {
+            s != NON_ASCII
         }
         fn runif(&mut self, n: usize) -> R<Vec<f64>> {
             Ok(self.draws.drain(..n).collect())
@@ -3170,7 +4036,6 @@ mod tests {
             &mut h
         )
         .is_err());
-        // casts
         let x = Vals::Dbl(Cow::Owned(vec![-1.7, 2.9, f64::NAN, na_real()]));
         let got = eval(&Node::Cast(true, Box::new(Node::Input(0))), &[x], 4, &mut h).unwrap();
         assert!(matches!(got, Vals::Int(v) if v[..] == [-1, 2, NA_INT, NA_INT]));
@@ -3279,6 +4144,19 @@ mod tests {
         let Vals::Dbl(d) = div else { panic!() };
         assert_eq!(d[0], i32::MAX as f64);
         assert_eq!(d[1].to_bits(), na_real().to_bits());
+    }
+
+    #[test]
+    fn pick_takes_the_first_true_condition() {
+        let (c1, c2, c3): (&[i32], &[i32], &[i32]) = (&[1, 0, NA_INT, 0], &[1, 1, 1, 0], &[1]);
+        let (v1, v2): (&[i32], &[i32]) = (&[10, 11, 12, 13], &[20]);
+        // vector and scalar values, a vector default, `NA` no match
+        assert_eq!(pick(4, &[c1, c2], &[v1, v2], Some(&[0, 1, 2, 3]), -1), [10, 20, 20, 3]);
+        // no default: NA; a scalar TRUE condition last catches the rest
+        assert_eq!(pick(4, &[c1, c2], &[v1, v2], None, -1), [10, 20, 20, -1]);
+        assert_eq!(pick(4, &[c1, c3], &[v1, v2], None, -1), [10, 20, 20, 20]);
+        // a scalar FALSE condition first is skipped
+        assert_eq!(pick(4, &[&[0], c2], &[v1, v1], Some(&[7]), -1), [10, 11, 12, 7]);
     }
 
     #[test]
@@ -3549,8 +4427,7 @@ mod tests {
             panic!()
         };
         assert_eq!(*v, [1.5, 2.5, 1.5]);
-        // the old kinds still take one value only
-        let e = Node::RDist(
+            let e = Node::RDist(
             2,
             false,
             Box::new(Node::ConstVec(Vals::Dbl(Cow::Owned(vec![1.0, 2.0])))),
@@ -3630,5 +4507,129 @@ mod tests {
         let d1 = eval_cse(&d_rules[1], &[], 2, &mut hd, &mut d_cache).unwrap();
         assert_eq!(dbls(d0), [1.1_f64.to_bits(), 1.2_f64.to_bits()]);
         assert_eq!(dbls(d1), [1.3_f64.to_bits(), 1.4_f64.to_bits()]);
+    }
+
+    #[test]
+    fn fast_dbl_prog_matches_eval_cse_bit_for_bit() {
+        let dx = || Node::Bin(Bin::Sub, Box::new(Node::Input(0)), Box::new(Node::Input(1)));
+        let torus = || {
+            Node::Bin(
+                Bin::Sub,
+                Box::new(dx()),
+                Box::new(Node::Bin(
+                    Bin::Mul,
+                    Box::new(Node::Input(3)),
+                    Box::new(Node::Fun(
+                        Fun::Round(false),
+                        vec![
+                            Node::Bin(Bin::Div, Box::new(dx()), Box::new(Node::Input(3))),
+                            Node::Const(Konst::Dbl(0.0)),
+                        ],
+                    )),
+                )),
+            )
+        };
+        let sep_mask = || Node::Bin(Bin::Lt, Box::new(Node::Input(2)), Box::new(Node::Input(4)));
+        let r0 = torus();
+        let r1 = Node::Bin(
+            Bin::Mul,
+            Box::new(sep_mask()),
+            Box::new(Node::Unary(Un::Neg, Box::new(torus()))),
+        );
+        let r2 = Node::Input(5);
+        let r3 = Node::Libm(
+            Libm::Sqrt,
+            Box::new(Node::Bin(
+                Bin::Add,
+                Box::new(Node::Fun(
+                    Fun::Pow,
+                    vec![Box::new(Node::Input(0))]
+                        .into_iter()
+                        .map(|b| *b)
+                        .chain(std::iter::once(Node::Const(Konst::Int(2))))
+                        .collect(),
+                )),
+                Box::new(Node::Const(Konst::Dbl(1.0))),
+            )),
+        );
+        let mut rules = vec![r0, r1, r2, r3];
+        let slots = compile_cse(&mut rules, &[None; 4]);
+        let fp = FastDblProg::compile(&rules, slots).expect("compiles to FastDblProg");
+
+        let na = na_real();
+        let ins = vec![
+            Vals::Dbl(Cow::Owned(vec![10.0, 145.0, -0.0, na, f64::NAN, 75.0])),
+            Vals::Dbl(Cow::Owned(vec![140.0, 5.0, 0.0, 1.0, 2.0, 0.0])),
+            Vals::Dbl(Cow::Owned(vec![0.5, 2.0, 0.9, na, 0.5, 1.0])),
+            Vals::Dbl(Cow::Owned(vec![150.0])),
+            Vals::Dbl(Cow::Owned(vec![1.0])),
+            Vals::Dbl(Cow::Owned(vec![0.1, -0.2, 0.3, na, -0.5, 0.6])),
+        ];
+        assert!(fp.can_run(&ins, 6));
+
+        let mut h = Plain { draws: vec![] };
+        let mut cache = vec![None; slots];
+        let mut scratch = FastScratch::default();
+        fp.eval(&ins, na, f64::NAN, &mut scratch).unwrap();
+
+        for (i, rule) in rules.iter().enumerate() {
+            let expected = eval_cse(rule, &ins, 6, &mut h, &mut cache).unwrap();
+            let got = fp.outputs()[i].as_vals(&ins, &scratch);
+            match (expected, got) {
+                (Vals::Dbl(e), Vals::Dbl(g)) => {
+                    let eb: Vec<u64> = e.iter().map(|v| v.to_bits()).collect();
+                    let gb: Vec<u64> = g.iter().map(|v| v.to_bits()).collect();
+                    assert_eq!(gb, eb, "rule {i} mismatch");
+                }
+                (Vals::Lgl(e), Vals::Lgl(g)) => assert_eq!(&*g, &*e, "rule {i} mismatch"),
+                _ => panic!("type mismatch at rule {i}"),
+            }
+        }
+    }
+
+    #[test]
+    fn pick2_recycles_and_tolerates_an_unused_empty_branch() {
+        let na = NA_INT;
+        assert_eq!(pick2(&[1, 0, na], &[1, 2, 3], &[7, 8, 9], -1), [1, 8, -1]);
+        assert_eq!(pick2(&[1, 0, na], &[5], &[7, 8, 9], -1), [5, 8, -1]);
+        assert_eq!(pick2(&[1, 0, na], &[1, 2, 3], &[4], -1), [1, 4, -1]);
+        assert_eq!(pick2(&[1, 0, na], &[5], &[4], -1), [5, 4, -1]);
+        assert_eq!(pick2(&[1, 1], &[5, 6], &[], -1), [5, 6]);
+        assert_eq!(pick2(&[0, 0], &[], &[5, 6], -1), [5, 6]);
+    }
+
+    #[test]
+    fn group_csr_matches_group_rows() {
+        let ints = |v: &[i32]| Vals::Int(Cow::Owned(v.to_vec()));
+        let na = NA_INT;
+        let cases = vec![
+            ints(&[]),
+            ints(&[na, na, na]),
+            ints(&(1..=50).collect::<Vec<_>>()),
+            ints(&[1, 1, 2, 2, 2, 7]),
+            ints(&[4, 4, 4]),
+            ints(&[-3, 0, 0, 5]),
+            ints(&[1, 2, na]),
+            ints(&[5, 3, 5, 1, 3, 3, 9, 1, 5]),
+            ints(&[-4, 2, -4, -1, na, 2, 0, na]),
+            ints(&[0, 1_000_000, 7, 1_000_000, -1_000_000, 7]),
+            Vals::Lgl(Cow::Owned(vec![1, na, 0, 1, 0, na, 1])),
+            Vals::Dbl(Cow::Owned(vec![0.0, -0.0, 2.5, 0.0, -1.0, 2.5])),
+            Vals::Dbl(Cow::Owned(vec![1.0, f64::NAN])),
+            Vals::Str(Cow::Owned(vec![1])),
+        ];
+        for k in &cases {
+            let want = group_rows(k).map(|g| {
+                let sizes: Vec<usize> = g.iter().map(Vec::len).collect();
+                (g.into_iter().flatten().collect::<Vec<_>>(), sizes)
+            });
+            assert_eq!(group_csr(k), want);
+            if singletons(k) {
+                let n = k.len();
+                assert_eq!(want, Some(((0..n).collect(), vec![1; n])));
+            }
+        }
+        assert!(singletons(&cases[2]) && !singletons(&cases[3]) && !singletons(&cases[0]));
+        assert!(!singletons(&cases[6]) && !singletons(&cases[5]));
     }
 }

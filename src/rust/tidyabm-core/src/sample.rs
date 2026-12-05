@@ -1,11 +1,5 @@
-//! Sampling algorithms on top of R's own generator (migration phase 2).
-//!
-//! The draws themselves come from R through its public C API (`unif_rand`,
-//! `R_unif_index`), reached by the bridge crate on the R main thread; this module only
-//! decides which draws to make and how to turn them into indices, so it is testable
-//! without R. The algorithms are textbook ones whose results were checked against
-//! R's `sample.int()` by differential tests (`tests/testthat/test-rust-rng.R`); no code
-//! comes from R's sources (decision D13).
+//! Sampling algorithms on top of R's own generator: this module decides which draws to
+//! make and how to turn them into indices, so it is testable without R (dev/adr/0002).
 
 use std::collections::HashSet;
 
@@ -32,6 +26,16 @@ pub trait RDraws {
     fn sum_f64(&self, x: &[f64]) -> f64 {
         x.iter().sum()
     }
+}
+
+/// `sample(x)` in place: draws over the values still left, as `sample_int` without
+/// replacement (the last draw, over one value, is made too).
+pub fn shuffle_in_place<D: RDraws>(r: &mut D, x: &mut [i32]) {
+    for k in (1..=x.len()).rev() {
+        let j = r.unif_index(k as f64) as usize;
+        x.swap(j, k - 1);
+    }
+    x.reverse();
 }
 
 /// `sample.int(n, size, replace)`: `size` 1-based indices into `1..=n`.
@@ -285,6 +289,24 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_in_place_matches_swap_remove() {
+        for n in 0..12usize {
+            let mut a = Scripted::new(&[0.1, 0.8, 0.45, 0.99, 0.0, 0.6]);
+            let mut b = Scripted::new(&[0.1, 0.8, 0.45, 0.99, 0.0, 0.6]);
+            let mut x: Vec<i32> = (1..=n as i32).collect();
+            let mut want = vec![];
+            let mut y = x.clone();
+            while !y.is_empty() {
+                let j = a.unif_index(y.len() as f64) as usize;
+                want.push(y.swap_remove(j));
+            }
+            shuffle_in_place(&mut b, &mut x);
+            assert_eq!(x, want);
+            assert_eq!(a.calls, b.calls);
+        }
+    }
+
+    #[test]
     fn with_replacement_draws_over_n_each_time() {
         let mut s = Scripted::new(&[0.0, 0.999, 0.5]);
         assert_eq!(sample_int(&mut s, 4, 5, true).unwrap(), vec![1, 4, 3, 1, 4]);
@@ -322,8 +344,6 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_ne!(v[0], v[1]);
         assert_eq!(s.calls, vec![n as f64; 3]);
-        // at size > n / 2 the selection algorithm is used even for large n: not
-        // tested here (it would allocate n values)
     }
 
     #[test]

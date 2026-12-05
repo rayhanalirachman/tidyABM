@@ -1,16 +1,11 @@
-//! Hand-written declarations of the C functions the bridge calls (migration phase 2):
-//! R's public API for its random number generator and math (`R_ext/Random.h`,
-//! `Rmath.h`, as documented in "Writing R Extensions", 6.3 and 6.7) and tidyABM's own
-//! long-double helper `src/reduce.c`. Nothing here is ported from R's sources
-//! (decision D13): every random draw and every power is made by R's own code.
+//! Hand-written declarations of the C functions the bridge calls: R's public API
+//! (decision D13, dev/CONTRIBUTING-rust.md) and tidyABM's own long-double helper
+//! `src/reduce.c`.
 //!
-//! Every function in the first block uses R's global state, so it may only be called
-//! on the R main thread, and the RNG functions only between `GetRNGstate()` and
-//! `PutRNGstate()` (`rng.rs`). Several of them can raise an R warning or error
-//! (`GetRNGstate()` on a broken `.Random.seed`, `R_pow()` warns "probable complete
-//! loss of accuracy in modulus" for huge exponents), and a warning becomes a longjmp
-//! under `options(warn = 2)` or an exiting `tryCatch(warning = )`. So they are called
-//! only inside [`protect`].
+//! Every R function here uses R's global state, so it may only be called on the R main
+//! thread. Those that can raise an R condition (`GetRNGstate()` on a broken
+//! `.Random.seed`, `R_pow()` for huge exponents, anything that allocates) are called
+//! only inside [`protect`] (dev/adr/0005).
 
 use savvy::ffi::SEXP;
 use std::os::raw::c_int;
@@ -31,13 +26,12 @@ extern "C" {
     pub fn Rf_rnorm(mu: f64, sigma: f64) -> f64;
     pub fn Rf_rlnorm(meanlog: f64, sdlog: f64) -> f64;
     pub fn Rf_rexp(scale: f64) -> f64;
-    // group 2's distribution functions (Rmath's pnorm, qnorm, plogis)
+    // Rmath's distribution functions (pnorm, qnorm, plogis)
     pub fn Rf_pnorm5(x: f64, mu: f64, sigma: f64, lower: c_int, log_p: c_int) -> f64;
     pub fn Rf_qnorm5(p: f64, mu: f64, sigma: f64, lower: c_int, log_p: c_int) -> f64;
     pub fn Rf_plogis(x: f64, location: f64, scale: f64, lower: c_int, log_p: c_int) -> f64;
     pub fn Rf_rpois(mu: f64) -> f64;
     pub fn Rf_rbinom(size: f64, prob: f64) -> f64;
-    // group 3
     pub fn Rf_rbeta(a: f64, b: f64) -> f64;
     pub fn Rf_rgamma(shape: f64, scale: f64) -> f64;
     pub fn Rf_rgeom(p: f64) -> f64;
@@ -134,7 +128,7 @@ pub unsafe fn protect_value<T: Copy, F: FnOnce() -> T + Copy>(init: T, f: F) -> 
     Ok(out)
 }
 
-// The column store (`store.rs`, migration phase 3): R's public API for vectors,
+// The column store (`store.rs`): R's public API for vectors,
 // attributes and identity ("Writing R Extensions", 5.9 and 6.21). Main thread only.
 // `TYPEOF`, `Rf_xlength`, `SET_STRING_ELT` and `VECTOR_ELT` neither allocate nor
 // raise; the rest may
@@ -176,8 +170,9 @@ extern "C" {
     pub fn SHALLOW_DUPLICATE_ATTRIB(to: SEXP, from: SEXP);
     pub fn R_compute_identical(x: SEXP, y: SEXP, flags: c_int) -> c_int;
 
-    // the expression evaluator (phase 5)
+    // the expression evaluator
     pub fn Rf_install(name: *const std::os::raw::c_char) -> SEXP;
+    pub fn Rf_GetOption1(tag: SEXP) -> SEXP;
     pub fn Rf_eval(e: SEXP, env: SEXP) -> SEXP;
     pub fn R_CHAR(x: SEXP) -> *const std::os::raw::c_char;
     pub fn LOGICAL_RO(x: SEXP) -> *const c_int;
@@ -191,7 +186,7 @@ extern "C" {
     pub fn Rf_ScalarInteger(x: c_int) -> SEXP;
     pub fn SET_VECTOR_ELT(x: SEXP, i: isize, v: SEXP) -> SEXP;
     pub fn STRING_ELT(x: SEXP, i: isize) -> SEXP;
-    // FR9: native tick book-keeping
+    // native tick book-keeping
     pub fn Rf_mkChar(s: *const std::os::raw::c_char) -> SEXP;
     // R_ext/Utils.h: honour Ctrl-C in long native runs
     pub fn R_CheckUserInterrupt();
@@ -227,4 +222,13 @@ extern "C" {
         ngroups: c_int,
         narm: c_int,
     ) -> c_int;
+    pub fn tidyabm_ld_seg_agg(
+        x: *const f64,
+        seg_agent: *const usize,
+        seg_end: *const usize,
+        nseg: isize,
+        out: *mut f64,
+        narm: c_int,
+        is_mean: c_int,
+    );
 }

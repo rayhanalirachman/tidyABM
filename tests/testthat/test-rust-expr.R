@@ -460,9 +460,9 @@ test_that("the later native functions give R's bits, or decline", {
              "n_distinct(i)",
              "asin(u)", "acos(u)", "atan(x)", "sinh(x)", "cosh(x)", "asinh(x)", "acosh(a)",
              "atanh(u)")
-  # the platform's math library: within the last bit
+  # the platform's math library (and cor() on 80-bit long double): within the last bit
   loose <- c("atan2(x, y)", "asin(u)", "acos(u)", "atan(x)", "sinh(x)", "cosh(x)", "asinh(x)",
-             "acosh(a)", "atanh(u)")
+             "acosh(a)", "atanh(u)", "cor(x, y)")
   dplyr_fns <- c("cumany", "cumall", "cummean", "lag", "lead", "first", "last", "nth",
                  "row_number", "min_rank", "dense_rank", "percent_rank", "cume_dist", "na_if",
                  "n_distinct")

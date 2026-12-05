@@ -1,4 +1,4 @@
-//! `abm_neighbours()` kernels (migration phase 4): the network fast path's folds.
+//! `abm_neighbours()` kernels: the network fast path's folds.
 //!
 //! [`nb_fold`] is the R engine's `nb_fold()` (R/network-steps.R) over the same
 //! padded neighbour index: column `j` of the index holds each agent's `j`-th

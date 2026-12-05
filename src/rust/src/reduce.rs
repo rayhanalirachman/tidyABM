@@ -1,7 +1,6 @@
-//! Safe wrappers over tidyABM's long-double C helper `src/reduce.c` (migration
-//! phase 2): double sums, means and cumulative sums accumulated as R documents for
-//! `sum()` and `mean()`. The C code is pure computation (no R API), so these may run
-//! on any thread.
+//! Safe wrappers over tidyABM's long-double C helper `src/reduce.c`: double sums,
+//! means and cumulative sums accumulated as R documents for `sum()` and `mean()`. The C
+//! code is pure computation (no R API), so these may run on any thread.
 
 use crate::rapi;
 
@@ -113,5 +112,35 @@ pub fn group_sum(x: &[f64], g: &[i32], ngroups: usize, na_rm: bool) -> Result<Ve
         0 => Ok(out),
         -1 => Err("out of memory".into()),
         _ => Err(format!("group codes must be in 1..{ngroups}")),
+    }
+}
+
+/// Batched per-segment `sum` (`is_mean == false`) or `mean` (`is_mean == true`)
+/// of `x`, writing `out[seg_agent[s]]` for each segment `seg_end`.
+pub fn seg_agg(
+    x: &[f64],
+    seg_agent: &[usize],
+    seg_end: &[usize],
+    out: &mut [f64],
+    na_rm: bool,
+    is_mean: bool,
+) {
+    assert_eq!(seg_agent.len(), seg_end.len());
+    assert!(seg_agent.iter().all(|&i| i < out.len()));
+    assert!(seg_end.last().copied().unwrap_or(0) <= x.len());
+    assert!(seg_end.windows(2).all(|w| w[0] <= w[1]));
+    // SAFETY: every index in `seg_agent` is `< out.len()`, `seg_end` is monotonic
+    // and bounded by `x.len()`, and C only reads `x`/`seg_agent`/`seg_end` and
+    // writes `out[dst]`.
+    unsafe {
+        rapi::tidyabm_ld_seg_agg(
+            x.as_ptr(),
+            seg_agent.as_ptr(),
+            seg_end.as_ptr(),
+            seg_agent.len() as isize,
+            out.as_mut_ptr(),
+            na_rm as std::os::raw::c_int,
+            is_mean as std::os::raw::c_int,
+        );
     }
 }

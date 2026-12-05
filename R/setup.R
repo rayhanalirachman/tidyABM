@@ -95,7 +95,7 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
                  space = rlang::enquo(space), relations = rlang::enquo(relations),
                  globals = globals, seed = seed)
   if (rlang::quo_is_missing(recipe$agents)) force(agents)
-  plain <- Filter(Negate(rlang::is_formula), globals)
+  plain <- globals[!vapply(globals, rlang::is_formula, NA)]
   # base eval, so a column formula's environment is what it always was. An R
   # variable wins, as it always did; a global is found only where none is
   arg <- function(q) {
@@ -233,15 +233,43 @@ stable_parent <- function(env) {
 #' `into`, holding the current value of each of `names` that `from` finds below
 #' its stable parent, each frozen in turn
 #' @noRd
-freeze_env <- function(names, from, memo, into = new.env(parent = stable_parent(from))) {
-  for (nm in unique(names)) {
+freeze_env <- function(names, from, memo, into = NULL) {
+  # the environments below the stable parent, walked once rather than once per name
+  key <- paste0("chain:", rlang::obj_address(from))
+  walked <- memo[[key]]
+  if (is.null(walked)) {
+    chain <- list()
     e <- from
-    while (!stable_env(e) && !exists(nm, envir = e, inherits = FALSE)) e <- parent.env(e)
-    if (stable_env(e)) next
-    # an argument never supplied is not a value; a rebuild that needs it says so
-    val <- tryCatch(list(get(nm, envir = e, inherits = FALSE)), error = function(c) NULL)
-    if (!is.null(val)) assign(nm, freeze_value(val[[1]], memo), envir = into)
+    while (!stable_env(e)) {
+      chain[[length(chain) + 1L]] <- e
+      e <- parent.env(e)
+    }
+    walked <- memo[[key]] <- list(chain = chain, stable = e)
   }
+  chain <- walked$chain
+  if (is.null(into)) into <- new.env(parent = walked$stable)
+  names <- unique(names)
+  # the first environment of the chain that holds each name, found a chain level at a time
+  owner <- rep(NA_integer_, length(names))
+  for (i in seq_along(chain)) {
+    open <- is.na(owner)
+    if (!any(open)) break
+    owner[open][rlang::env_has(chain[[i]], names[open])] <- i
+  }
+  pick <- function(slow) {
+    for (k in which(!is.na(owner))) {
+      ce <- chain[[owner[[k]]]]
+      nm <- names[[k]]
+      # an argument never supplied is not a value; a rebuild that needs it says so
+      val <- if (slow) {
+        tryCatch(list(get(nm, envir = ce, inherits = FALSE)), error = function(c) NULL)
+      } else {
+        list(get(nm, envir = ce, inherits = FALSE))
+      }
+      if (!is.null(val)) assign(nm, freeze_value(val[[1]], memo), envir = into)
+    }
+  }
+  tryCatch(pick(FALSE), error = function(c) pick(TRUE))
   into
 }
 
@@ -292,7 +320,8 @@ freeze_recipe <- function(recipe, plain_names) {
     # an object spliced in whole, as `do.call()` does
     if (!is.call(expr) && !is.symbol(expr)) expr <- freeze_value(expr, memo)
     env <- freeze_env(all.names(expr), rlang::quo_get_env(recipe[[a]]), memo)
-    recipe$shadowed <- union(recipe$shadowed, intersect(ls(env, all.names = TRUE), plain_names))
+    bound <- ls(env, all.names = TRUE)
+    recipe$shadowed <- unique(c(recipe$shadowed, bound[bound %in% plain_names]))
     recipe[[a]] <- rlang::new_quosure(expr, env)
   }
   is_f <- vapply(recipe$globals, rlang::is_formula, NA)

@@ -1,5 +1,35 @@
 use super::*;
 
+/// Commit prepared per-group target columns (`(group_idx, target_name, val, sz)`)
+/// after all evaluations and `.default` checks succeeded without declining.
+fn commit_nb_cols(
+    st: SEXP,
+    gi: usize,
+    groups: SEXP,
+    writes: Vec<(usize, SEXP, Vals<'static>, usize)>,
+) -> savvy::Result<H> {
+    let mut cur: Option<H> = None;
+    for (g, t, col, sz) in writes {
+        let gs = cur.as_ref().map_or(groups, |h| h.get());
+        let base = elt(gs, g);
+        if let Some(g2) = commit_group_col(base, t, &col, sz)? {
+            // SAFETY: reading a static of R's (unused name: `g` is in range).
+            let gs2 = with_elt(gs, g, g2.get(), unsafe { rapi::R_BlankString })?;
+            private_insert_list(gs2.get());
+            cur = Some(gs2);
+        }
+    }
+    match cur {
+        // SAFETY: as above.
+        Some(gs) => {
+            let s2 = with_elt(st, gi, gs.get(), unsafe { rapi::R_BlankString })?;
+            private_insert_list(s2.get());
+            Ok(s2)
+        }
+        None => keep(st),
+    }
+}
+
 /// `abm_neighbours(within = <col> == own_<col> [& rest])` natively, as
 /// [nb_one()] answers it: each focal agent's one candidate (its `<col>` matched
 /// against the candidates' distinct values), kept where the rest holds there,
@@ -169,7 +199,7 @@ pub(super) fn exec_nb1(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             };
             full_outs.push(v);
         }
-        let mut cur: Option<H> = None;
+        let mut writes = Vec::with_capacity(full_outs.len() * sizes.len());
         for (r, v) in full_outs.iter().enumerate() {
             let t = gp.targets[r];
             let mut start = 0;
@@ -190,22 +220,10 @@ pub(super) fn exec_nb1(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 let Some(col) = apply_nb_default(col, &miss_g, plan.nb_default)? else {
                     return decline("a .default that cannot be applied natively");
                 };
-                let gs = cur.as_ref().map_or(groups, |h| h.get());
-                let base = elt(gs, g);
-                let mut hold = OwnedListSexp::new(1, false)?;
-                hold.set_value(0, expr::to_r(&col, sz)?)?;
-                let g2 = set_named(base, t, elt(hold.inner(), 0))?;
-                // SAFETY: reading a static of R's (unused name: `g` is in range).
-                cur = Some(with_elt(gs, g, g2.get(), unsafe { rapi::R_BlankString })?);
+                writes.push((g, t, col, sz));
             }
         }
-        return match cur {
-            // SAFETY: as above.
-            Some(gs) => Ok(Some(with_elt(st, gi, gs.get(), unsafe {
-                rapi::R_BlankString
-            })?)),
-            None => Ok(Some(keep(st)?)),
-        };
+        return Ok(Some(commit_nb_cols(st, gi, groups, writes)?));
     }
     // keep the first of a repeated value (match() semantics)
     for (j, &c) in cand.iter().enumerate().rev() {
@@ -259,7 +277,7 @@ pub(super) fn exec_nb1(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         let _ = r;
         outs.push(v);
     }
-    let mut cur: Option<H> = None;
+    let mut writes = Vec::with_capacity(outs.len() * sizes.len());
     for (r, v) in outs.iter().enumerate() {
         let t = gp.targets[r];
         let miss_zero = nb.counts[r];
@@ -311,24 +329,10 @@ pub(super) fn exec_nb1(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let Some(col) = apply_nb_default(col, &miss_g, plan.nb_default)? else {
                 return decline("a .default that cannot be applied natively");
             };
-            let gs = cur.as_ref().map_or(groups, |h| h.get());
-            let base = elt(gs, g);
-            // the holder exists before the new column (`to_r()` returns it
-            // unprotected)
-            let mut hold = OwnedListSexp::new(1, false)?;
-            hold.set_value(0, expr::to_r(&col, sz)?)?;
-            let g2 = set_named(base, t, elt(hold.inner(), 0))?;
-            // SAFETY: reading a static of R's (unused name: `g` is in range).
-            cur = Some(with_elt(gs, g, g2.get(), unsafe { rapi::R_BlankString })?);
+            writes.push((g, t, col, sz));
         }
     }
-    match cur {
-        // SAFETY: as above.
-        Some(gs) => Ok(Some(with_elt(st, gi, gs.get(), unsafe {
-            rapi::R_BlankString
-        })?)),
-        None => Ok(Some(keep(st)?)),
-    }
+    Ok(Some(commit_nb_cols(st, gi, groups, writes)?))
 }
 
 /// `abm_neighbours(.where = )` natively ([directional_view()] then
@@ -492,7 +496,7 @@ pub(super) fn exec_nbw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     for (p, &(i, _)) in pairs.iter().enumerate() {
         slot[i] = p;
     }
-    let mut cur: Option<H> = None;
+    let mut writes = Vec::with_capacity(outs.len() * sizes.len());
     for (r, v) in outs.iter().enumerate() {
         let t = gp.targets[r];
         let mut start = 0;
@@ -545,24 +549,260 @@ pub(super) fn exec_nbw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let Some(col) = apply_nb_default(col, &miss_g, plan.nb_default)? else {
                 return decline("a .default that cannot be applied natively");
             };
-            let gs = cur.as_ref().map_or(groups, |h| h.get());
-            let base = elt(gs, g);
-            // the holder exists before the new column (`to_r()` returns it
-            // unprotected)
-            let mut hold = OwnedListSexp::new(1, false)?;
-            hold.set_value(0, expr::to_r(&col, sz)?)?;
-            let g2 = set_named(base, t, elt(hold.inner(), 0))?;
-            // SAFETY: reading a static of R's (unused name: `g` is in range).
-            cur = Some(with_elt(gs, g, g2.get(), unsafe { rapi::R_BlankString })?);
+            writes.push((g, t, col, sz));
         }
     }
-    match cur {
-        // SAFETY: as above.
-        Some(gs) => Ok(Some(with_elt(st, gi, gs.get(), unsafe {
-            rapi::R_BlankString
-        })?)),
-        None => Ok(Some(keep(st)?)),
+    Ok(Some(commit_nb_cols(st, gi, groups, writes)?))
+}
+
+/// One block of focal agents with its slice of the output and of `seen`.
+struct EqBlk<'a> {
+    start: usize,
+    out: OutBlk<'a>,
+    seen: &'a mut [bool],
+}
+
+enum OutBlk<'a> {
+    Int(&'a mut [i32]),
+    Dbl(&'a mut [f64]),
+}
+
+/// Worker threads: the R option `tidyABM.threads` (default: the cores, at most 8; `1`
+/// turns threading off), read on the main thread.
+fn thread_count() -> usize {
+    // SAFETY: Rf_install and Rf_GetOption1 are called on R's main thread; they only
+    // look up a symbol and an option.
+    let v = unsafe { rapi::Rf_GetOption1(rapi::Rf_install(c"tidyABM.threads".as_ptr())) };
+    let asked = match Sexp(v).into_typed() {
+        savvy::TypedSexp::Integer(x) => x.iter().next().map(|&k| i64::from(k)),
+        savvy::TypedSexp::Real(x) => x.iter().next().filter(|k| k.is_finite()).map(|&k| k as i64),
+        _ => None,
+    };
+    match asked {
+        Some(k) if k > i64::from(i32::MIN) => k.clamp(1, 64) as usize,
+        _ => std::thread::available_parallelism()
+            .map_or(1, |p| p.get())
+            .min(8),
     }
+}
+
+/// Estimated pairs per step below which one thread is faster (a spawn costs
+/// 10-20 us); `TIDYABM_THREAD_MIN_PAIRS` overrides it.
+fn min_pairs() -> usize {
+    std::env::var("TIDYABM_THREAD_MIN_PAIRS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(THREAD_MIN_PAIRS)
+}
+
+const THREAD_MIN_PAIRS: usize = 15_000;
+
+/// `(threads, agents per block)` for a step of `n` focal agents and `est` pairs.
+fn block_plan(n: usize, est: usize) -> (usize, usize) {
+    let nth = thread_count();
+    if nth <= 1 || n < 2 || est < min_pairs() {
+        return (1, n.max(1));
+    }
+    (nth, n.div_ceil(nth * 8).max(16).min(n))
+}
+
+/// Runs `work` on every block, claimed one by one by `nth` threads (the caller's
+/// included).
+fn run_blocks<T: Send>(blocks: Vec<T>, nth: usize, work: impl Fn(&mut T) + Sync) {
+    let nb = blocks.len();
+    if nth <= 1 || nb <= 1 {
+        blocks.into_iter().for_each(|mut b| work(&mut b));
+        return;
+    }
+    let cells: Vec<std::sync::Mutex<Option<T>>> = blocks
+        .into_iter()
+        .map(|b| std::sync::Mutex::new(Some(b)))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let claim = || loop {
+        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if k >= nb {
+            break;
+        }
+        let taken = cells[k].lock().ok().and_then(|mut c| c.take());
+        if let Some(mut b) = taken {
+            work(&mut b);
+        }
+    };
+    std::thread::scope(|sc| {
+        for _ in 1..nth.min(nb) {
+            sc.spawn(claim);
+        }
+        claim();
+    });
+}
+
+/// Everything the threaded symmetric-CSR evaluation reads: plain slices only.
+struct CsrIn<'a> {
+    cand: &'a [Option<Vals<'a>>],
+    own: &'a [Option<Vals<'a>>],
+    rest: &'a [Vals<'a>],
+    fns: &'a [u8],
+    narm: &'a [bool],
+    need_dist: bool,
+    offsets: &'a [usize],
+    sorted_j: &'a [u32],
+    sorted_d: &'a [f64],
+    na_real: f64,
+    nan: f64,
+}
+
+struct CsrBlk<'a> {
+    start: usize,
+    outs: Vec<&'a mut [f64]>,
+    seen: &'a mut [bool],
+}
+
+/// Per-rule double columns (`None` for a bare `n()`) of the fast program evaluated over
+/// the CSR in blocks of focal agents on `nth` threads, marking `seen`; `None` when the
+/// program or a value type does not qualify (the caller then redoes the step serially).
+fn csr_threaded(
+    prog: &RxProgram,
+    inp: &CsrIn,
+    seen: &mut [bool],
+    n: usize,
+    nth: usize,
+    bsz: usize,
+) -> Option<Vec<Option<Vec<f64>>>> {
+    let n_expr = inp.fns.iter().filter(|&&f| f != 0).count();
+    prog.with_fast_prog(1, 1 + n_expr, |fp| {
+        let fp = fp?;
+        let mut cols: Vec<Option<Vec<f64>>> = inp
+            .fns
+            .iter()
+            .map(|&f| (f != 0).then(|| vec![inp.na_real; n]))
+            .collect();
+        let mut its: Vec<_> = cols.iter_mut().flatten().map(|c| c.chunks_mut(bsz)).collect();
+        let blocks: Vec<CsrBlk> = seen
+            .chunks_mut(bsz)
+            .enumerate()
+            .map(|(b, sn)| CsrBlk {
+                start: b * bsz,
+                outs: its.iter_mut().filter_map(Iterator::next).collect(),
+                seen: sn,
+            })
+            .collect();
+        let bail = std::sync::atomic::AtomicBool::new(false);
+        run_blocks(blocks, nth, |blk| {
+            if !csr_block(fp, inp, blk) {
+                bail.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        drop(its);
+        (!bail.load(std::sync::atomic::Ordering::Relaxed)).then_some(cols)
+    })
+}
+
+/// One block of focal agents; `false` when the program cannot run on these inputs.
+fn csr_block(fp: &tidyabm_core::expr::FastDblProg, inp: &CsrIn, blk: &mut CsrBlk) -> bool {
+    use std::borrow::Cow;
+    let a = blk.start;
+    let b = a + blk.seen.len();
+    let (s0, s1) = (inp.offsets[a], inp.offsets[b]);
+    if s0 == s1 {
+        return true;
+    }
+    let np = s1 - s0;
+    let js = &inp.sorted_j[s0..s1];
+    let mut seg_agent = Vec::new();
+    let mut seg_end = Vec::new();
+    for f in a..b {
+        if inp.offsets[f] != inp.offsets[f + 1] {
+            blk.seen[f - a] = true;
+            seg_agent.push(f - a);
+            seg_end.push(inp.offsets[f + 1] - s0);
+        }
+    }
+    let mut bufs: Vec<Option<Vec<f64>>> = Vec::with_capacity(inp.cand.len());
+    for (c, o) in inp.cand.iter().zip(inp.own) {
+        bufs.push(match (c, o) {
+            (Some(Vals::Dbl(v)), _) => Some(if v.len() == 1 {
+                vec![v[0]; np]
+            } else {
+                js.iter().map(|&j| v[j as usize]).collect()
+            }),
+            (None, Some(Vals::Dbl(v))) => {
+                let mut d = Vec::with_capacity(np);
+                for (&f, &e) in seg_agent.iter().zip(&seg_end) {
+                    d.resize(e, v[if v.len() == 1 { 0 } else { a + f }]);
+                }
+                Some(d)
+            }
+            _ => None,
+        });
+    }
+    let zero = [0.0];
+    let mut ins: Vec<Vals> = Vec::with_capacity(bufs.len() + inp.rest.len());
+    for ((buf, c), o) in bufs.iter().zip(inp.cand).zip(inp.own) {
+        ins.push(match (buf, c, o) {
+            (Some(d), ..) => Vals::Dbl(Cow::Borrowed(&d[..])),
+            (None, None, None) if inp.need_dist => Vals::Dbl(Cow::Borrowed(&inp.sorted_d[s0..s1])),
+            // a column of another type: the program does not read it, or cannot run
+            _ => Vals::Dbl(Cow::Borrowed(&zero[..])),
+        });
+    }
+    ins.extend(inp.rest.iter().cloned());
+    if !fp.can_run(&ins, np) {
+        return false;
+    }
+    let mut scratch = tidyabm_core::expr::FastScratch::default();
+    if fp.eval(&ins, inp.na_real, inp.nan, &mut scratch).is_err() {
+        return false;
+    }
+    let mut recycle: Vec<f64> = Vec::new();
+    let mut k = 0;
+    for (r, &f) in inp.fns.iter().enumerate() {
+        if f == 0 {
+            continue;
+        }
+        let Vals::Dbl(x) = fp.outputs()[k].as_vals(&ins, &scratch) else {
+            return false;
+        };
+        let xs: &[f64] = if x.len() == 1 && np > 1 {
+            recycle.clear();
+            recycle.resize(np, x[0]);
+            &recycle
+        } else {
+            &x[..]
+        };
+        crate::reduce::seg_agg(xs, &seg_agent, &seg_end, blk.outs[k], inp.narm[r], f == 2);
+        k += 1;
+    }
+    true
+}
+
+/// The plain geometry of a cross step that the candidate scans read.
+#[derive(Clone, Copy)]
+struct Geo {
+    strict: bool,
+    tx: bool,
+    ty: bool,
+    w: f64,
+    h: f64,
+}
+
+#[derive(Default)]
+struct SymPairScratch {
+    u_vec: Vec<u32>,
+    v_vec: Vec<u32>,
+    d_vec: Vec<f64>,
+    deg: Vec<u32>,
+    offsets: Vec<usize>,
+    cur: Vec<usize>,
+    tmp_j: Vec<u32>,
+    tmp_d: Vec<f64>,
+    sorted_j: Vec<u32>,
+    sorted_d: Vec<f64>,
+}
+
+thread_local! {
+    static SYM_SCRATCH: std::cell::RefCell<SymPairScratch> =
+        std::cell::RefCell::new(SymPairScratch::default());
 }
 
 /// The cross-product `within` natively ([attribute_view()] then
@@ -657,6 +897,13 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     };
     // SAFETY: the program is kept alive by the plan's descriptor.
     let prog = unsafe { &*gp.prog };
+    let geo = Geo {
+        strict: cp.dist_strict,
+        tx: cp.torus.first().copied().unwrap_or(false),
+        ty: cp.torus.get(1).copied().unwrap_or(false),
+        w: cp.dims.first().copied().unwrap_or(0.0),
+        h: cp.dims.get(1).copied().unwrap_or(0.0),
+    };
 
     struct GridCsr {
         w: usize,
@@ -675,17 +922,14 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         nx_b: usize,
         ny_b: usize,
         is_2d: bool,
+        all_finite: bool,
         fbx: Vec<Option<usize>>,
         fby: Vec<Option<usize>>,
-        // the candidates per bucket, ascending: bucket k is items[start[k]..start[k + 1]]
+        // the candidates per bucket, ascending: bucket k is cell_j[start[k]..start[k + 1]]
         start: Vec<usize>,
-        items: Vec<usize>,
-    }
-    impl Buckets {
-        #[inline(always)]
-        fn cell(&self, k: usize) -> &[usize] {
-            &self.items[self.start[k]..self.start[k + 1]]
-        }
+        cell_j: Vec<u32>,
+        cell_x: Vec<f64>,
+        cell_y: Vec<f64>,
     }
     enum SpatialIndex {
         None,
@@ -976,24 +1220,43 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                                 for k in 0..nx_b * ny_b {
                                     start[k + 1] += start[k];
                                 }
+                                let total_items = start[nx_b * ny_b];
                                 let mut fill = start.clone();
-                                let mut items = vec![0usize; start[nx_b * ny_b]];
+                                let mut cell_j = vec![0u32; total_items];
+                                let mut cell_x = vec![0.0f64; total_items];
+                                let mut cell_y = if is_2d {
+                                    vec![0.0f64; total_items]
+                                } else {
+                                    Vec::new()
+                                };
                                 for (j, k) in bucket_of.iter().enumerate() {
                                     if let Some(k) = *k {
-                                        items[fill[k]] = j;
-                                        fill[k] += 1;
+                                        let pos = fill[k];
+                                        cell_j[pos] = j as u32;
+                                        cell_x[pos] = cx[j];
+                                        if let Some(ref cy_v) = cy {
+                                            cell_y[pos] = cy_v[j];
+                                        }
+                                        fill[k] = pos + 1;
                                     }
                                 }
+                                let all_finite = cx.iter().all(|v| v.is_finite())
+                                    && cy
+                                        .as_ref()
+                                        .map_or(true, |y| y.iter().all(|v| v.is_finite()));
                                 coord_xy = Some((cx, cy));
                                 spatial = SpatialIndex::Buckets(Buckets {
                                     r,
                                     nx_b,
                                     ny_b,
                                     is_2d,
+                                    all_finite,
                                     fbx,
                                     fby,
                                     start,
-                                    items,
+                                    cell_j,
+                                    cell_x,
+                                    cell_y,
                                 });
                             }
                         }
@@ -1043,7 +1306,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     fn visit_spatial_i<F: FnMut(usize, f64)>(
         spatial: &SpatialIndex,
         coord_xy: Option<&(Vec<f64>, Option<Vec<f64>>)>,
-        cp: &CrossPlan,
+        geo: &Geo,
         need_d: bool,
         i: usize,
         excl_on: bool,
@@ -1053,8 +1316,8 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         match spatial {
             SpatialIndex::None => {}
             SpatialIndex::Grid(g) => {
-                let tx = cp.torus.first().copied().unwrap_or(false);
-                let ty = cp.torus.get(1).copied().unwrap_or(false);
+                let tx = geo.tx;
+                let ty = geo.ty;
                 let fx = g.gx[i] as isize;
                 let fy = if g.is_2d { g.gy[i] as isize } else { 0 };
                 let w_i = g.w as isize;
@@ -1168,7 +1431,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 }
                 let bx0 = b.fbx[i].unwrap_or(0) as isize;
                 let nx_b = b.nx_b as isize;
-                let tx = cp.torus.first().copied().unwrap_or(false);
+                let tx = geo.tx;
                 let mut bxs = [0usize; 3];
                 let mut nbx = 0;
                 for d in -1..=1 {
@@ -1195,9 +1458,9 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     let fy = cy[i];
                     let by0 = b.fby[i].unwrap_or(0) as isize;
                     let ny_b = b.ny_b as isize;
-                    let ty = cp.torus.get(1).copied().unwrap_or(false);
-                    let w_dim = cp.dims[0];
-                    let h_dim = cp.dims[1];
+                    let ty = geo.ty;
+                    let w_dim = geo.w;
+                    let h_dim = geo.h;
                     for dy in -1..=1 {
                         let vy = by0 + dy;
                         let uy = if ty {
@@ -1209,15 +1472,18 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         };
                         let Some(uy) = uy else { continue };
                         for &ux in &bxs[..nbx] {
-                            for &j in b.cell(ux + uy * b.nx_b) {
+                            let c = ux + uy * b.nx_b;
+                            let (s, e) = (b.start[c], b.start[c + 1]);
+                            for p in s..e {
+                                let j = b.cell_j[p] as usize;
                                 if self_excl(excl_on, excl_ref, i, j) {
                                     continue;
                                 }
-                                let mut dx = (cx[j] - fx).abs();
+                                let mut dx = (b.cell_x[p] - fx).abs();
                                 if tx && !dx.is_nan() {
                                     dx = dx.min(w_dim - dx);
                                 }
-                                let mut dyv = (cy[j] - fy).abs();
+                                let mut dyv = (b.cell_y[p] - fy).abs();
                                 if ty && !dyv.is_nan() {
                                     dyv = dyv.min(h_dim - dyv);
                                 }
@@ -1228,9 +1494,9 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                                 if d2 < r2_lo && !need_d {
                                     on_hit(j, 0.0);
                                 } else {
-                                    let d = (dx * dx + dyv * dyv).sqrt();
+                                    let d = d2.sqrt();
                                     let hit =
-                                        !d.is_nan() && if cp.dist_strict { d < r } else { d <= r };
+                                        !d.is_nan() && if geo.strict { d < r } else { d <= r };
                                     if hit {
                                         on_hit(j, d);
                                     }
@@ -1239,17 +1505,19 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         }
                     }
                 } else {
-                    let w_dim = cp.dims[0];
+                    let w_dim = geo.w;
                     for &ux in &bxs[..nbx] {
-                        for &j in b.cell(ux) {
+                        let (s, e) = (b.start[ux], b.start[ux + 1]);
+                        for p in s..e {
+                            let j = b.cell_j[p] as usize;
                             if self_excl(excl_on, excl_ref, i, j) {
                                 continue;
                             }
-                            let mut dx = (cx[j] - fx).abs();
+                            let mut dx = (b.cell_x[p] - fx).abs();
                             if tx && !dx.is_nan() {
                                 dx = dx.min(w_dim - dx);
                             }
-                            let hit = !dx.is_nan() && if cp.dist_strict { dx < r } else { dx <= r };
+                            let hit = !dx.is_nan() && if geo.strict { dx < r } else { dx <= r };
                             if hit {
                                 on_hit(j, dx);
                             }
@@ -1522,71 +1790,103 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     }
                     *hit += m;
                 }
-                for i in 0..n {
-                    let q = col[i];
-                    let fx = g.gx[i] as isize;
-                    let fy = if g.is_2d { g.gy[i] as isize } else { 0 };
-                    let mut s_cnt: u32 = 0;
-                    let mut match_cnt: u32 = 0;
-                    for &(dy, dx_max) in &g.row_spans {
-                        let uy = if g.is_2d {
-                            let vy = fy + dy;
-                            if ty {
-                                vy.rem_euclid(h_i) as usize
-                            } else if vy >= 0 && vy < h_i {
-                                vy as usize
+                let scan_block = |blk: &mut EqBlk| -> bool {
+                    let mut any = false;
+                    for k in 0..blk.seen.len() {
+                        let i = blk.start + k;
+                        let q = col[i];
+                        let fx = g.gx[i] as isize;
+                        let fy = if g.is_2d { g.gy[i] as isize } else { 0 };
+                        let mut s_cnt: u32 = 0;
+                        let mut match_cnt: u32 = 0;
+                        for &(dy, dx_max) in &g.row_spans {
+                            let uy = if g.is_2d {
+                                let vy = fy + dy;
+                                if ty {
+                                    vy.rem_euclid(h_i) as usize
+                                } else if vy >= 0 && vy < h_i {
+                                    vy as usize
+                                } else {
+                                    continue;
+                                }
                             } else {
-                                continue;
+                                0
+                            };
+                            let base = uy * g.w;
+                            let x_lo = fx - dx_max;
+                            let x_hi = fx + dx_max;
+                            if !tx || (x_lo >= 0 && x_hi < w_i) {
+                                let ux_lo = x_lo.max(0) as usize;
+                                let ux_hi = x_hi.min(w_i - 1) as usize;
+                                if ux_lo <= ux_hi {
+                                    let s = g.cell_start[base + ux_lo] as usize;
+                                    let e = g.cell_start[base + ux_hi + 1] as usize;
+                                    scan_slice(&cell_vals[s..e], q, eq, &mut s_cnt, &mut match_cnt);
+                                }
+                            } else if x_lo < 0 {
+                                let s1 = g.cell_start[base] as usize;
+                                let e1 = g.cell_start[base + x_hi as usize + 1] as usize;
+                                scan_slice(&cell_vals[s1..e1], q, eq, &mut s_cnt, &mut match_cnt);
+                                let s2 = g.cell_start[base + (x_lo + w_i) as usize] as usize;
+                                let e2 = g.cell_start[base + g.w] as usize;
+                                scan_slice(&cell_vals[s2..e2], q, eq, &mut s_cnt, &mut match_cnt);
+                            } else {
+                                let s1 = g.cell_start[base + x_lo as usize] as usize;
+                                let e1 = g.cell_start[base + g.w] as usize;
+                                scan_slice(&cell_vals[s1..e1], q, eq, &mut s_cnt, &mut match_cnt);
+                                let s2 = g.cell_start[base] as usize;
+                                let e2 = g.cell_start[base + (x_hi - w_i) as usize + 1] as usize;
+                                scan_slice(&cell_vals[s2..e2], q, eq, &mut s_cnt, &mut match_cnt);
                             }
-                        } else {
-                            0
-                        };
-                        let base = uy * g.w;
-                        let x_lo = fx - dx_max;
-                        let x_hi = fx + dx_max;
-                        if !tx || (x_lo >= 0 && x_hi < w_i) {
-                            let ux_lo = x_lo.max(0) as usize;
-                            let ux_hi = x_hi.min(w_i - 1) as usize;
-                            if ux_lo <= ux_hi {
-                                let s = g.cell_start[base + ux_lo] as usize;
-                                let e = g.cell_start[base + ux_hi + 1] as usize;
-                                scan_slice(&cell_vals[s..e], q, eq, &mut s_cnt, &mut match_cnt);
+                        }
+                        if excl_on && self_in_stencil {
+                            s_cnt -= 1;
+                            if eq {
+                                match_cnt -= 1;
                             }
-                        } else if x_lo < 0 {
-                            let s1 = g.cell_start[base] as usize;
-                            let e1 = g.cell_start[base + x_hi as usize + 1] as usize;
-                            scan_slice(&cell_vals[s1..e1], q, eq, &mut s_cnt, &mut match_cnt);
-                            let s2 = g.cell_start[base + (x_lo + w_i) as usize] as usize;
-                            let e2 = g.cell_start[base + g.w] as usize;
-                            scan_slice(&cell_vals[s2..e2], q, eq, &mut s_cnt, &mut match_cnt);
-                        } else {
-                            let s1 = g.cell_start[base + x_lo as usize] as usize;
-                            let e1 = g.cell_start[base + g.w] as usize;
-                            scan_slice(&cell_vals[s1..e1], q, eq, &mut s_cnt, &mut match_cnt);
-                            let s2 = g.cell_start[base] as usize;
-                            let e2 = g.cell_start[base + (x_hi - w_i) as usize + 1] as usize;
-                            scan_slice(&cell_vals[s2..e2], q, eq, &mut s_cnt, &mut match_cnt);
+                        }
+                        if s_cnt == 0 {
+                            continue;
+                        }
+                        blk.seen[k] = true;
+                        any = true;
+                        match &mut blk.out {
+                            OutBlk::Int(v) => v[k] = match_cnt as i32,
+                            OutBlk::Dbl(v) => v[k] = f64::from(match_cnt) / f64::from(s_cnt),
                         }
                     }
-                    if excl_on && self_in_stencil {
-                        s_cnt -= 1;
-                        if eq {
-                            match_cnt -= 1;
+                    any
+                };
+                let est = (n as f64 * g.offsets.len() as f64 * g.cell_items.len() as f64
+                    / (g.w * g.h) as f64) as usize;
+                let (nth, bsz) = block_plan(n, est);
+                let any_rows_a = std::sync::atomic::AtomicBool::new(false);
+                {
+                    let (OutCol::Int(_) | OutCol::Dbl(_)) = &outs[0] else {
+                        return Err(bad("fused cross out"));
+                    };
+                    let outs_b: Vec<OutBlk> = match &mut outs[0] {
+                        OutCol::Int(v) => v.chunks_mut(bsz).map(OutBlk::Int).collect(),
+                        OutCol::Dbl(v) => v.chunks_mut(bsz).map(OutBlk::Dbl).collect(),
+                        OutCol::Lgl(_) => return Err(bad("fused cross out")),
+                    };
+                    let blocks: Vec<EqBlk> = outs_b
+                        .into_iter()
+                        .zip(seen.chunks_mut(bsz))
+                        .enumerate()
+                        .map(|(b, (out, seen))| EqBlk {
+                            start: b * bsz,
+                            out,
+                            seen,
+                        })
+                        .collect();
+                    run_blocks(blocks, nth, |blk| {
+                        if scan_block(blk) {
+                            any_rows_a.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
-                    }
-                    if s_cnt == 0 {
-                        continue;
-                    }
-                    seen[i] = true;
-                    any_rows = true;
-                    if fn_code == 1 {
-                        if let OutCol::Int(ref mut v) = outs[0] {
-                            v[i] = match_cnt as i32;
-                        }
-                    } else if let OutCol::Dbl(ref mut v) = outs[0] {
-                        v[i] = f64::from(match_cnt) / f64::from(s_cnt);
-                    }
+                    });
                 }
+                any_rows |= any_rows_a.load(std::sync::atomic::Ordering::Relaxed);
             } else {
                 for i in 0..n {
                     let q = col[i];
@@ -1597,7 +1897,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     visit_spatial_i(
                         &spatial,
                         coord_xy.as_ref(),
-                        cp,
+                        &geo,
                         false,
                         i,
                         excl_on,
@@ -1656,7 +1956,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 visit_spatial_i(
                     &spatial,
                     coord_xy.as_ref(),
-                    cp,
+                    &geo,
                     false,
                     i,
                     excl_on,
@@ -1875,7 +2175,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     visit_spatial_i(
                         &spatial,
                         coord_xy.as_ref(),
-                        cp,
+                        &geo,
                         true,
                         i,
                         excl_on,
@@ -1891,7 +2191,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     visit_spatial_i(
                         &spatial,
                         coord_xy.as_ref(),
-                        cp,
+                        &geo,
                         false,
                         i,
                         excl_on,
@@ -1903,7 +2203,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     visit_spatial_i(
                         &spatial,
                         coord_xy.as_ref(),
-                        cp,
+                        &geo,
                         cp.dist_has_rest,
                         i,
                         excl_on,
@@ -2139,28 +2439,95 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         };
         let mut any_rows = false;
         let (mut seg_agent, mut seg_end) = (Vec::new(), Vec::new());
-        let (mut pj, mut pfocal, mut pd) = (Vec::new(), Vec::new(), Vec::<f64>::new());
+        let (mut pj, mut pd) = (Vec::new(), Vec::<f64>::new());
         let (mut kept, mut kd): (Vec<usize>, Vec<f64>) = (Vec::new(), Vec::new());
         let mut kept_kd: Vec<(usize, f64)> = Vec::new();
+        let expr_to_rule: Vec<usize> = fns
+            .iter()
+            .enumerate()
+            .filter_map(|(r, &f)| (f != 0).then_some(r))
+            .collect();
+        let mut gather_bufs: Vec<Option<Vals<'static>>> = if pair_mode {
+            cand.iter()
+                .zip(&own)
+                .map(|(c, o)| match (c, o) {
+                    (Some(v), _) | (None, Some(v)) => Some(match v {
+                        Vals::Dbl(_) => Vals::Dbl(Cow::Owned(Vec::with_capacity(512))),
+                        Vals::Int(_) => Vals::Int(Cow::Owned(Vec::with_capacity(512))),
+                        Vals::Lgl(_) => Vals::Lgl(Cow::Owned(Vec::with_capacity(512))),
+                        Vals::Str(_) => Vals::Str(Cow::Owned(Vec::with_capacity(512))),
+                    }),
+                    (None, None) => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut fast_scratch = tidyabm_core::expr::FastScratch::default();
+        let mut dbl_recycle: Vec<f64> = Vec::new();
 
-        let flush_chunk = |pj: &mut Vec<usize>,
-                           pfocal: &mut Vec<usize>,
-                           pd: &mut Vec<f64>,
-                           seg_agent: &mut Vec<usize>,
-                           seg_end: &mut Vec<usize>,
-                           out_cols: &mut Vec<Option<OutCol>>|
+        let gather_into = |src: &Vals, idx: &[usize], dst: &mut Vals<'static>| {
+            fn copy_slice<T: Copy>(s: &[T], idx: &[usize], d: &mut Vec<T>) {
+                d.clear();
+                d.reserve(idx.len());
+                if s.len() == 1 {
+                    d.resize(idx.len(), s[0]);
+                } else {
+                    d.extend(idx.iter().map(|&i| s[i]));
+                }
+            }
+            match (src, dst) {
+                (Vals::Dbl(s), Vals::Dbl(Cow::Owned(d))) => copy_slice(s, idx, d),
+                (Vals::Int(s), Vals::Int(Cow::Owned(d))) => copy_slice(s, idx, d),
+                (Vals::Lgl(s), Vals::Lgl(Cow::Owned(d))) => copy_slice(s, idx, d),
+                (Vals::Str(s), Vals::Str(Cow::Owned(d))) => copy_slice(s, idx, d),
+                _ => unreachable!("gather_into type mismatch"),
+            }
+        };
+
+        // each focal agent's own value, repeated over its segment of pairs
+        let fill_own = |src: &Vals, agents: &[usize], ends: &[usize], dst: &mut Vals<'static>| {
+            fn rep<T: Copy>(s: &[T], agents: &[usize], ends: &[usize], d: &mut Vec<T>) {
+                d.clear();
+                for (&i, &e) in agents.iter().zip(ends) {
+                    d.resize(e, s[if s.len() == 1 { 0 } else { i }]);
+                }
+            }
+            match (src, dst) {
+                (Vals::Dbl(s), Vals::Dbl(Cow::Owned(d))) => rep(s, agents, ends, d),
+                (Vals::Int(s), Vals::Int(Cow::Owned(d))) => rep(s, agents, ends, d),
+                (Vals::Lgl(s), Vals::Lgl(Cow::Owned(d))) => rep(s, agents, ends, d),
+                (Vals::Str(s), Vals::Str(Cow::Owned(d))) => rep(s, agents, ends, d),
+                _ => unreachable!("fill_own type mismatch"),
+            }
+        };
+
+        let mut flush_chunk = |pj: &mut Vec<usize>,
+                               pd: &mut Vec<f64>,
+                               seg_agent: &mut Vec<usize>,
+                               seg_end: &mut Vec<usize>,
+                               out_cols: &mut Vec<Option<OutCol>>|
          -> savvy::Result<Option<()>> {
             let np = pj.len();
             if np == 0 {
                 return Ok(Some(()));
             }
             {
+                for ((c, o), buf) in cand.iter().zip(&own).zip(gather_bufs.iter_mut()) {
+                    match (c, o, buf.as_mut()) {
+                        (Some(v), _, Some(b)) => gather_into(v, pj, b),
+                        (None, Some(v), Some(b)) => fill_own(v, seg_agent, seg_end, b),
+                        _ => {}
+                    }
+                }
                 let mut pair_ins: Vec<Vals> = Vec::with_capacity(cand.len() + rest.len());
-                for (c, o) in cand.iter().zip(&own) {
-                    pair_ins.push(match (c, o) {
-                        (Some(v), _) => tidyabm_core::expr::take(v, pj),
-                        (None, Some(v)) => tidyabm_core::expr::take(v, pfocal),
-                        (None, None) => {
+                for buf in &gather_bufs {
+                    pair_ins.push(match buf {
+                        Some(Vals::Dbl(d)) => Vals::Dbl(Cow::Borrowed(&d[..])),
+                        Some(Vals::Int(d)) => Vals::Int(Cow::Borrowed(&d[..])),
+                        Some(Vals::Lgl(d)) => Vals::Lgl(Cow::Borrowed(&d[..])),
+                        Some(Vals::Str(d)) => Vals::Str(Cow::Borrowed(&d[..])),
+                        None => {
                             if cp.rules_need_dist {
                                 Vals::Dbl(Cow::Borrowed(&pd[..]))
                             } else {
@@ -2170,18 +2537,6 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     });
                 }
                 pair_ins.extend(rest.iter().cloned());
-                let res = if n_expr_rules > 0 {
-                    match prog.compute_range(1, 1 + n_expr_rules, &pair_ins, np)? {
-                        Ok(r) => r,
-                        Err(d) => {
-                            expr::note_decline(&d);
-                            return Ok(None);
-                        }
-                    }
-                } else {
-                    Vec::new()
-                };
-                let mut res_iter = res.into_iter();
                 for (r, &f) in fns.iter().enumerate() {
                     if f == 0 {
                         let Some(OutCol::Int(ref mut out)) = out_cols[r] else {
@@ -2192,102 +2547,606 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                             out[i] = (b - a) as i32;
                             a = b;
                         }
-                        continue;
                     }
-                    let v = recycle(res_iter.next().ok_or_else(|| bad("pair rule"))?, np);
-                    let mut a = 0;
-                    for (&i, &b) in seg_agent.iter().zip(seg_end.iter()) {
-                        let o = match summarise(
-                            f,
-                            narm[r],
-                            &v,
-                            a,
-                            b,
-                            na_real,
-                            empty_nan_dbl,
-                            empty_nan_int,
-                        ) {
-                            Ok(o) => o,
-                            Err(why) => {
-                                expr::note_decline(&Decline(why));
-                                return Ok(None);
+                }
+                if n_expr_rules > 0 {
+                    match prog.eval_range_with_scratch(
+                        1,
+                        1 + n_expr_rules,
+                        &pair_ins,
+                        np,
+                        &mut fast_scratch,
+                        |expr_idx, v| {
+                            let r = expr_to_rule[expr_idx];
+                            let f = fns[r];
+                            match (f, &v) {
+                                (1 | 2, Vals::Dbl(x)) => {
+                                    if out_cols[r].is_none() {
+                                        out_cols[r] = Some(OutCol::Dbl(vec![na_real; n]));
+                                    }
+                                    let Some(OutCol::Dbl(ref mut out)) = out_cols[r] else {
+                                        return Ok(Err(Decline("summaries of different types")));
+                                    };
+                                    let xs: &[f64] = if x.len() == 1 && np > 1 {
+                                        dbl_recycle.clear();
+                                        dbl_recycle.resize(np, x[0]);
+                                        &dbl_recycle
+                                    } else {
+                                        &x[..]
+                                    };
+                                    crate::reduce::seg_agg(
+                                        xs,
+                                        seg_agent,
+                                        seg_end,
+                                        out,
+                                        narm[r],
+                                        f == 2,
+                                    );
+                                }
+                                (1, Vals::Int(x) | Vals::Lgl(x)) => {
+                                    if out_cols[r].is_none() {
+                                        out_cols[r] = Some(OutCol::Int(vec![NA_INT; n]));
+                                    }
+                                    let Some(OutCol::Int(ref mut out)) = out_cols[r] else {
+                                        return Ok(Err(Decline("summaries of different types")));
+                                    };
+                                    let nr = narm[r];
+                                    let mut a = 0;
+                                    for (&i, &b) in seg_agent.iter().zip(seg_end.iter()) {
+                                        let mut s = 0i64;
+                                        let mut has_na = false;
+                                        if x.len() == 1 {
+                                            let e = x[0];
+                                            if e == NA_INT {
+                                                has_na = !nr && b > a;
+                                            } else {
+                                                s = i64::from(e) * ((b - a) as i64);
+                                            }
+                                        } else {
+                                            for &e in &x[a..b] {
+                                                if e == NA_INT {
+                                                    has_na |= !nr;
+                                                } else {
+                                                    s += i64::from(e);
+                                                }
+                                            }
+                                        }
+                                        if has_na {
+                                            out[i] = NA_INT;
+                                        } else if s.abs() > i64::from(i32::MAX) {
+                                            return Ok(Err(Decline(
+                                                "an integer sum outside the range",
+                                            )));
+                                        } else {
+                                            out[i] = s as i32;
+                                        }
+                                        a = b;
+                                    }
+                                }
+                                (2, Vals::Int(x) | Vals::Lgl(x)) => {
+                                    if out_cols[r].is_none() {
+                                        out_cols[r] = Some(OutCol::Dbl(vec![na_real; n]));
+                                    }
+                                    let Some(OutCol::Dbl(ref mut out)) = out_cols[r] else {
+                                        return Ok(Err(Decline("summaries of different types")));
+                                    };
+                                    let nr = narm[r];
+                                    let mut a = 0;
+                                    for (&i, &b) in seg_agent.iter().zip(seg_end.iter()) {
+                                        let (mut s, mut cnt, mut has_na) = (0i64, 0i64, false);
+                                        if x.len() == 1 {
+                                            let e = x[0];
+                                            if e == NA_INT {
+                                                has_na = !nr && b > a;
+                                            } else {
+                                                cnt = (b - a) as i64;
+                                                s = i64::from(e) * cnt;
+                                            }
+                                        } else {
+                                            for &e in &x[a..b] {
+                                                if e == NA_INT {
+                                                    has_na |= !nr;
+                                                } else {
+                                                    s += i64::from(e);
+                                                    cnt += 1;
+                                                }
+                                            }
+                                        }
+                                        out[i] = if has_na {
+                                            na_real
+                                        } else if cnt == 0 {
+                                            empty_nan_int
+                                        } else {
+                                            s as f64 / cnt as f64
+                                        };
+                                        a = b;
+                                    }
+                                }
+                                (3 | 4, Vals::Lgl(x)) => {
+                                    if out_cols[r].is_none() {
+                                        out_cols[r] = Some(OutCol::Lgl(vec![NA_INT; n]));
+                                    }
+                                    let Some(OutCol::Lgl(ref mut out)) = out_cols[r] else {
+                                        return Ok(Err(Decline("summaries of different types")));
+                                    };
+                                    let want = if f == 3 { 1 } else { 0 };
+                                    let nr = narm[r];
+                                    let mut a = 0;
+                                    for (&i, &b) in seg_agent.iter().zip(seg_end.iter()) {
+                                        let (hit, na) = if x.len() == 1 {
+                                            let e = x[0];
+                                            (b > a && e == want, b > a && e == NA_INT)
+                                        } else {
+                                            let seg = &x[a..b];
+                                            (seg.contains(&want), seg.contains(&NA_INT))
+                                        };
+                                        let o = if f == 3 { hit } else { !hit };
+                                        out[i] = if !nr && !hit && na {
+                                            NA_INT
+                                        } else {
+                                            i32::from(o)
+                                        };
+                                        a = b;
+                                    }
+                                }
+                                (_, Vals::Str(_)) => {
+                                    return Ok(Err(Decline("a summary of strings")));
+                                }
+                                (3 | 4, _) => {
+                                    return Ok(Err(Decline("any()/all() of other than logicals")));
+                                }
+                                _ => return Err(bad("pair summary fn")),
                             }
-                        };
-                        if out_cols[r].is_none() {
-                            out_cols[r] = Some(match o {
-                                One::D(_) => OutCol::Dbl(vec![na_real; n]),
-                                One::I(_) => OutCol::Int(vec![NA_INT; n]),
-                                One::L(_) => OutCol::Lgl(vec![NA_INT; n]),
-                            });
+                            Ok(Ok(()))
+                        },
+                    )? {
+                        Ok(()) => {}
+                        Err(d) => {
+                            expr::note_decline(&d);
+                            return Ok(None);
                         }
-                        match (out_cols[r].as_mut().unwrap(), o) {
-                            (OutCol::Dbl(out), One::D(x)) => out[i] = x,
-                            (OutCol::Int(out), One::I(x)) => out[i] = x,
-                            (OutCol::Lgl(out), One::L(x)) => out[i] = x,
-                            _ => {
-                                expr::note_decline(&Decline("summaries of different types"));
-                                return Ok(None);
-                            }
-                        }
-                        a = b;
                     }
                 }
             }
             pj.clear();
-            pfocal.clear();
             pd.clear();
             seg_agent.clear();
             seg_end.clear();
             Ok(Some(()))
         };
 
-        for i in 0..n {
-            kept.clear();
-            kd.clear();
-            kept_kd.clear();
-            if has_spatial {
-                if need_sort {
-                    visit_spatial_i(
-                        &spatial,
-                        coord_xy.as_ref(),
-                        cp,
-                        need_d,
-                        i,
-                        excl_on,
-                        excl_ref,
-                        |j, d| kept_kd.push((j, d)),
-                    );
-                    kept_kd.sort_unstable_by_key(|&(j, _)| j);
-                    for &(j, d) in &kept_kd {
-                        kept.push(j);
-                        if need_d {
-                            kd.push(d);
+        /// Every within-radius pair of the cell buckets once, then as a CSR of ascending
+        /// candidates per focal row in `scr.offsets` / `sorted_j` / `sorted_d`; the number of
+        /// directed pairs.
+        fn sym_csr(
+            b: &Buckets,
+            geo: &Geo,
+            need_d: bool,
+            need_pair_d: bool,
+            n: usize,
+            scr: &mut SymPairScratch,
+        ) -> usize {
+            let SymPairScratch {
+                u_vec,
+                v_vec,
+                d_vec,
+                deg,
+                offsets,
+                cur,
+                tmp_j,
+                tmp_d,
+                sorted_j,
+                sorted_d,
+            } = scr;
+            u_vec.clear();
+            v_vec.clear();
+            d_vec.clear();
+            deg.clear();
+            deg.resize(n, 0);
+            let r = b.r;
+            let r2 = r * r;
+            let r2_hi = r2 * (1.0 + 1e-13);
+            let r2_lo = r2 * (1.0 - 1e-13);
+            let strict = geo.strict;
+            let tx = geo.tx;
+            let w_dim = geo.w;
+            let nx_b = b.nx_b as isize;
+            if b.is_2d {
+                let ty = geo.ty;
+                let h_dim = geo.h;
+                let ny_b = b.ny_b as isize;
+                let mut scan = |i: u32, fx: f64, fy: f64, js: &[u32], xs: &[f64], ys: &[f64]| {
+                    let mut ci = 0u32;
+                    for ((&j, &qx), &qy) in js.iter().zip(xs).zip(ys) {
+                        let mut dx = (qx - fx).abs();
+                        if tx {
+                            dx = dx.min(w_dim - dx);
+                        }
+                        let mut dyv = (qy - fy).abs();
+                        if ty {
+                            dyv = dyv.min(h_dim - dyv);
+                        }
+                        let d2 = dx * dx + dyv * dyv;
+                        if d2 > r2_hi {
+                            continue;
+                        }
+                        let d = if !need_d && d2 < r2_lo {
+                            0.0
+                        } else {
+                            let d = d2.sqrt();
+                            if !(if strict { d < r } else { d <= r }) {
+                                continue;
+                            }
+                            d
+                        };
+                        u_vec.push(i);
+                        v_vec.push(j);
+                        if need_pair_d {
+                            d_vec.push(d);
+                        }
+                        deg[j as usize] += 1;
+                        ci += 1;
+                    }
+                    deg[i as usize] += ci;
+                };
+                for by in 0..b.ny_b {
+                    for bx in 0..b.nx_b {
+                        let c1 = bx + by * b.nx_b;
+                        let (s1, e1) = (b.start[c1], b.start[c1 + 1]);
+                        if s1 == e1 {
+                            continue;
+                        }
+                        for p in s1..e1 {
+                            let i = b.cell_j[p];
+                            let fx = b.cell_x[p];
+                            let fy = b.cell_y[p];
+                            scan(
+                                i,
+                                fx,
+                                fy,
+                                &b.cell_j[p + 1..e1],
+                                &b.cell_x[p + 1..e1],
+                                &b.cell_y[p + 1..e1],
+                            );
+                        }
+                        for &(dcx, dcy) in &[(1isize, 0isize), (-1, 1), (0, 1), (1, 1)] {
+                            let vx = bx as isize + dcx;
+                            let ux = if tx {
+                                vx.rem_euclid(nx_b) as usize
+                            } else if vx >= 0 && vx < nx_b {
+                                vx as usize
+                            } else {
+                                continue;
+                            };
+                            let vy = by as isize + dcy;
+                            let uy = if ty {
+                                vy.rem_euclid(ny_b) as usize
+                            } else if vy >= 0 && vy < ny_b {
+                                vy as usize
+                            } else {
+                                continue;
+                            };
+                            let c2 = ux + uy * b.nx_b;
+                            let (s2, e2) = (b.start[c2], b.start[c2 + 1]);
+                            if s2 == e2 {
+                                continue;
+                            }
+                            for p in s1..e1 {
+                                let i = b.cell_j[p];
+                                let fx = b.cell_x[p];
+                                let fy = b.cell_y[p];
+                                scan(
+                                    i,
+                                    fx,
+                                    fy,
+                                    &b.cell_j[s2..e2],
+                                    &b.cell_x[s2..e2],
+                                    &b.cell_y[s2..e2],
+                                );
+                            }
                         }
                     }
-                } else {
-                    visit_spatial_i(
-                        &spatial,
-                        coord_xy.as_ref(),
-                        cp,
-                        need_d,
-                        i,
-                        excl_on,
-                        excl_ref,
-                        |j, d| {
+                }
+            } else {
+                for bx in 0..b.nx_b {
+                    let (s1, e1) = (b.start[bx], b.start[bx + 1]);
+                    if s1 == e1 {
+                        continue;
+                    }
+                    for p in s1..e1 {
+                        let i = b.cell_j[p];
+                        let fx = b.cell_x[p];
+                        for q in (p + 1)..e1 {
+                            let mut dx = (b.cell_x[q] - fx).abs();
+                            if tx {
+                                dx = dx.min(w_dim - dx);
+                            }
+                            if !(if strict { dx < r } else { dx <= r }) {
+                                continue;
+                            }
+                            let j = b.cell_j[q];
+                            u_vec.push(i);
+                            v_vec.push(j);
+                            if need_pair_d {
+                                d_vec.push(dx);
+                            }
+                            deg[i as usize] += 1;
+                            deg[j as usize] += 1;
+                        }
+                    }
+                    let vx = bx as isize + 1;
+                    let ux = if tx {
+                        Some(vx.rem_euclid(nx_b) as usize)
+                    } else if vx < nx_b {
+                        Some(vx as usize)
+                    } else {
+                        None
+                    };
+                    if let Some(ux) = ux {
+                        let (s2, e2) = (b.start[ux], b.start[ux + 1]);
+                        if s2 < e2 {
+                            for p in s1..e1 {
+                                let i = b.cell_j[p];
+                                let fx = b.cell_x[p];
+                                for q in s2..e2 {
+                                    let mut dx = (b.cell_x[q] - fx).abs();
+                                    if tx {
+                                        dx = dx.min(w_dim - dx);
+                                    }
+                                    if !(if strict { dx < r } else { dx <= r }) {
+                                        continue;
+                                    }
+                                    let j = b.cell_j[q];
+                                    u_vec.push(i);
+                                    v_vec.push(j);
+                                    if need_pair_d {
+                                        d_vec.push(dx);
+                                    }
+                                    deg[i as usize] += 1;
+                                    deg[j as usize] += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            offsets.clear();
+            offsets.resize(n + 1, 0);
+            for i in 0..n {
+                offsets[i + 1] = offsets[i] + deg[i] as usize;
+            }
+            let total = offsets[n];
+            if total == 0 {
+                return 0;
+            }
+
+            // Pass A: scatter undirected edges into tmp CSR.
+            cur.clear();
+            cur.extend_from_slice(&offsets[..n]);
+            tmp_j.clear();
+            tmp_j.resize(total, 0);
+            sorted_j.clear();
+            sorted_j.resize(total, 0);
+            if need_pair_d {
+                tmp_d.clear();
+                tmp_d.resize(total, 0.0);
+                sorted_d.clear();
+                sorted_d.resize(total, 0.0);
+            }
+            for (k, (&u, &v)) in u_vec.iter().zip(v_vec.iter()).enumerate() {
+                let (ui, vi) = (u as usize, v as usize);
+                let du = cur[ui];
+                cur[ui] = du + 1;
+                tmp_j[du] = v;
+                let dv = cur[vi];
+                cur[vi] = dv + 1;
+                tmp_j[dv] = u;
+                if need_pair_d {
+                    let d = d_vec[k];
+                    tmp_d[du] = d;
+                    tmp_d[dv] = d;
+                }
+            }
+
+            // Pass B: single CSR transpose yields ascending candidate indices per focal row.
+            cur.copy_from_slice(&offsets[..n]);
+            for i in 0..n {
+                let iu = i as u32;
+                for p in offsets[i]..offsets[i + 1] {
+                    let j = tmp_j[p] as usize;
+                    let dst = cur[j];
+                    cur[j] = dst + 1;
+                    sorted_j[dst] = iu;
+                    if need_pair_d {
+                        sorted_d[dst] = tmp_d[p];
+                    }
+                }
+            }
+
+            total
+        }
+
+        let sym_buckets = if pair_mode
+            && excl_on
+            && excl_ref.is_none()
+            && !cp.dist_has_rest
+            && !has_cand_mask
+            && n <= u32::MAX as usize
+        {
+            match &spatial {
+                SpatialIndex::Buckets(b)
+                    if b.all_finite && b.nx_b >= 3 && (!b.is_2d || b.ny_b >= 3) =>
+                {
+                    Some(b)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        if let Some(b) = sym_buckets {
+            let need_pair_d = cp.rules_need_dist;
+            let res: savvy::Result<Option<()>> = SYM_SCRATCH.with(|cell| {
+                let mut scr = cell.borrow_mut();
+                let total = sym_csr(b, &geo, need_d, need_pair_d, n, &mut scr);
+                if total == 0 {
+                    return Ok(None);
+                }
+                any_rows = true;
+                let SymPairScratch {
+                    offsets,
+                    sorted_j,
+                    sorted_d,
+                    ..
+                } = &mut *scr;
+                let (nth, bsz) = block_plan(n, total);
+                if nth > 1 && n_expr_rules > 0 && fns.iter().all(|&f| f <= 2) {
+                    // SAFETY: reading a static of R's (R_NaN).
+                    let nan = unsafe { rapi::R_NaN };
+                    let inp = CsrIn {
+                        cand: &cand,
+                        own: &own,
+                        rest: &rest,
+                        fns,
+                        narm,
+                        need_dist: need_pair_d,
+                        offsets,
+                        sorted_j,
+                        sorted_d,
+                        na_real,
+                        nan,
+                    };
+                    if let Some(cols) = csr_threaded(prog, &inp, &mut seen, n, nth, bsz) {
+                        for (r, c) in cols.into_iter().enumerate() {
+                            if let Some(c) = c {
+                                out_cols[r] = Some(OutCol::Dbl(c));
+                            } else if let Some(OutCol::Int(ref mut o)) = out_cols[r] {
+                                for (f, w) in offsets.windows(2).enumerate() {
+                                    o[f] = (w[1] - w[0]) as i32;
+                                }
+                            }
+                        }
+                        return Ok(Some(()));
+                    }
+                    seen.fill(false);
+                }
+                for f in 0..n {
+                    let (s, e) = (offsets[f], offsets[f + 1]);
+                    if s == e {
+                        continue;
+                    }
+                    seen[f] = true;
+                    seg_agent.push(f);
+                    if need_pair_d {
+                        pd.extend_from_slice(&sorted_d[s..e]);
+                    }
+                    pj.extend(sorted_j[s..e].iter().map(|&j| j as usize));
+                    seg_end.push(pj.len());
+                    if pj.len() >= 512
+                        && flush_chunk(
+                            &mut pj,
+                            &mut pd,
+                            &mut seg_agent,
+                            &mut seg_end,
+                            &mut out_cols,
+                        )?
+                        .is_none()
+                    {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(()))
+            });
+            if res?.is_none() {
+                if !any_rows {
+                    return decline("nobody has a neighbour");
+                }
+                return Ok(None);
+            }
+        } else {
+            for i in 0..n {
+                kept.clear();
+                kd.clear();
+                kept_kd.clear();
+                if has_spatial {
+                    if need_sort {
+                        visit_spatial_i(
+                            &spatial,
+                            coord_xy.as_ref(),
+                            &geo,
+                            need_d,
+                            i,
+                            excl_on,
+                            excl_ref,
+                            |j, d| kept_kd.push((j, d)),
+                        );
+                        kept_kd.sort_unstable_by_key(|&(j, _)| j);
+                        for &(j, d) in &kept_kd {
                             kept.push(j);
                             if need_d {
                                 kd.push(d);
                             }
-                        },
-                    );
-                }
-                if !kept.is_empty() && cp.dist_has_rest {
-                    let kn = kept.len();
-                    let keep = match prog.compute_one(
-                        0,
-                        &build_at(i, Some(&kept), Some(&kd), &coord_xy),
-                        kn,
-                    )? {
+                        }
+                    } else {
+                        visit_spatial_i(
+                            &spatial,
+                            coord_xy.as_ref(),
+                            &geo,
+                            need_d,
+                            i,
+                            excl_on,
+                            excl_ref,
+                            |j, d| {
+                                kept.push(j);
+                                if need_d {
+                                    kd.push(d);
+                                }
+                            },
+                        );
+                    }
+                    if !kept.is_empty() && cp.dist_has_rest {
+                        let kn = kept.len();
+                        let keep = match prog.compute_one(
+                            0,
+                            &build_at(i, Some(&kept), Some(&kd), &coord_xy),
+                            kn,
+                        )? {
+                            Ok(v) => v,
+                            Err(d) => {
+                                expr::note_decline(&d);
+                                return Ok(None);
+                            }
+                        };
+                        match &keep {
+                            Vals::Lgl(x) if x.len() == kn => {
+                                let mut w = 0;
+                                for idx in 0..kn {
+                                    if x[idx] == 1 {
+                                        kept[w] = kept[idx];
+                                        if need_d {
+                                            kd[w] = kd[idx];
+                                        }
+                                        w += 1;
+                                    }
+                                }
+                                kept.truncate(w);
+                                if need_d {
+                                    kd.truncate(w);
+                                }
+                            }
+                            Vals::Lgl(x) if x.len() == 1 => {
+                                if x[0] != 1 {
+                                    kept.clear();
+                                    kd.clear();
+                                }
+                            }
+                            _ => return decline("a within that is not a condition (R's error)"),
+                        }
+                    }
+                } else {
+                    let keep = match prog.compute_one(0, &build_at(i, None, None, &coord_xy), n)? {
                         Ok(v) => v,
                         Err(d) => {
                             expr::note_decline(&d);
@@ -2295,126 +3154,92 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         }
                     };
                     match &keep {
-                        Vals::Lgl(x) if x.len() == kn => {
-                            let mut w = 0;
-                            for idx in 0..kn {
-                                if x[idx] == 1 {
-                                    kept[w] = kept[idx];
-                                    if need_d {
-                                        kd[w] = kd[idx];
-                                    }
-                                    w += 1;
-                                }
-                            }
-                            kept.truncate(w);
-                            if need_d {
-                                kd.truncate(w);
-                            }
-                        }
+                        Vals::Lgl(x) if x.len() == n => kept.extend((0..n).filter(|&j| x[j] == 1)),
                         Vals::Lgl(x) if x.len() == 1 => {
-                            if x[0] != 1 {
-                                kept.clear();
-                                kd.clear();
+                            if x[0] == 1 {
+                                kept.extend(0..n);
                             }
                         }
                         _ => return decline("a within that is not a condition (R's error)"),
                     }
                 }
-            } else {
-                let keep = match prog.compute_one(0, &build_at(i, None, None, &coord_xy), n)? {
-                    Ok(v) => v,
-                    Err(d) => {
-                        expr::note_decline(&d);
-                        return Ok(None);
-                    }
-                };
-                match &keep {
-                    Vals::Lgl(x) if x.len() == n => kept.extend((0..n).filter(|&j| x[j] == 1)),
-                    Vals::Lgl(x) if x.len() == 1 => {
-                        if x[0] == 1 {
-                            kept.extend(0..n);
+                if kept.is_empty() {
+                    if !pair_mode {
+                        for v in vals.iter_mut() {
+                            v.push(None);
                         }
                     }
-                    _ => return decline("a within that is not a condition (R's error)"),
-                }
-            }
-            if kept.is_empty() {
-                if !pair_mode {
-                    for v in vals.iter_mut() {
-                        v.push(None);
-                    }
-                }
-                continue;
-            }
-            any_rows = true;
-            if pair_mode {
-                seen[i] = true;
-                seg_agent.push(i);
-                if cp.rules_need_dist {
-                    if has_spatial {
-                        pd.extend_from_slice(&kd);
-                    } else {
-                        let (cx, cy) = coord_xy.as_ref().ok_or_else(|| bad("pair xy"))?;
-                        let fy = cy.as_ref().map(|y| y[i]);
-                        pd.extend(kept.iter().map(|&j| {
-                            let yj = cy.as_ref().map(|y| y[j]);
-                            space_dist_pair(cx[j], yj, cx[i], fy, &cp.dims, &cp.torus)
-                        }));
-                    }
-                }
-                pfocal.extend(std::iter::repeat(i).take(kept.len()));
-                pj.extend_from_slice(&kept);
-                seg_end.push(pj.len());
-                if pj.len() >= 4096
-                    && flush_chunk(
-                        &mut pj,
-                        &mut pfocal,
-                        &mut pd,
-                        &mut seg_agent,
-                        &mut seg_end,
-                        &mut out_cols,
-                    )?
-                    .is_none()
-                {
-                    return Ok(None);
-                }
-                continue;
-            }
-            let dists_arg = if has_spatial && need_d {
-                Some(&kd[..])
-            } else {
-                None
-            };
-            let ins = build_at(i, Some(&kept), dists_arg, &coord_xy);
-            let m = kept.len();
-            let mut p = 1;
-            for (r, &f) in fns.iter().enumerate() {
-                if f == 0 {
-                    vals[r].push(Some(Vals::Int(Cow::Owned(vec![m as i32]))));
                     continue;
                 }
-                let v = match prog.compute_one(p, &ins, m)? {
-                    // an aggregate's argument is elementwise (a summary: as it is)
-                    Ok(v) if f < 5 => recycle(v, m),
-                    Ok(v) => v,
-                    Err(d) => {
-                        expr::note_decline(&d);
+                any_rows = true;
+                if pair_mode {
+                    seen[i] = true;
+                    seg_agent.push(i);
+                    if cp.rules_need_dist {
+                        if has_spatial {
+                            pd.extend_from_slice(&kd);
+                        } else {
+                            let (cx, cy) = coord_xy.as_ref().ok_or_else(|| bad("pair xy"))?;
+                            let fy = cy.as_ref().map(|y| y[i]);
+                            pd.extend(kept.iter().map(|&j| {
+                                let yj = cy.as_ref().map(|y| y[j]);
+                                space_dist_pair(cx[j], yj, cx[i], fy, &cp.dims, &cp.torus)
+                            }));
+                        }
+                    }
+                    pj.extend_from_slice(&kept);
+                    seg_end.push(pj.len());
+                    if pj.len() >= 512
+                        && flush_chunk(
+                            &mut pj,
+                            &mut pd,
+                            &mut seg_agent,
+                            &mut seg_end,
+                            &mut out_cols,
+                        )?
+                        .is_none()
+                    {
                         return Ok(None);
                     }
-                };
-                p += 1;
-                let out: Vals<'static> = if f < 5 {
-                    match summarise(f, narm[r], &v, 0, m, na_real, empty_nan_dbl, empty_nan_int) {
-                        Ok(o) => o.vals(),
-                        Err(why) => return decline(why),
-                    }
+                    continue;
+                }
+                let dists_arg = if has_spatial && need_d {
+                    Some(&kd[..])
                 } else {
-                    if v.len() != 1 {
-                        return decline("a summary of other than one value");
-                    }
-                    expr::owned(v)
+                    None
                 };
-                vals[r].push(Some(out));
+                let ins = build_at(i, Some(&kept), dists_arg, &coord_xy);
+                let m = kept.len();
+                let mut p = 1;
+                for (r, &f) in fns.iter().enumerate() {
+                    if f == 0 {
+                        vals[r].push(Some(Vals::Int(Cow::Owned(vec![m as i32]))));
+                        continue;
+                    }
+                    let v = match prog.compute_one(p, &ins, m)? {
+                        // an aggregate's argument is elementwise (a summary: as it is)
+                        Ok(v) if f < 5 => recycle(v, m),
+                        Ok(v) => v,
+                        Err(d) => {
+                            expr::note_decline(&d);
+                            return Ok(None);
+                        }
+                    };
+                    p += 1;
+                    let out: Vals<'static> = if f < 5 {
+                        match summarise(f, narm[r], &v, 0, m, na_real, empty_nan_dbl, empty_nan_int)
+                        {
+                            Ok(o) => o.vals(),
+                            Err(why) => return decline(why),
+                        }
+                    } else {
+                        if v.len() != 1 {
+                            return decline("a summary of other than one value");
+                        }
+                        expr::owned(v)
+                    };
+                    vals[r].push(Some(out));
+                }
             }
         }
         if !any_rows {
@@ -2423,7 +3248,6 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if pair_mode {
             if flush_chunk(
                 &mut pj,
-                &mut pfocal,
                 &mut pd,
                 &mut seg_agent,
                 &mut seg_end,
@@ -2490,8 +3314,8 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             (cols_out, seen)
         }
     };
-    let mut cur: Option<H> = None;
     let single = sizes.len() == 1;
+    let mut writes = Vec::with_capacity(cols_out.len() * sizes.len());
     for (r, v) in cols_out.into_iter().enumerate() {
         let t = gp.targets[r];
         let mut start = 0;
@@ -2515,22 +3339,10 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let Some(col) = apply_nb_default(col, &miss_g, plan.nb_default)? else {
                 return decline("a .default that cannot be applied natively");
             };
-            let gs = cur.as_ref().map_or(groups, |h| h.get());
-            let base = elt(gs, g);
-            let mut hold = OwnedListSexp::new(1, false)?;
-            hold.set_value(0, expr::to_r(&col, sz)?)?;
-            let g2 = set_named(base, t, elt(hold.inner(), 0))?;
-            // SAFETY: reading a static of R's (unused name: `g` is in range).
-            cur = Some(with_elt(gs, g, g2.get(), unsafe { rapi::R_BlankString })?);
+            writes.push((g, t, col, sz));
         }
     }
-    match cur {
-        // SAFETY: as above.
-        Some(gs) => Ok(Some(with_elt(st, gi, gs.get(), unsafe {
-            rapi::R_BlankString
-        })?)),
-        None => Ok(Some(keep(st)?)),
-    }
+    Ok(Some(commit_nb_cols(st, gi, groups, writes)?))
 }
 
 /// One agent's summary: a double, an integer or a logical (R's int coding)
@@ -2887,7 +3699,7 @@ fn nb_cache_of(e: SEXP, focal: &[i32], nbr: &[i32], m: usize) -> savvy::Result<H
     }
 }
 
-/// `abm_neighbours()` over a network natively (P4's `rk_neighbours()` shapes):
+/// `abm_neighbours()` over a network natively:
 /// each rule's column stacked over the groups, folded over each agent's
 /// neighbours in `nb_fold()`'s order, written to every group (by `.id` when
 /// there are several), and `state$nb_cache` set as R sets it.
@@ -3049,7 +3861,7 @@ pub(super) fn exec_nb(plan: &Plan, nb: &NbPlan, st: SEXP) -> savvy::Result<Optio
     Ok(Some(set_named(st2.get(), nb.cache_name, nb.cache)?))
 }
 
-/// Network `abm_neighbours()` over the `(focal, neighbour)` view (FR14:
+/// Network `abm_neighbours()` over the `(focal, neighbour)` view
 /// `own_<col>`, edge-draw columns `<name>`/`<name>_back`, `na.rm`, mixed
 /// `n()`/`sum()`/`mean()`/`any()`/`all()`, [network_view()] + [neighbour_aggregate()]).
 pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
@@ -3132,7 +3944,6 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
         }
     }
-    // `state[[cname]]` check (same as FR13)
     let mut cached: Option<SEXP> = None;
     if !is_rel {
         if let Some(i) = find_str(st, cn_bytes)? {
@@ -3755,7 +4566,7 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         let cv = if current { None } else { Some((focal, nbr)) };
         (vals, seen_any, cv)
     };
-    let mut cur: Option<H> = None;
+    let mut writes = Vec::with_capacity(vals.len() * sizes.len());
     for (r, v) in vals.iter().enumerate() {
         let t = gp.targets[r];
         let mut start = 0;
@@ -3770,20 +4581,10 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let Some(col) = apply_nb_default(col, &miss_g, plan.nb_default)? else {
                 return decline("a .default that cannot be applied natively");
             };
-            let gs = cur.as_ref().map_or(groups, |h| h.get());
-            let base = elt(gs, g);
-            let mut hold = OwnedListSexp::new(1, false)?;
-            hold.set_value(0, expr::to_r(&col, sz)?)?;
-            let g2 = set_named(base, t, elt(hold.inner(), 0))?;
-            // SAFETY: reading a static of R's (unused name: `g` is in range).
-            cur = Some(with_elt(gs, g, g2.get(), unsafe { rapi::R_BlankString })?);
+            writes.push((g, t, col, sz));
         }
     }
-    let st2 = match &cur {
-        // SAFETY: as above.
-        Some(gs) => with_elt(st, gi, gs.get(), unsafe { rapi::R_BlankString })?,
-        None => keep(st)?,
-    };
+    let st2 = commit_nb_cols(st, gi, groups, writes)?;
     let Some((focal, nbr)) = cache_vecs else {
         return Ok(Some(st2));
     };

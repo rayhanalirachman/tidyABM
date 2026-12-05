@@ -25,6 +25,29 @@ engine_resolve <- function(call = rlang::caller_env()) {
   engine
 }
 
+# `options(tidyABM.rng = )` picks where the Rust run loop draws from:
+#   "fast" the default: tidyABM's own generator (xoshiro256++), seeded from R's
+#          stream at the start of each run, so `set.seed()` still reproduces a run;
+#   "r"    R's own generator, draw for draw as the R engine draws (the run then
+#          matches the R engine exactly; the test suite runs this way).
+# Steps the loop hands to R, and the "r" and "both" engines, always use R's.
+
+rng_choices <- c("fast", "r")
+
+#' Where the Rust run loop draws from, from `getOption("tidyABM.rng")`
+#' @noRd
+rng_resolve <- function(call = rlang::caller_env()) {
+  rng <- getOption("tidyABM.rng", "fast")
+  if (!rlang::is_string(rng) || !rng %in% rng_choices) {
+    abm_abort(
+      c("{.code options(tidyABM.rng = )} must be one of {.or {.val {rng_choices}}}.",
+        "x" = if (rlang::is_string(rng)) "It is {.val {rng}}."
+              else "It is {.obj_type_friendly {rng}}."),
+      class = "tidyABM_bad_rng", call = call)
+  }
+  rng
+}
+
 #' Call into the Rust library, raising its errors as tidyABM conditions
 #'
 #' Rust returns typed errors as messages with a prefix and never formats what the

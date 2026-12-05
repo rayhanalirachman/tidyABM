@@ -1,42 +1,7 @@
-//! The R side of the column store (migration phase 3): loading a run's groups
-//! (a named list of tibbles) into `tidyabm_core::store`, handing them back as R
-//! objects, recording snapshots and stacking them into the run's result.
-//!
-//! Formats (PLAN.md design rule 5): doubles, integers and logicals are copied
-//! bit for bit (NA payloads included); a character column becomes codes into a
-//! pool of R's own `CHARSXP`s, so exporting it allocates no string and gives the
-//! very `CHARSXP`s R had (S3: savvy's per-element `set_elt` costs 220 ns, a pool
-//! lookup a few); a typed column with attributes (factor, Date, names) keeps them
-//! on a zero-length donor vector and gets them back with
-//! `SHALLOW_DUPLICATE_ATTRIB()`; anything else (list columns, complex, raw) is an
-//! opaque, preserved R object.
-//!
-//! The mirror cache: a column, a group and the list of groups may keep an R
-//! object that holds exactly their Rust values. While Rust has not changed them,
-//! `export()` returns that object (no copy) and `load()` recognises it by address
-//! and copies nothing. An export that has to build a vector from the Rust values
-//! keeps it as the new mirror. With `use_mirror = TRUE` (the "rust" engine) the R
-//! object a column is loaded from is its mirror too; with `use_mirror = FALSE`
-//! (the "both" engine) it is not, so every value R reads back was converted from
-//! Rust, once per change, which is what the differential harness checks.
-//!
-//! Lazy copy-in (phase 4): under `use_mirror` a typed column R hands over is not
-//! copied but kept as the R vector (`ColData::Opaque` of a typed vector, which is
-//! its own mirror), and a group's frame attributes are read off its mirror only
-//! when the mirror has to go. Values are copied into Rust when a snapshot that
-//! may reach the result is taken ([`AgentStore::materialise`]). Copy-in with the
-//! attribute check cost ~9 us per changed column at n = 441 (P3), more than most
-//! steps' own work; keeping the vector costs one preserved-list entry. Under
-//! "both" (`use_mirror = FALSE`) every column is still copied in at once, so the
-//! differential harness keeps checking the conversions.
-//!
-//! The write API ([`AgentStore::set_col`]) replaces or appends one column and
-//! drops that column's, its group's and the list's mirrors in one place, so
-//! `export()` can never hand R a stale object.
-//!
-//! Every R object the store holds is kept alive through savvy's preserved list
-//! ([`Kept`]); every R call that may allocate or raise runs inside
-//! `rapi::protect`, and nothing here runs off the main thread.
+//! The R side of the column store: loading a run's groups (a named list of tibbles)
+//! into `tidyabm_core::store`, handing them back as R objects, recording snapshots and
+//! stacking them into the run's result. Formats, mirrors and lazy copy-in:
+//! dev/adr/0004.
 
 use crate::rapi::{self, SexpType, INTSXP, LGLSXP, REALSXP, STRSXP, VECSXP};
 use crate::{run, typed_error};
@@ -82,7 +47,6 @@ pub(crate) fn kept_from(sexp: SEXP, token: SEXP) -> H {
 }
 
 impl Kept {
-    /// The kept object.
     pub(crate) fn get(&self) -> SEXP {
         self.sexp
     }
@@ -149,7 +113,7 @@ pub(crate) fn numbers_of<'a, T>(x: SEXP, ty: SexpType) -> savvy::Result<Option<&
     let (t, n) = unsafe { (rapi::TYPEOF(x), rapi::Rf_xlength(x) as usize) };
     let size_ok = match ty {
         REALSXP => std::mem::size_of::<T>() == 8,
-        INTSXP => std::mem::size_of::<T>() == 4,
+        INTSXP | rapi::LGLSXP => std::mem::size_of::<T>() == 4,
         _ => false,
     };
     if t != ty || !size_ok {
@@ -163,6 +127,7 @@ pub(crate) fn numbers_of<'a, T>(x: SEXP, ty: SexpType) -> savvy::Result<Option<&
     let direct = unsafe {
         match ty {
             REALSXP => rapi::REAL_OR_NULL(x) as *const u8,
+            rapi::LGLSXP => rapi::DATAPTR_OR_NULL(x) as *const u8,
             _ => rapi::INTEGER_OR_NULL(x) as *const u8,
         }
     };
@@ -174,10 +139,11 @@ pub(crate) fn numbers_of<'a, T>(x: SEXP, ty: SexpType) -> savvy::Result<Option<&
     }
     // SAFETY: as above; R's collector does not move objects, so the data stays put
     // while `x` is protected; it holds `n` elements of `T`'s size (checked above;
-    // the callers use f64 for REALSXP and i32 for INTSXP).
+    // the callers use f64 for REALSXP and i32 for INTSXP and LGLSXP).
     unsafe {
         let p = rapi::protect_value(std::ptr::null::<u8>(), move || match ty {
             REALSXP => rapi::REAL_RO(x) as *const u8,
+            rapi::LGLSXP => rapi::LOGICAL(x) as *const u8,
             _ => rapi::INTEGER_RO(x) as *const u8,
         })?;
         Ok(Some(std::slice::from_raw_parts(p as *const T, n)))
@@ -801,7 +767,6 @@ impl AgentStore {
         })
     }
 
-    /// The recorded ticks.
     fn ticks(&self) -> savvy::Result<Sexp> {
         run(|| {
             let t: Vec<i32> = self.core.snaps.iter().map(|s| s.tick).collect();

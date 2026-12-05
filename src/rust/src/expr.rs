@@ -1,13 +1,8 @@
-//! The R side of the expression evaluator (migration phase 5): `RxProgram`, a set
-//! of rules compiled by `R/rust-expr.R` and decoded once per run into
-//! `tidyabm_core::expr` trees, evaluated over R's own column vectors (read in
-//! place, never copied in) with results handed back as new R vectors.
-//!
-//! R is reached only through its public API: draws through `rng::with_rng` (R's
-//! generator, main thread), `exp`/`log`/`sqrt` by calling R's own functions back
-//! (so their bits are R's on every platform, D13), sums and means through the
-//! long-double helper. Anything the evaluator cannot do exactly makes `eval`
-//! return `NULL` and the R side runs the step on the R path.
+//! The R side of the expression evaluator: `RxProgram`, a set of rules compiled by
+//! `R/rust-expr.R` and decoded once per run into `tidyabm_core::expr` trees, evaluated
+//! over R's own column vectors (read in place, never copied in) with results handed back
+//! as new R vectors. A case the evaluator cannot do exactly makes `eval` return `NULL`
+//! and the step runs on the R path (dev/adr/0001).
 
 use crate::rapi::{self, LGLSXP, REALSXP, STRSXP, VECSXP};
 use crate::rng::{self, Draw, RRng};
@@ -23,6 +18,7 @@ use tidyabm_core::calls::Fun;
 use tidyabm_core::expr::{
     self as ce, any_of, Bin, Decline, Host, Konst, Libm, Node, Red, Un, Vals, Vec1,
 };
+use tidyabm_core::fused::{Fallback, FusedProg, FusedScratch, Sparse};
 use tidyabm_core::more::More;
 
 thread_local! {
@@ -39,8 +35,55 @@ pub struct RxProgram {
     writes: Vec<Option<usize>>,
     draws: bool,
     cse_slots: usize,
+    fast_cache: std::cell::RefCell<Option<(usize, usize, Option<ce::FastDblProg>)>>,
+    fused: std::cell::RefCell<FusedCache>,
     // the IR list: keeps the literal strings' CHARSXPs alive
     _ir: H,
+}
+
+/// Fewer rows than this are not worth looking a fused program up for.
+const FUSE_MIN_ROWS: usize = 64;
+
+/// Fused programs by rule range and input signature (`None`: not compilable), with
+/// the registers they share.
+#[derive(Default)]
+struct FusedCache {
+    entries: Vec<FusedEntry>,
+    conds: Vec<CondEntry>,
+    scratch: FusedScratch,
+}
+
+/// A conditional-update program for rule `rule` updating input `target`.
+struct CondEntry {
+    rule: usize,
+    target: usize,
+    key: u128,
+    prog: Option<FusedProg>,
+    /// calls left on the whole-column path after a dense change
+    skip: u32,
+}
+
+/// One rule's result: the whole column, or only the rows a conditional update changes.
+pub(crate) enum RuleOut<'a> {
+    Full(Vals<'a>),
+    Sparse(Sparse),
+}
+
+/// What the conditional-update kernel did.
+enum CondRun {
+    /// not a conditional update (nothing drawn)
+    No,
+    /// the tree evaluator must run (the draws are on the host's tape)
+    Tree,
+    Done(Result<Sparse, Decline>),
+}
+
+struct FusedEntry {
+    start: usize,
+    end: usize,
+    writes: bool,
+    key: u128,
+    prog: Option<FusedProg>,
 }
 
 fn bad(what: &str) -> savvy::Error {
@@ -444,6 +487,62 @@ fn draws(n: &Node) -> bool {
     }
 }
 
+/// The number of `Runif` sites of `n` if every node is evaluated element by
+/// element with all children always evaluated (so a whole-vector evaluation with
+/// per-group draws laid out by the caller equals per-group evaluation); `None`
+/// for any other node. Exhaustive on purpose: a new `Node` must be decided here.
+fn runif_sites_of(n: &Node) -> Option<usize> {
+    match n {
+        Node::Runif => Some(1),
+        Node::Const(_) | Node::Input(_) | Node::ConstVec(_) => Some(0),
+        Node::Unary(_, x) | Node::Libm(_, x) | Node::Cast(_, x) | Node::Abs(x) => {
+            runif_sites_of(x)
+        }
+        Node::Bin(_, a, b) => Some(runif_sites_of(a)? + runif_sites_of(b)?),
+        Node::IfElse(a, b, c) | Node::Between(a, b, c) => {
+            Some(runif_sites_of(a)? + runif_sites_of(b)? + runif_sites_of(c)?)
+        }
+        Node::CaseWhen(p, d) => {
+            let mut t = 0;
+            for (c, v) in p {
+                t += runif_sites_of(c)? + runif_sites_of(v)?;
+            }
+            if let Some(d) = d.as_deref() {
+                t += runif_sites_of(d)?;
+            }
+            Some(t)
+        }
+        Node::PMinMax(_, a) | Node::Coalesce(a) => {
+            let mut t = 0;
+            for x in a {
+                t += runif_sites_of(x)?;
+            }
+            Some(t)
+        }
+        Node::N
+        | Node::Reduce(..)
+        | Node::ReduceNaRm(..)
+        | Node::Fun(..)
+        | Node::In(..)
+        | Node::Sample(..)
+        | Node::Rand(..)
+        | Node::Index(..)
+        | Node::If(..)
+        | Node::Draw1(..)
+        | Node::Extreme(..)
+        | Node::AnyAll(..)
+        | Node::SeqLen(..)
+        | Node::SeqAlong(..)
+        | Node::Length(..)
+        | Node::RankRandom(..)
+        | Node::BaseIfElse(..)
+        | Node::SampleInt(..)
+        | Node::RDist(..)
+        | Node::Vec1(..)
+        | Node::Cse(..) => None,
+    }
+}
+
 /// The data of a protected logical vector, in place (ALTREP materialised in `protect`).
 fn logicals_of<'a>(x: SEXP) -> savvy::Result<&'a [i32]> {
     // SAFETY: main thread; `x` is a protected LGLSXP (checked by every caller).
@@ -537,6 +636,9 @@ pub(crate) fn owned(v: Vals<'_>) -> Vals<'static> {
 
 struct RHost<'r> {
     rng: Option<&'r mut RRng>,
+    /// pre-drawn `runif` sites, reversed (the next site is the last): see
+    /// [`RxProgram::compute_one_taped`]; empty = draw from `rng`
+    tape: Vec<Vec<f64>>,
     na_real: f64,
     na_str: usize,
     /// an R condition caught while calling R back, re-raised after `eval()`
@@ -558,11 +660,17 @@ impl Host for RHost<'_> {
         unsafe { std::ffi::CStr::from_ptr(p) }.to_bytes().is_ascii()
     }
     fn runif(&mut self, n: usize) -> Result<Vec<f64>, Decline> {
+        if let Some(site) = self.tape.pop() {
+            if site.len() != n {
+                return Err(Decline("a taped draw of the wrong length"));
+            }
+            return Ok(site);
+        }
         let Some(r) = self.rng.as_deref_mut() else {
             return Err(Decline("a draw outside the RNG scope"));
         };
         let mut v = vec![0.0; n];
-        // R's runif(n) is Rf_runif(0, 1) per element (P2's differential tests)
+        // R's runif(n) is Rf_runif(0, 1) per element
         if let Err(e) = r.fill(&mut v, Draw::Rmath2(rapi::Rf_runif, 0.0, 1.0)) {
             self.err = Some(e);
             return Err(Decline("an R condition while drawing"));
@@ -670,7 +778,7 @@ impl Host for RHost<'_> {
             return Err(Decline("a draw outside the RNG scope"));
         };
         if kind >= 4 {
-            // group 3: R recycles the parameters; a zero-length one gives NA (R warns)
+            // R recycles the parameters; a zero-length one gives NA (R warns)
             if n > 0 && (av.is_empty() || bv.is_empty()) {
                 return Err(Decline("rdist() with a zero-length parameter (R warns)"));
             }
@@ -936,12 +1044,13 @@ impl RxProgram {
                 writes,
                 draws,
                 cse_slots,
+                fast_cache: std::cell::RefCell::new(None),
+                fused: std::cell::RefCell::new(FusedCache::default()),
                 _ir: ir,
             })
         })
     }
 
-    /// Does any rule draw?
     fn draws(&self) -> savvy::Result<Sexp> {
         run(|| savvy::OwnedLogicalSexp::try_from_scalar(self.draws).map(Into::into))
     }
@@ -976,7 +1085,201 @@ impl RxProgram {
 }
 
 impl RxProgram {
-    /// Does any rule draw?
+    /// Rules `start..end` over `n` rows by the fused kernel, if every node compiles for
+    /// these inputs: `None` where the tree evaluator must run (the draws made for the
+    /// kernel are then on `h.tape`, so it makes none twice). With `writes`, a rule's
+    /// result replaces its write target for the rules after it.
+    fn fused_rules<'a>(
+        &self,
+        start: usize,
+        end: usize,
+        writes: bool,
+        ins: &[Vals<'a>],
+        n: usize,
+        h: &mut RHost<'_>,
+    ) -> Option<Result<Vec<Vals<'a>>, Decline>> {
+        if n < FUSE_MIN_ROWS || start >= end {
+            return None;
+        }
+        let key = FusedProg::key(ins, n)?;
+        let mut fc = self.fused.try_borrow_mut().ok()?;
+        let FusedCache { entries, scratch, .. } = &mut *fc;
+        let at = match entries
+            .iter()
+            .position(|e| e.start == start && e.end == end && e.writes == writes && e.key == key)
+        {
+            Some(i) => i,
+            None => {
+                if entries.len() >= 16 {
+                    entries.clear();
+                }
+                let none = vec![None; end - start];
+                let w = if writes { &self.writes[start..end] } else { &none[..] };
+                let prog = FusedProg::compile(&self.rules[start..end], w, ins, &*h);
+                entries.push(FusedEntry { start, end, writes, key, prog });
+                entries.len() - 1
+            }
+        };
+        let prog = entries[at].prog.as_ref();
+        let prog = prog.filter(|p| p.row_ops() >= 2)?;
+        let mut sites = Vec::with_capacity(prog.sites());
+        for _ in 0..prog.sites() {
+            match h.runif(n) {
+                Ok(v) => sites.push(v),
+                Err(d) => return Some(Err(d)),
+            }
+        }
+        match prog.eval(ins, n, &*h, &sites, scratch) {
+            Ok(v) => Some(Ok(v)),
+            Err(Fallback) => {
+                h.tape.extend(sites.into_iter().rev());
+                None
+            }
+        }
+    }
+
+    /// Whether [`RxProgram::compute_cond`] may be used: rules that read the inputs
+    /// as they were, with no sharing across rules.
+    pub(crate) fn can_cond(&self) -> bool {
+        self.writes.iter().all(Option::is_none) && (self.cse_slots == 0 || self.rules.len() == 1)
+    }
+
+    /// Rule `k` as `if_else(c, new, <input target>)` over `n` rows, by the fused
+    /// kernel: the rows where `c` is not `FALSE` and the value changes.
+    fn fused_cond(
+        &self,
+        k: usize,
+        target: usize,
+        ins: &[Vals<'_>],
+        n: usize,
+        h: &mut RHost<'_>,
+    ) -> CondRun {
+        if n < FUSE_MIN_ROWS {
+            return CondRun::No;
+        }
+        let Some(key) = FusedProg::key(ins, n) else {
+            return CondRun::No;
+        };
+        let Ok(mut fc) = self.fused.try_borrow_mut() else {
+            return CondRun::No;
+        };
+        let FusedCache { conds, scratch, .. } = &mut *fc;
+        let at = match conds
+            .iter()
+            .position(|e| e.rule == k && e.target == target && e.key == key)
+        {
+            Some(i) => i,
+            None => {
+                if conds.len() >= 16 {
+                    conds.clear();
+                }
+                let prog = FusedProg::compile_cond(&self.rules[k], target, ins, &*h);
+                conds.push(CondEntry { rule: k, target, key, prog, skip: 0 });
+                conds.len() - 1
+            }
+        };
+        if conds[at].skip > 0 {
+            conds[at].skip -= 1;
+            return CondRun::No;
+        }
+        let Some(prog) = conds[at].prog.as_ref() else {
+            return CondRun::No;
+        };
+        let mut sites = Vec::with_capacity(prog.sites());
+        for _ in 0..prog.sites() {
+            match h.runif(n) {
+                Ok(v) => sites.push(v),
+                Err(d) => return CondRun::Done(Err(d)),
+            }
+        }
+        match prog.eval_cond(ins, n, &*h, &sites, scratch) {
+            Ok(sp) => {
+                // collecting changes costs more than a whole column when most rows change
+                if sp.rows.len() * 4 > n {
+                    conds[at].skip = 32;
+                }
+                CondRun::Done(Ok(sp))
+            }
+            Err(Fallback) => {
+                h.tape.extend(sites.into_iter().rev());
+                CondRun::Tree
+            }
+        }
+    }
+
+    /// Every rule over `n` rows of `ins`, as [`RxProgram::compute`] does when no rule
+    /// writes an input; a rule with `cond[k] == Some(j)` that is `if_else(c, new,
+    /// <input j>)` may come back as only its changes (`RuleOut::Sparse`).
+    pub(crate) fn compute_cond<'a>(
+        &self,
+        ins: &[Vals<'a>],
+        n: usize,
+        out_n: usize,
+        cond: &[Option<usize>],
+    ) -> savvy::Result<Result<Vec<RuleOut<'a>>, Decline>> {
+        // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
+        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
+        let body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vec<RuleOut<'a>>, Decline>> {
+            let mut h = RHost {
+                rng,
+                tape: Vec::new(),
+                na_real,
+                na_str,
+                err: None,
+            };
+            let mut res = Vec::with_capacity(self.rules.len());
+            for (k, rule) in self.rules.iter().enumerate() {
+                if let Some(Some(t)) = cond.get(k) {
+                    match self.fused_cond(k, *t, ins, n, &mut h) {
+                        CondRun::No => {}
+                        CondRun::Tree => {}
+                        CondRun::Done(Ok(sp)) => {
+                            // a dense change is cheaper to write as a whole column
+                            res.push(if sp.rows.len() * 4 > n {
+                                RuleOut::Full(sp.expand(&ins[*t]))
+                            } else {
+                                RuleOut::Sparse(sp)
+                            });
+                            continue;
+                        }
+                        CondRun::Done(Err(d)) => {
+                            return match h.err.take() {
+                                Some(e) => Err(e),
+                                None => Ok(Err(d)),
+                            };
+                        }
+                    }
+                }
+                let ev = match self.fused_rules(k, k + 1, false, ins, n, &mut h) {
+                    Some(r) => r.map(|mut v| v.pop().expect("one result per rule")),
+                    None if self.cse_slots > 0 => {
+                        let mut cache = vec![None; self.cse_slots];
+                        ce::eval_cse(rule, ins, n, &mut h, &mut cache)
+                    }
+                    None => ce::eval(rule, ins, n, &mut h),
+                };
+                match ev {
+                    Ok(v) if v.len() != out_n && v.len() != 1 => {
+                        return Ok(Err(Decline("a result of the wrong length")));
+                    }
+                    Ok(v) => res.push(RuleOut::Full(v)),
+                    Err(d) => {
+                        return match h.err.take() {
+                            Some(e) => Err(e),
+                            None => Ok(Err(d)),
+                        };
+                    }
+                }
+            }
+            Ok(Ok(res))
+        };
+        if self.draws {
+            rng::with_rng(|r| body(Some(r)))
+        } else {
+            body(None)
+        }
+    }
+
     pub(crate) fn draws_any(&self) -> bool {
         self.draws
     }
@@ -986,7 +1289,6 @@ impl RxProgram {
         self.writes.get(k).copied().flatten()
     }
 
-    /// Does rule `k` draw?
     pub(crate) fn draws_rule(&self, k: usize) -> bool {
         self.rules.get(k).is_some_and(draws)
     }
@@ -1000,34 +1302,139 @@ impl RxProgram {
         n: usize,
     ) -> savvy::Result<Result<Vals<'a>, Decline>> {
         let rule = self.rules.get(k).ok_or_else(|| bad("rule out of range"))?;
+        if draws(rule) {
+            rng::with_rng(|r| self.eval_one(k, ins, n, Some(r), Vec::new()))
+        } else {
+            self.eval_one(k, ins, n, None, Vec::new())
+        }
+    }
+
+    /// Rule `k` as [`RxProgram::compute_one`], drawing from `rng` the caller already
+    /// loaded (one `with_rng` around many calls).
+    pub(crate) fn compute_one_rng<'a>(
+        &self,
+        k: usize,
+        ins: &[Vals<'a>],
+        n: usize,
+        rng: &mut RRng,
+    ) -> savvy::Result<Result<Vals<'a>, Decline>> {
+        self.eval_one(k, ins, n, Some(rng), Vec::new())
+    }
+
+    /// How many `runif(n())` sites rule `k` has, if a whole-vector evaluation with
+    /// the sites' draws supplied ([`RxProgram::compute_one_taped`]) equals
+    /// evaluating it per group; `None` if it is not of that kind.
+    pub(crate) fn runif_sites(&self, k: usize) -> Option<usize> {
+        self.rules.get(k).and_then(runif_sites_of)
+    }
+
+    /// Rule `k` over `n` rows with its `runif` sites read from `tape` (one vector
+    /// of length `n` per site, in call order) instead of the generator: no RNG
+    /// access. Only for a rule with `runif_sites(k) == Some(tape.len())`. With
+    /// `cond == Some(j)` a rule `if_else(c, new, <input j>)` may come back as its
+    /// changes only.
+    pub(crate) fn compute_one_taped<'a>(
+        &self,
+        k: usize,
+        cond: Option<usize>,
+        ins: &[Vals<'a>],
+        n: usize,
+        mut tape: Vec<Vec<f64>>,
+    ) -> savvy::Result<Result<RuleOut<'a>, Decline>> {
+        tape.reverse();
+        let rule = self.rules.get(k).ok_or_else(|| bad("rule out of range"))?;
+        let mut h = self.host(None, tape);
+        if let Some(t) = cond {
+            match self.fused_cond(k, t, ins, n, &mut h) {
+                CondRun::No | CondRun::Tree => {}
+                CondRun::Done(Ok(sp)) if h.tape.is_empty() => {
+                    return Ok(Ok(if sp.rows.len() * 4 > n {
+                        RuleOut::Full(sp.expand(&ins[t]))
+                    } else {
+                        RuleOut::Sparse(sp)
+                    }))
+                }
+                CondRun::Done(Ok(_)) => return Ok(Err(Decline("taped draws left over"))),
+                CondRun::Done(Err(d)) => {
+                    return match h.err.take() {
+                        Some(e) => Err(e),
+                        None => Ok(Err(d)),
+                    }
+                }
+            }
+        }
+        let (r, left) = self.eval_one_in(k, rule, ins, n, &mut h)?;
+        Ok(match r {
+            Ok(_) if left != 0 => Err(Decline("taped draws left over")),
+            other => other.map(RuleOut::Full),
+        })
+    }
+
+    /// [`RxProgram::eval_one_left`] without the tape count.
+    fn eval_one<'a>(
+        &self,
+        k: usize,
+        ins: &[Vals<'a>],
+        n: usize,
+        rng: Option<&mut RRng>,
+        tape: Vec<Vec<f64>>,
+    ) -> savvy::Result<Result<Vals<'a>, Decline>> {
+        Ok(self.eval_one_left(k, ins, n, rng, tape)?.0)
+    }
+
+    /// A host over R's `NA` values, with `rng` and/or `tape`.
+    fn host<'r>(&self, rng: Option<&'r mut RRng>, tape: Vec<Vec<f64>>) -> RHost<'r> {
         // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
         let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-        let body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vals<'a>, Decline>> {
-            let mut h = RHost {
-                rng,
-                na_real,
-                na_str,
-                err: None,
-            };
-            let r = if self.cse_slots > 0 {
+        RHost {
+            rng,
+            tape,
+            na_real,
+            na_str,
+            err: None,
+        }
+    }
+
+    /// The body of `compute_one`: rule `k` over `n` rows with `rng` and/or `tape`;
+    /// also the number of tape sites not consumed.
+    fn eval_one_left<'a>(
+        &self,
+        k: usize,
+        ins: &[Vals<'a>],
+        n: usize,
+        rng: Option<&mut RRng>,
+        tape: Vec<Vec<f64>>,
+    ) -> savvy::Result<(Result<Vals<'a>, Decline>, usize)> {
+        let rule = self.rules.get(k).ok_or_else(|| bad("rule out of range"))?;
+        let mut h = self.host(rng, tape);
+        self.eval_one_in(k, rule, ins, n, &mut h)
+    }
+
+    /// Rule `k` (`rule`) over `n` rows by the fused kernel or the tree evaluator, on `h`.
+    fn eval_one_in<'a>(
+        &self,
+        k: usize,
+        rule: &Node,
+        ins: &[Vals<'a>],
+        n: usize,
+        h: &mut RHost<'_>,
+    ) -> savvy::Result<(Result<Vals<'a>, Decline>, usize)> {
+        let r = match self.fused_rules(k, k + 1, false, ins, n, h) {
+            Some(r) => r.map(|mut v| v.pop().expect("one result per rule")),
+            None if self.cse_slots > 0 => {
                 let mut cache = vec![None; self.cse_slots];
-                ce::eval_cse(rule, ins, n, &mut h, &mut cache)
-            } else {
-                ce::eval(rule, ins, n, &mut h)
-            };
-            match r {
-                Ok(v) if v.len() == n || v.len() == 1 => Ok(Ok(v)),
-                Ok(_) => Ok(Err(Decline("a result of the wrong length"))),
-                Err(d) => match h.err.take() {
-                    Some(e) => Err(e),
-                    None => Ok(Err(d)),
-                },
+                ce::eval_cse(rule, ins, n, h, &mut cache)
             }
+            None => ce::eval(rule, ins, n, h),
         };
-        if draws(rule) {
-            rng::with_rng(|r| body(Some(r)))
-        } else {
-            body(None)
+        let left = h.tape.len();
+        match r {
+            Ok(v) if v.len() == n || v.len() == 1 => Ok((Ok(v), left)),
+            Ok(_) => Ok((Err(Decline("a result of the wrong length")), left)),
+            Err(d) => match h.err.take() {
+                Some(e) => Err(e),
+                None => Ok((Err(d), left)),
+            },
         }
     }
 
@@ -1046,10 +1453,20 @@ impl RxProgram {
         let mut body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
             let mut h = RHost {
                 rng,
+                tape: Vec::new(),
                 na_real,
                 na_str,
                 err: None,
             };
+            if let Some(r) = self.fused_rules(0, self.rules.len(), true, &ins, n, &mut h) {
+                return match r {
+                    Ok(v) => Ok(Ok(v)),
+                    Err(d) => match h.err.take() {
+                        Some(e) => Err(e),
+                        None => Ok(Err(d)),
+                    },
+                };
+            }
             let mut res = Vec::with_capacity(self.rules.len());
             let mut cache = if self.cse_slots > 0 {
                 vec![None; self.cse_slots]
@@ -1116,10 +1533,23 @@ impl RxProgram {
         let body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
             let mut h = RHost {
                 rng,
+                tape: Vec::new(),
                 na_real,
                 na_str,
                 err: None,
             };
+            if let Some(r) = self.fused_rules(start, end, false, ins, n, &mut h) {
+                return match r {
+                    Ok(v) if v.iter().any(|x| x.len() != n && x.len() != 1) => {
+                        Ok(Err(Decline("a result of the wrong length")))
+                    }
+                    Ok(v) => Ok(Ok(v)),
+                    Err(d) => match h.err.take() {
+                        Some(e) => Err(e),
+                        None => Ok(Err(d)),
+                    },
+                };
+            }
             let mut res = Vec::with_capacity(slice.len());
             let mut cache = if self.cse_slots > 0 {
                 vec![None; self.cse_slots]
@@ -1155,9 +1585,68 @@ impl RxProgram {
             body(None)
         }
     }
+
+    /// Evaluate pure rules `start..end` over `n` rows of `ins`, reusing `scratch`
+    /// via [`ce::FastDblProg`] when applicable, passing each rule's result to `on_rule`.
+    pub(crate) fn eval_range_with_scratch<'a, F>(
+        &self,
+        start: usize,
+        end: usize,
+        ins: &[Vals<'a>],
+        n: usize,
+        scratch: &mut ce::FastScratch,
+        mut on_rule: F,
+    ) -> savvy::Result<Result<(), Decline>>
+    where
+        F: FnMut(usize, Vals<'_>) -> savvy::Result<Result<(), Decline>>,
+    {
+        if start > end || end > self.rules.len() {
+            return Err(bad("rule range out of range"));
+        }
+        if self.writes[start..end].iter().any(Option::is_some) {
+            return Err(bad("compute_range with writes"));
+        }
+        if !self.rules[start..end].iter().any(draws) {
+            let mut fc = self.fast_cache.borrow_mut();
+            if !matches!(fc.as_ref(), Some((s, e, _)) if *s == start && *e == end) {
+                *fc = Some((
+                    start,
+                    end,
+                    ce::FastDblProg::compile(&self.rules[start..end], self.cse_slots),
+                ));
+            }
+            if let Some((_, _, Some(ref fp))) = *fc {
+                if fp.can_run(ins, n) {
+                    // SAFETY: reading statics of R's (R_NaReal and R_NaN).
+                    let (na_real, nan) = unsafe { (rapi::R_NaReal, rapi::R_NaN) };
+                    return match fp.eval(ins, na_real, nan, scratch) {
+                        Ok(()) => {
+                            for (idx, out) in fp.outputs().iter().enumerate() {
+                                if let Err(d) = on_rule(idx, out.as_vals(ins, scratch))? {
+                                    return Ok(Err(d));
+                                }
+                            }
+                            Ok(Ok(()))
+                        }
+                        Err(d) => Ok(Err(d)),
+                    };
+                }
+            }
+        }
+        let res = match self.compute_range(start, end, ins, n)? {
+            Ok(r) => r,
+            Err(d) => return Ok(Err(d)),
+        };
+        for (idx, v) in res.into_iter().enumerate() {
+            if let Err(d) = on_rule(idx, v)? {
+                return Ok(Err(d));
+            }
+        }
+        Ok(Ok(()))
+    }
 }
 
-/// One host held across many evaluations of several programs (FR8: a sequential
+/// One host held across many evaluations of several programs (a sequential
 /// step's agents, one at a time), inside one RNG scope: R's generator is loaded
 /// once for the whole step rather than per evaluation.
 pub(crate) struct Evaluator<'r> {
@@ -1171,6 +1660,7 @@ impl<'r> Evaluator<'r> {
         Evaluator {
             h: RHost {
                 rng,
+                tape: Vec::new(),
                 na_real,
                 na_str,
                 err: None,
@@ -1216,6 +1706,7 @@ pub(crate) fn assign_rows(
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
     let h = RHost {
         rng: None,
+        tape: Vec::new(),
         na_real,
         na_str,
         err: None,
@@ -1230,6 +1721,7 @@ pub(crate) fn with_host<T>(f: impl FnOnce(&dyn Host) -> T) -> T {
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
     let h = RHost {
         rng: None,
+        tape: Vec::new(),
         na_real,
         na_str,
         err: None,
@@ -1278,4 +1770,28 @@ fn rdist_out(v: Vec<f64>, as_int: bool) -> Vals<'static> {
         return Vals::Int(Cow::Owned(i));
     }
     Vals::Dbl(Cow::Owned(v))
+}
+
+impl RxProgram {
+    /// Runs `f` with the compiled fast program for rules `start..end`, or `None` when it
+    /// does not apply (a rule draws, or the rules are not plain double arithmetic).
+    pub(crate) fn with_fast_prog<T>(
+        &self,
+        start: usize,
+        end: usize,
+        f: impl FnOnce(Option<&ce::FastDblProg>) -> T,
+    ) -> T {
+        if start > end || end > self.rules.len() || self.rules[start..end].iter().any(draws) {
+            return f(None);
+        }
+        let mut fc = self.fast_cache.borrow_mut();
+        if !matches!(fc.as_ref(), Some((s, e, _)) if *s == start && *e == end) {
+            *fc = Some((
+                start,
+                end,
+                ce::FastDblProg::compile(&self.rules[start..end], self.cse_slots),
+            ));
+        }
+        f(fc.as_ref().and_then(|(_, _, p)| p.as_ref()))
+    }
 }

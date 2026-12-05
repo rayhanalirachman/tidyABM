@@ -1,4 +1,4 @@
-//! The column store (migration phase 3): a run's agent groups as typed columns in
+//! The column store: a run's agent groups as typed columns in
 //! R's own bit formats, the snapshots `record` keeps, and the stacking of those
 //! snapshots into the long table `abm_run()` returns.
 //!

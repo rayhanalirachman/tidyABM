@@ -54,12 +54,15 @@ fn slice_group(g: SEXP, drop: &[bool]) -> savvy::Result<Option<H>> {
                         }
                     }
                     STRSXP => {
+                        // NULL for an ALTREP column without its data in memory
+                        let sp = rapi::DATAPTR_OR_NULL(c) as *const SEXP;
                         for i in 0..m {
-                            rapi::SET_STRING_ELT(
-                                v,
-                                i as isize,
-                                rapi::STRING_ELT(c, *kp.add(i) as isize),
-                            );
+                            let ch = if sp.is_null() {
+                                rapi::STRING_ELT(c, *kp.add(i) as isize)
+                            } else {
+                                *sp.add(*kp.add(i))
+                            };
+                            rapi::SET_STRING_ELT(v, i as isize, ch);
                         }
                     }
                     _ => {
@@ -98,7 +101,7 @@ pub(super) fn exec_death(
     let mv_opt: Option<MatchView<'_>> = if plan
         .groups
         .iter()
-        .any(|g| g.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_")))
+        .any(|g| g.when_partner || g.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_")))
     {
         match read_match_view(st, cur_match)? {
             Some(Some(mv)) => Some(mv),
@@ -126,45 +129,58 @@ pub(super) fn exec_death(
         if n == 0 {
             continue;
         }
-        let cn = names_of(g)?;
-        let mut xs = Vec::with_capacity(gp.cols.len() + gp.globs.len());
-        for &c in &gp.cols {
-            let Some(j) = find(cn, c) else {
-                return decline("a column not found");
+        let dead = if gp.when_partner {
+            let Some((d, hits)) =
+                partner_active_mask(g, n, mv_opt.as_ref(), cur_match.is_some(), false)?
+            else {
+                return decline("ids that are not integers");
             };
-            xs.push(elt(g, j));
-        }
-        if !read_globals(st, &gp.globs, &mut xs)? {
-            return decline("a global not found");
-        }
-        if !read_scope(&svals, &gp.scope, &mut xs)? {
-            return decline("a formula-environment value not found");
-        }
-        let Some(mut ins) = inputs(&xs)? else {
-            return decline("an input that is not a bare vector");
-        };
-        if !gp.mcols.is_empty() {
-            let mnames: Vec<&[u8]> = gp.mcols.iter().map(|&c| bytes(c)).collect();
-            match match_inputs(st, groups, g, &mnames, mv_opt.as_ref())? {
-                Some(v) => ins.extend(v),
-                None => return decline("match columns that cannot be built natively"),
+            if hits == 0 {
+                continue;
             }
-        }
-        // SAFETY: the program is kept alive by the plan's descriptor.
-        let prog = unsafe { &*gp.prog };
-        let res = match prog.compute(ins, n, n)? {
-            Ok(r) => r,
-            Err(d) => {
-                expr::note_decline(&d);
-                return Ok(None);
+            d
+        } else {
+            let cn = names_of(g)?;
+            let mut xs = Vec::with_capacity(gp.cols.len() + gp.globs.len());
+            for &c in &gp.cols {
+                let Some(j) = find(cn, c) else {
+                    return decline("a column not found");
+                };
+                xs.push(elt(g, j));
             }
+            if !read_globals(st, &gp.globs, &mut xs)? {
+                return decline("a global not found");
+            }
+            if !read_scope(&svals, &gp.scope, &mut xs)? {
+                return decline("a formula-environment value not found");
+            }
+            let Some(mut ins) = inputs(&xs)? else {
+                return decline("an input that is not a bare vector");
+            };
+            if !gp.mcols.is_empty() {
+                let mnames: Vec<&[u8]> = gp.mcols.iter().map(|&c| bytes(c)).collect();
+                match match_inputs(st, groups, g, &mnames, mv_opt.as_ref())? {
+                    Some(v) => ins.extend(v),
+                    None => return decline("match columns that cannot be built natively"),
+                }
+            }
+            // SAFETY: the program is kept alive by the plan's descriptor.
+            let prog = unsafe { &*gp.prog };
+            let res = match prog.compute(ins, n, n)? {
+                Ok(r) => r,
+                Err(d) => {
+                    expr::note_decline(&d);
+                    return Ok(None);
+                }
+            };
+            let Some(dead) = condition(&res[0], n) else {
+                return decline("a condition that is not logical");
+            };
+            if !dead.iter().any(|&d| d) {
+                continue;
+            }
+            dead
         };
-        let Some(dead) = condition(&res[0], n) else {
-            return decline("a condition that is not logical");
-        };
-        if !dead.iter().any(|&d| d) {
-            continue;
-        }
         if wired.is_some_and(|w| w == gp.name || bytes(w) == bytes(gp.name)) {
             return decline("cannot kill wired patches (R's error)");
         }
@@ -181,7 +197,7 @@ pub(super) fn exec_death(
         }
     }
     let mut cur_st: Option<H> = None;
-    // edges: `edge_max` kept as R keeps it; the dead's edges dropped (FR12)
+    // edges: `edge_max` kept as R keeps it; the dead's edges dropped
     let mut pruned: Option<H> = None;
     if !removed.is_empty() && prune {
         if let Some(ei) = find_str(st, b"edges")? {
@@ -197,11 +213,6 @@ pub(super) fn exec_death(
                 ) else {
                     return decline("edges that are not integers");
                 };
-                if fv.contains(&tidyabm_core::sample::NA_INT)
-                    || tv.contains(&tidyabm_core::sample::NA_INT)
-                {
-                    return decline("edges with NA");
-                }
                 let reuse = match find_str(st, b"edge_max")? {
                     Some(mi) => {
                         let em = elt(st, mi);
@@ -214,14 +225,24 @@ pub(super) fn exec_death(
                         st,
                         find_str(st, b"edge_max")?.ok_or_else(|| bad("edge_max"))?,
                     );
+                    // a max taken over these very edges: `NA` when one of them is
+                    // (R's `max()`), and then R's `if()` errors
                     match find_str(em, b"max")?.map(|j| elt(em, j)) {
                         Some(v) => match store::numbers_of::<i32>(v, INTSXP)? {
+                            Some(x) if x.len() == 1 && x[0] == tidyabm_core::sample::NA_INT => {
+                                return decline("edges with NA");
+                            }
                             Some(x) if x.len() == 1 => x[0],
                             _ => return decline("an edge_max of another kind"),
                         },
                         None => return decline("an edge_max without max"),
                     }
                 } else {
+                    if fv.contains(&tidyabm_core::sample::NA_INT)
+                        || tv.contains(&tidyabm_core::sample::NA_INT)
+                    {
+                        return decline("edges with NA");
+                    }
                     let mx = fv
                         .iter()
                         .chain(tv.iter())
@@ -320,13 +341,20 @@ pub(super) fn exec_death(
     let base_st = cur_st.as_ref().map_or(st, |h| h.get());
     let mut gs: Option<H> = None;
     for (k, h) in &new_groups {
+        register_group_frame(h.get());
         let cur = gs.as_ref().map_or(groups, |x| x.get());
         // SAFETY: reading a static of R's (unused name: `k` is in range).
-        gs = Some(with_elt(cur, *k, h.get(), unsafe { rapi::R_BlankString })?);
+        let gs2 = with_elt(cur, *k, h.get(), unsafe { rapi::R_BlankString })?;
+        private_insert_list(gs2.get());
+        gs = Some(gs2);
     }
     let mut out = match &gs {
         // SAFETY: as above.
-        Some(g) => with_elt(base_st, gi, g.get(), unsafe { rapi::R_BlankString })?,
+        Some(g) => {
+            let s2 = with_elt(base_st, gi, g.get(), unsafe { rapi::R_BlankString })?;
+            private_insert_list(s2.get());
+            s2
+        }
         None => keep(base_st)?,
     };
     if let Some(pe) = &pruned {
@@ -566,6 +594,39 @@ pub(super) fn exec_birth(
         if n == 0 {
             continue;
         }
+        if let Some(ru) = part(6) {
+            use tidyabm_core::sample::RDraws;
+            if !ru.globs.is_empty() || !ru.scope.is_empty() {
+                let mut xs = Vec::with_capacity(ru.globs.len() + ru.scope.len());
+                if !read_globals(st, &ru.globs, &mut xs)? {
+                    return decline("a birth global not found");
+                }
+                if !read_scope(&svals, &ru.scope, &mut xs)? {
+                    return decline("a birth scope value not found");
+                }
+                if !st_all_bare(&xs)? {
+                    return decline("a birth threshold that is not bare");
+                }
+                for &v in &xs {
+                    // SAFETY: reading type tag of protected R object.
+                    let t = unsafe { rapi::TYPEOF(v) };
+                    let vn = len(v);
+                    if !matches!(t, rapi::LGLSXP | INTSXP | rapi::REALSXP) || (vn != 1 && vn != n) {
+                        return decline("a birth threshold of another type or length");
+                    }
+                }
+            }
+            crate::rng::with_rng(|r| {
+                // fast generator: the unused draws are not made (an empty bit fill says which)
+                if !r.fill_bits(&mut []) {
+                    for _ in 0..n {
+                        let _ = r.unif();
+                    }
+                }
+                Ok(())
+            })?;
+            continue;
+        }
         let eval = |gp: &GroupPlan,
                     rows: Option<&[usize]>,
                     m: usize|
@@ -763,19 +824,25 @@ pub(super) fn exec_birth(
     // commit: the groups, then `state$next_id`
     let mut gs: Option<H> = None;
     for (k, h) in &new_groups {
+        register_group_frame(h.get());
         let cur = gs.as_ref().map_or(groups, |x| x.get());
         // SAFETY: reading a static of R's (unused name: `k` is in range).
-        gs = Some(with_elt(cur, *k, h.get(), unsafe { rapi::R_BlankString })?);
+        let gs2 = with_elt(cur, *k, h.get(), unsafe { rapi::R_BlankString })?;
+        private_insert_list(gs2.get());
+        gs = Some(gs2);
     }
     let gsv = gs.ok_or_else(|| bad("births without groups"))?;
     // SAFETY: as above.
     let s1 = with_elt(st, gi, gsv.get(), unsafe { rapi::R_BlankString })?;
+    private_insert_list(s1.get());
     // SAFETY: main thread; the scalar is kept before anything else allocates.
     let nid = unsafe { build(move || rapi::Rf_ScalarInteger(next_id)) }?;
+    private_insert_atomic(nid.get());
     let s1g = s1.get();
     let ni2 = find_str(s1g, b"next_id")?.ok_or_else(|| bad("next_id"))?;
     // SAFETY: as above (unused name: `ni2` is in range).
     let s2 = with_elt(s1g, ni2, nid.get(), unsafe { rapi::R_BlankString })?;
+    private_insert_list(s2.get());
     match new_edges {
         None => Ok(Some(s2)),
         Some(e) => {
@@ -1084,12 +1151,17 @@ fn exec_birth_count(plan: &Plan, st: SEXP, count: usize) -> savvy::Result<Option
     };
     // SAFETY: reading a static of R's (unused names: the indices are in range).
     let blank = unsafe { rapi::R_BlankString };
+    register_group_frame(frame.get());
     let gs = with_elt(groups, tg_idx, frame.get(), blank)?;
+    private_insert_list(gs.get());
     let s1 = with_elt(st, gi, gs.get(), blank)?;
+    private_insert_list(s1.get());
     // SAFETY: main thread; the scalar is kept before anything else allocates.
     let nid = unsafe { build(move || rapi::Rf_ScalarInteger(last)) }?;
+    private_insert_atomic(nid.get());
     let ni2 = find_str(s1.get(), b"next_id")?.ok_or_else(|| bad("next_id"))?;
     let s2 = with_elt(s1.get(), ni2, nid.get(), blank)?;
+    private_insert_list(s2.get());
     match new_edges {
         None => Ok(Some(s2)),
         Some(e) => {

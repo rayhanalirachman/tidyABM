@@ -9,7 +9,7 @@ struct SeqCol {
     dirty: bool,
 }
 
-/// A relation's working store inside `exec_seq()` (FR15b).
+/// A relation's working store inside `exec_seq()`.
 struct SeqRelStore {
     rel_name: SEXP,
     rel_i: usize,
@@ -275,7 +275,7 @@ pub(super) fn exec_seq(
             return Ok(Some(keep(st)?));
         }
     }
-    // relation stores (FR15b): loaded once per referenced relation
+    // relation stores: loaded once per referenced relation
     let mut rel_root: Option<(usize, SEXP)> = None;
     let mut rstore: Vec<SeqRelStore> = Vec::new();
     if !seq_plan.rels.is_empty() {

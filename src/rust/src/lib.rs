@@ -1,12 +1,5 @@
-//! R entry points of tidyABM's Rust engine (savvy bridge).
-//!
-//! None of these functions is on a model's run path yet. Phase 1 proved the build,
-//! the calls and the error and panic transport; phase 2 adds the building blocks of
-//! later kernels, reached from R only by tests: draws from R's own generator
-//! (`rng.rs`), sampling built on them (`tidyabm_core::sample`), and reductions that
-//! give R's bits (`reduce.rs`, `tidyabm_core::reduce`). Every entry point runs its
-//! body under `run()`, so a panic becomes an R error and never reaches R's C frames,
-//! and no thread calls R while panicking.
+//! R entry points of tidyABM's Rust engine (savvy bridge). Every entry point runs its
+//! body under `run()` (dev/adr/0005).
 //!
 //! After editing this file run `savvy-cli update .` from the package root to
 //! regenerate `R/000-wrappers.R`, `src/init.c` and `src/rust/api.h`.
@@ -92,7 +85,7 @@ fn rs_test_panic(msg: &str, worker: bool) -> savvy::Result<()> {
     })
 }
 
-// ---- Phase 2: R's random number generator and R-order reductions ---------------
+// ---- R's random number generator and R-order reductions ------------------------
 
 /// A typed error (prefix `ERROR_PREFIX`) raised in R as `tidyABM_rust_error`.
 pub(crate) fn typed_error(msg: impl std::fmt::Display) -> savvy::Error {

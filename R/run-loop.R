@@ -229,7 +229,8 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   glog <- vector("list", ticks + 1L)
   mlog <- vector("list", ticks + 1L)
   has <- c(has_m, has_c, has_u,
-           identical(record, "globals"), length(mrest) > 0L || !is.null(bar))
+           identical(record, "globals"), length(mrest) > 0L || !is.null(bar),
+           identical(rng_resolve(), "fast"))
   logs <- list(glog, mlog, slog)
   keep_arg <- if (is.logical(keep) && length(keep) == ticks + 1L) keep else rep_len(as.logical(keep), ticks + 1L)
   state <- withCallingHandlers(lp$run(state, ticks, need, has, keep_arg, logs), error = function(e) {
@@ -260,7 +261,7 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   # names is one column per global ([global_table()]'s fast path, without a row
   # per tick); anything else goes through [global_cells()] and [global_table()]
   globals_tbl <- rl_globals_fast(glog, global_log, state0_globals)
-  for (i in setdiff(which(!need), 1L)) {
+  for (i in (function(w) w[w != 1L])(which(!need))) {
     # closed natively (else the R callback has filled the logs)
     if (!is.null(global_log[[i]])) next
     if (is.null(globals_tbl)) global_log[[i]] <- global_cells(list(globals = glog[[i]]), i - 1L)
@@ -652,6 +653,9 @@ rl_prep_rules <- function(step, state) {
     }
   }
   mnames <- union(mnames, rel_mnames)
+  when_expr <- if (!is.null(step$when)) rlang::quo_get_expr(step$when)
+  when_cp <- if (!is.null(when_expr)) rx_compile_memo(when_expr)
+  when_env <- if (!is.null(step$when)) rlang::quo_get_env(step$when)
   when_fake <- if (!is.null(step$when)) {
     planned(step, "rx_when_fake",
             rl_fake_rules(list(list(target = ".when", quo = step$when))))
@@ -660,6 +664,10 @@ rl_prep_rules <- function(step, state) {
     todo <- if (length(state$groups) == 1L) step$rules else routes[[nm]]
     if (!length(todo)) next
     if (!is.null(when_routes) && !when_routes[[nm]]) next
+    wsafe <- !is.null(when_fake) &&
+      rx_when_safe(step$when, when_cp, state$groups[[nm]], state$globals, mnames, rel_names)
+    se <- if (wsafe) simplify_group_elig(when_expr, nm)
+    if (wsafe && isFALSE(se)) next
     idx <- which(vapply(step$rules, function(r) any(vapply(todo, identical, NA, r)), NA))
     nat <- idx[compiled[idx]]
     if (!length(nat)) return(NULL)
@@ -679,15 +687,22 @@ rl_prep_rules <- function(step, state) {
                                           mcols = p$mcols,
                                           rew = vapply(todo, function(r) isTRUE(r$elementwise), NA),
                                           all_targets = vapply(step$rules[idx], `[[`, "", "target"))
-    if (!is.null(when_fake)) {
-      pw <- rx_program(when_fake, 1L, names(state$groups[[nm]]), state$globals,
+    if (!is.null(when_fake) && !(wsafe && isTRUE(se))) {
+      use_se <- wsafe && rx_is_bool_expr(se, state$groups[[nm]])
+      wfake <- if (use_se) {
+        rl_fake_rules(list(list(target = ".when", quo = rlang::new_quosure(se, env = when_env))))
+      } else {
+        when_fake
+      }
+      pw <- rx_program(wfake, 1L, names(state$groups[[nm]]), state$globals,
                        match_names = mnames)
       if (is_rx_no(pw)) return(NULL)
       if (length(pw$scope)) envs <- c(envs, list(pw$env))
       groups[[length(groups) + 1L]] <- list(name = nm, part = "when",
                                             prog = pw$prog$.ptr, cols = pw$cols,
                                             globs = pw$globs, targets = character(),
-                                            scope = pw$scope, ew = FALSE, mcols = pw$mcols)
+                                            scope = pw$scope, ew = FALSE, mcols = pw$mcols,
+                                            when_partner = use_se && is_not_na_partner(se))
     }
   }
   if (mixed && length(rel_tg_names)) return(NULL)
@@ -1390,6 +1405,187 @@ simplify_group_elig <- function(expr, grp_name) {
   as.call(args)
 }
 
+# Conservative AST check: pure side-effect/warning/error-free condition expression
+rx_pure_no_warn <- function(e) {
+  if (is.symbol(e)) return(TRUE)
+  if ((is.logical(e) || is.numeric(e) || is.character(e) || is.null(e)) && !is.object(e)) {
+    return(TRUE)
+  }
+  if (!is.call(e) || !is.symbol(e[[1L]])) return(FALSE)
+  fn <- as.character(e[[1L]])
+  if (fn %in% c("(", "!", "is.na", "is.finite", "is.infinite", "is.nan", "+", "-") &&
+      length(e) == 2L) {
+    return(rx_pure_no_warn(e[[2L]]))
+  }
+  if (fn %in% c("&", "|", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "%in%") &&
+      length(e) == 3L) {
+    return(rx_pure_no_warn(e[[2L]]) && rx_pure_no_warn(e[[3L]]))
+  }
+  if (fn == "c") {
+    return(all(vapply(as.list(e)[-1L], rx_pure_no_warn, NA)))
+  }
+  FALSE
+}
+
+rx_is_bool_expr <- function(e, g) {
+  while (is.call(e) && length(e) == 2L && identical(e[[1L]], as.name("("))) e <- e[[2L]]
+  if (is.logical(e) && length(e) == 1L) return(TRUE)
+  if (is.symbol(e)) {
+    nm <- as.character(e)
+    return(nm %in% names(g) && is.logical(g[[nm]]) && !is.object(g[[nm]]))
+  }
+  is.call(e) && is.symbol(e[[1L]]) &&
+    as.character(e[[1L]]) %in% c("!", "&", "|", "is.na", "is.finite", "is.infinite",
+                                 "is.nan", "==", "!=", "<", "<=", ">", ">=", "%in%")
+}
+
+is_not_na_partner <- function(e) {
+  while (is.call(e) && length(e) == 2L && identical(e[[1L]], as.name("("))) e <- e[[2L]]
+  if (!is.call(e) || length(e) != 2L || !identical(e[[1L]], as.name("!"))) return(FALSE)
+  a <- e[[2L]]
+  while (is.call(a) && length(a) == 2L && identical(a[[1L]], as.name("("))) a <- a[[2L]]
+  is.call(a) && length(a) == 2L && identical(a[[1L]], as.name("is.na")) &&
+    identical(a[[2L]], as.name(".partner"))
+}
+
+rx_conjuncts <- function(e) {
+  while (is.call(e) && length(e) == 2L && identical(e[[1L]], as.name("("))) e <- e[[2L]]
+  if (is.call(e) && length(e) == 3L && identical(e[[1L]], as.name("&"))) {
+    return(c(rx_conjuncts(e[[2L]]), rx_conjuncts(e[[3L]])))
+  }
+  list(e)
+}
+
+rx_when_safe <- function(when_quo, cp_w, g, globals, mnames, rel_names) {
+  if (is.null(when_quo) || is_rx_no(cp_w)) return(FALSE)
+  if (any(rx_draw_heads %in% cp_w$heads) || "n" %in% cp_w$heads) return(FALSE)
+  if (rx_special_sym(cp_w$syms) || any(cp_w$syms %in% rel_names)) return(FALSE)
+  e <- rlang::quo_get_expr(when_quo)
+  if (!rx_pure_no_warn(e)) return(FALSE)
+  if (!rx_heads_ok(cp_w$heads, abm_eval_env(when_quo, globals, n = 1L))) return(FALSE)
+  gcols <- names(g)
+  env <- rlang::quo_get_env(when_quo)
+  own <- !cp_w$syms %in% c(mnames, ".group")
+  if (any(own) && is.null(rx_sources(cp_w$syms[own], gcols, globals, env))) return(FALSE)
+  has_arith <- any(c("+", "-", "*") %in% cp_w$heads)
+  for (s in cp_w$syms) {
+    if (s %in% gcols) {
+      col <- g[[s]]
+      if (!is.atomic(col) || is.object(col)) return(FALSE)
+      if (has_arith && !is.numeric(col) && !is.logical(col)) return(FALSE)
+    } else if (has_arith) {
+      if (s %in% names(globals)) {
+        gv <- globals[[s]]
+        if ((!is.numeric(gv) && !is.logical(gv)) || is.object(gv)) return(FALSE)
+      } else if (!s %in% c(".id", ".group_id", ".partner", ".cost", ".tick")) {
+        return(FALSE)
+      }
+    }
+  }
+  TRUE
+}
+
+rx_unif_cmp_n <- function(expr, cols, globals, env, mnames) {
+  while (is.call(expr) && length(expr) == 2L && identical(expr[[1L]], as.name("("))) {
+    expr <- expr[[2L]]
+  }
+  if (!is.call(expr) || length(expr) != 3L || !is.symbol(expr[[1L]])) return(NULL)
+  op <- as.character(expr[[1L]])
+  if (!op %in% c("<", "<=", ">", ">=")) return(NULL)
+  is_runif_n <- function(x) {
+    while (is.call(x) && length(x) == 2L && identical(x[[1L]], as.name("("))) x <- x[[2L]]
+    is.call(x) && length(x) == 2L && is.null(names(x)) &&
+      identical(x[[1L]], as.name("runif")) &&
+      is.call(x[[2L]]) && length(x[[2L]]) == 1L && identical(x[[2L]][[1L]], as.name("n"))
+  }
+  rhs <- if (is_runif_n(expr[[2L]])) expr[[3L]]
+         else if (is_runif_n(expr[[3L]])) expr[[2L]]
+         else return(NULL)
+  while (is.call(rhs) && length(rhs) == 2L && identical(rhs[[1L]], as.name("("))) {
+    rhs <- rhs[[2L]]
+  }
+  if (is.call(rhs) && length(rhs) == 2L && is.symbol(rhs[[1L]]) &&
+      as.character(rhs[[1L]]) %in% c("+", "-") &&
+      is.numeric(rhs[[2L]]) && length(rhs[[2L]]) == 1L) {
+    return(list(globs = character(), scope = character()))
+  }
+  if ((is.numeric(rhs) || is.logical(rhs)) && length(rhs) == 1L) {
+    return(list(globs = character(), scope = character()))
+  }
+  if (is.symbol(rhs)) {
+    nm <- as.character(rhs)
+    if (nm %in% c(cols, mnames, ".id", ".group", ".partner", ".role", ".group_id", ".cost", ".dist")) {
+      return(NULL)
+    }
+    if (nm %in% names(globals) || nm == ".tick") {
+      return(list(globs = nm, scope = character()))
+    }
+    if (exists(nm, envir = env)) {
+      return(list(globs = character(), scope = nm))
+    }
+  }
+  NULL
+}
+
+rx_birth_when_plan <- function(when_quo, cp_w, nm, g, globals, mnames, rel_names) {
+  if (is_rx_no(cp_w) || any(cp_w$syms %in% rel_names) || rx_special_sym(cp_w$syms)) {
+    return(list(kind = "normal"))
+  }
+  env <- rlang::quo_get_env(when_quo)
+  if (!rx_heads_ok(cp_w$heads, abm_eval_env(when_quo, globals, n = 1L)) ||
+      !rx_rng_heads_ok(cp_w$heads)) {
+    return(list(kind = "normal"))
+  }
+  gcols <- names(g)
+  own <- !cp_w$syms %in% c(mnames, ".group")
+  if (any(own) && is.null(rx_sources(cp_w$syms[own], gcols, globals, env))) {
+    return(list(kind = "normal"))
+  }
+  when_expr <- rlang::quo_get_expr(when_quo)
+  conj <- rx_conjuncts(when_expr)
+  simp <- lapply(conj, simplify_group_elig, grp_name = nm)
+  is_f <- vapply(simp, isFALSE, NA)
+  if (any(is_f)) {
+    draw_idx <- integer()
+    draw_info <- NULL
+    for (k in which(!is_f)) {
+      ck <- conj[[k]]
+      cp_k <- rx_compile_memo(ck)
+      if (is_rx_no(cp_k)) return(list(kind = "normal"))
+      if (!any(rx_draw_heads %in% cp_k$heads) && !"n" %in% cp_k$heads &&
+          rx_when_safe(rlang::new_quosure(ck, env = env), cp_k, g, globals, mnames, rel_names)) {
+        next
+      }
+      if (!length(draw_idx)) {
+        info <- rx_unif_cmp_n(ck, gcols, globals, env, mnames)
+        if (!is.null(info)) {
+          draw_idx <- k
+          draw_info <- info
+          next
+        }
+      }
+      return(list(kind = "normal"))
+    }
+    if (!length(draw_idx)) return(list(kind = "skip"))
+    return(list(kind = "rng_unif", globs = draw_info$globs, scope = draw_info$scope))
+  }
+  is_t <- vapply(simp, isTRUE, NA)
+  if (any(is_t) && !all(is_t)) {
+    for (k in which(is_t)) {
+      ck <- conj[[k]]
+      cp_k <- rx_compile_memo(ck)
+      if (!rx_when_safe(rlang::new_quosure(ck, env = env), cp_k, g, globals, mnames, rel_names)) {
+        return(list(kind = "normal"))
+      }
+    }
+    rem <- Reduce(function(a, b) call("&", a, b), simp[!is_t])
+    if (rx_is_bool_expr(rem, g)) {
+      return(list(kind = "simplify", expr = rem))
+    }
+  }
+  list(kind = "normal")
+}
+
 is_match_ew <- function(e) {
   if (!is.call(e)) return(TRUE)
   if (is.symbol(e[[1L]])) {
@@ -1529,7 +1725,7 @@ rl_prep_match <- function(step, state) {
       length(state$groups) > 1L && elig_ew_ok) {
     gnames <- names(state$groups)
     if (step$pair %in% c("random", "opposite_group")) {
-      active_groups <- possible_groups(rlang::quo_get_expr(step$eligible), gnames)
+      active_groups <- gnames[gnames %in% possible_groups(rlang::quo_get_expr(step$eligible), gnames)]
       prune_groups <- length(active_groups) < length(gnames)
     } else if (step$pair == "one_of" && !is.null(step$among) &&
                is_match_ew(rlang::quo_get_expr(step$among)) &&
@@ -1645,15 +1841,28 @@ rl_prep_death <- function(step, state) {
       !all(ccols %in% names(state$groups[[state$lattice$on]])))) return(NULL)
   applies <- condition_routes(step, state)
   wired_on <- if (!is.null(state$lattice) && !is.null(state$lattice$on)) state$lattice$on else ""
+  when_expr <- rlang::quo_get_expr(step$when)
+  when_cp <- rx_compile_memo(when_expr)
+  when_env <- rlang::quo_get_env(step$when)
   groups <- list()
   envs <- list()
   for (nm in names(state$groups)[applies]) {
-    p <- rx_program(fake, 1L, names(state$groups[[nm]]), state$globals, match_names = mnames)
+    wsafe <- rx_when_safe(step$when, when_cp, state$groups[[nm]], state$globals, mnames, rel_names)
+    se <- if (wsafe) simplify_group_elig(when_expr, nm)
+    if (wsafe && isFALSE(se)) next
+    use_se <- wsafe && rx_is_bool_expr(se, state$groups[[nm]])
+    dfake <- if (use_se) {
+      rl_fake_rules(list(list(target = ".dead", quo = rlang::new_quosure(se, env = when_env))))
+    } else {
+      fake
+    }
+    p <- rx_program(dfake, 1L, names(state$groups[[nm]]), state$globals, match_names = mnames)
     if (is_rx_no(p)) return(NULL)
     if (length(p$scope)) envs <- c(envs, list(p$env))
     groups[[length(groups) + 1L]] <- list(name = nm, prog = p$prog$.ptr, cols = p$cols,
                                           globs = p$globs, targets = character(),
-                                          scope = p$scope, ew = FALSE, mcols = p$mcols)
+                                          scope = p$scope, ew = FALSE, mcols = p$mcols,
+                                          when_partner = use_se && is_not_na_partner(se))
   }
   rl_scope_bind(list(kind = 8L, scope_match = FALSE, groups = groups,
                      death = list(prune = isTRUE(step$prune_edges), wired = wired_on)), envs)
@@ -1729,13 +1938,34 @@ rl_prep_birth <- function(step, state) {
   } else {
     applies <- names(state$groups)[condition_routes(step, state)]
   }
+  when_cp <- if (!is.null(step$when)) rx_compile_memo(rlang::quo_get_expr(step$when))
+  when_env <- if (!is.null(step$when)) rlang::quo_get_env(step$when)
   groups <- list()
   envs <- list()
   for (nm in applies) {
     cols <- names(state$groups[[nm]])
+    bp <- if (!is.null(step$when)) {
+      rx_birth_when_plan(step$when, when_cp, nm, state$groups[[nm]], state$globals,
+                         mnames, rel_names)
+    } else {
+      list(kind = "normal")
+    }
+    if (bp$kind == "skip") next
+    if (bp$kind == "rng_unif") {
+      if (length(bp$scope)) envs <- c(envs, list(when_env))
+      groups[[length(groups) + 1L]] <- list(name = nm, part = "rng_unif", prog = NULL,
+                                            cols = character(), globs = bp$globs,
+                                            targets = character(), scope = bp$scope,
+                                            ew = FALSE, mcols = character())
+      next
+    }
     for (part in names(parts)) {
       f <- parts[[part]]
       if (is.null(f)) next
+      if (part == "when" && bp$kind == "simplify") {
+        f <- rl_fake_rules(list(list(target = ".parent",
+                                     quo = rlang::new_quosure(bp$expr, env = when_env))))
+      }
       p <- rx_program(f, seq_along(f$rules), cols, state$globals, match_names = mnames)
       if (is_rx_no(p) && part == "when") return(NULL)
       # `times`/`cost`/`inherit` are only evaluated where there are parents: a

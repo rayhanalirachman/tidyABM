@@ -13,7 +13,7 @@ knitr::opts_chunk$set(collapse = TRUE, comment = "#>", eval = FALSE)
 
 `tidyABM` runs every model under the same declarative R grammar, using a
 compiled Rust engine by default with the original pure-R engine kept alongside
-it as an automatic fallback and bit-for-bit reference.
+it as an automatic fallback and reference.
 
 ## Choosing an engine
 
@@ -34,18 +34,37 @@ res <- abm_run(world, go, ticks = 100, seed = 1)
 options(tidyABM.engine = "r")
 res_r <- abm_run(world, go, ticks = 100, seed = 1)
 
-identical(res$agents, res_r$agents)
+# The default engine draws from its own generator, so the two runs are different
+# draws of the same model. With R's generator they are identical:
+options(tidyABM.engine = "auto", tidyABM.rng = "r")
+identical(abm_run(world, go, ticks = 100, seed = 1)$agents, res_r$agents)
 #> [1] TRUE
 ```
 
+## Random numbers
+
+Set `options(tidyABM.rng = ...)` to choose where the Rust tick loop draws from:
+
+| Option | Behaviour |
+|---|---|
+| `"fast"` (default) | tidyABM's own generator (xoshiro256++), seeded from R's random stream when each run starts. `set.seed()` and `abm_run(seed =)` still reproduce a run exactly, but the draws differ from the R engine's. Draw-heavy models run about twice as fast. |
+| `"r"` | R's own generator, draw for draw as the R engine draws, so results are `identical()` to the `"r"` engine's (see below). |
+
+Under `"fast"`, `runif()`, `rnorm()`, `rlnorm()`, `rexp()`, `sample()` and the
+shuffles and partner draws of `abm_match()` come from tidyABM's generator.
+`rbinom()`, `rpois()`, `rgamma()`, `rbeta()` and `rgeom()`, and every step the
+loop hands to R, still draw from R's generator. The `"r"` and `"both"` engines
+always use R's generator.
+
 ## Bit-for-bit identity
 
-Results under `"auto"` and `"r"` are `identical()` on the same machine, R
+With `options(tidyABM.rng = "r")`, results under `"auto"` and `"r"` are `identical()` on the same machine, R
 version, and dependency versions — including `.Random.seed`, column attributes,
 `NA` payloads, warnings, and classed error messages:
 
 * All random draws call R's own C RNG API on the main thread, so mixing native
-  Rust steps with R steps consumes the exact same random stream.
+  Rust steps with R steps consumes the exact same random stream (this is what
+  `tidyABM.rng = "r"` buys; the default `"fast"` gives up this one guarantee).
 * Floating-point sums and means match R's accumulator width (`long double` on
   x86_64, `double` on arm64).
 * Whenever a compiled formula or native step encounters a case that would warn,

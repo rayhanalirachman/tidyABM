@@ -23,15 +23,23 @@
 #' adapter. "auto" uses only the kernels registered with `auto = TRUE`.
 #' @noRd
 active_kernels <- function(engine) {
-  ks <- rust_kernels
   off <- getOption("tidyABM.rust_kernels")
+  # the same list back while registry, option and engine are unchanged, so the plan cache sees one object
+  hit <- .active_kernels[[engine]]
+  if (!is.null(hit) && identical(hit$registry, rust_kernels) && identical(hit$off, off)) {
+    return(hit$ks)
+  }
+  ks <- rust_kernels
   if (length(off)) {
     off <- names(off)[!vapply(off, isTRUE, NA)]
     ks <- ks[!sub("^abm_", "", names(ks)) %in% off]
   }
   if (identical(engine, "auto")) ks <- Filter(function(k) isTRUE(k$auto), ks)
+  .active_kernels[[engine]] <- list(registry = rust_kernels,
+                                    off = getOption("tidyABM.rust_kernels"), ks = ks)
   ks
 }
+.active_kernels <- new.env(parent = emptyenv())
 
 #' Can kernel `k` take `step`? Its check reads only the step, so it is worked
 #' out once per step, not at every run: kept by the addresses of the step's parts

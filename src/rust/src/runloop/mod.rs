@@ -1,26 +1,7 @@
-//! The Rust-driven run (full-Rust stages 1-2, PLAN.md "Full-Rust plan").
-//!
-//! `RunLoop` owns the run's `state` (the R engine's own state list: groups,
-//! globals, edges, ...) for the whole run and drives the tick loop. A step with a
-//! native implementation runs here without evaluating any R code: it reads the
-//! state's column vectors in place and commits new vectors into shallow copies of
-//! the containers (never modifying an R object in place, so value semantics hold
-//! for any R variable that still sees the old state). Every other step, and every
-//! run of consecutive such steps, is one call back into R (`seg`), which runs the
-//! R engine's `run_step()` on the same state object (zero copy). The tick's
-//! book-keeping (`tick`: `state$match <- NULL`, `state$tick <- t`, snapshots,
-//! globals log, measures, checks) is an R callback too.
-//!
-//! A native step is compiled by an R callback (`prep`) for the state's schema
-//! (`c(length(globals), lengths(groups))`, as `rx_key()`), kept until the schema
-//! changes. It is transactional: everything is evaluated first and committed only
-//! if nothing declined, so a declined step leaves the state as it was; the R side
-//! then replays it on the R path, after restoring `.Random.seed` (saved through
-//! `rng` before any drawing native step), so R's own conditions and draws result.
-//!
-//! R errors raised inside a callback unwind through `R_UnwindProtect` only
-//! (`rapi::protect`), come back as `savvy::Error::Aborted` and are re-raised by
-//! savvy once `run()` has dropped (released) everything it kept.
+//! The Rust-driven run: `RunLoop` owns the run's `state` (the R engine's own state
+//! list) and drives the tick loop, running native steps here and every other step
+//! through one R callback. Steps are transactional and decline to R (dev/adr/0001);
+//! writes go in place only to vectors no R code can see (dev/adr/0003).
 
 use crate::expr::{self, RxProgram};
 use crate::rapi::{self, INTSXP, STRSXP, VECSXP};
@@ -76,6 +57,7 @@ unsafe fn build<F: FnOnce() -> SEXP + Copy>(f: F) -> savvy::Result<H> {
 /// the caller keeps it at once, or it is already bound in the loop's context
 /// environment (the state callbacks bind what they return).
 unsafe fn eval_r(fun: SEXP, ints: &[i32]) -> savvy::Result<SEXP> {
+    private_clear();
     let (p, n) = (ints.as_ptr(), ints.len());
     // SAFETY: caller's contract; every object allocated here is protected until
     // the call has been evaluated; `p` points at `n` ints alive for this call. An
@@ -97,6 +79,7 @@ unsafe fn eval_r(fun: SEXP, ints: &[i32]) -> savvy::Result<SEXP> {
 
 /// `f(ints...)` evaluated in R, its value kept.
 fn call_r(f: &H, ints: &[i32]) -> savvy::Result<H> {
+    private_clear();
     let fun = f.get();
     let ints = ints.to_vec();
     let p = ints.as_ptr();
@@ -197,7 +180,33 @@ fn same_bytes(c: SEXP, want: &[u8]) -> bool {
     }
 }
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+
+/// Hashes an address with one multiply (the private set is asked on every column
+/// write and list update; SipHash's DoS resistance buys nothing for pointers).
+#[derive(Default)]
+struct PtrHasher(u64);
+impl std::hash::Hasher for PtrHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.0 = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn finish(&self) -> u64 {
+        // the high bits are the well mixed ones; hashbrown reads both ends
+        self.0.rotate_left(26)
+    }
+}
+type PtrSet = HashSet<usize, std::hash::BuildHasherDefault<PtrHasher>>;
+
+struct PrivateTable {
+    active: bool,
+    set: PtrSet,
+}
 
 thread_local! {
     /// True during `RunLoop::run` while every vector in `state` (`groups`,
@@ -206,6 +215,446 @@ thread_local! {
     /// Pointer to the active `RunLoop`'s pre-interned `CHARSXP`/`SYMSXP` table
     /// during `RunLoop::run` (guarded by `SymGuard` for re-entrancy & unwind safety).
     static ACTIVE_SYMS: Cell<*const PreInterned> = const { Cell::new(std::ptr::null()) };
+    /// Addresses of unexposed `cur_st` / `groups` / group frame `VECSXP`s and bare
+    /// atomic group column / tick `SEXP`s allocated during the active `RunLoop::run`.
+    static PRIVATE_SEXPS: RefCell<PrivateTable> = RefCell::new(PrivateTable {
+        active: false,
+        set: PtrSet::default(),
+    });
+}
+
+struct PrivateGuard(bool, PtrSet);
+impl PrivateGuard {
+    fn enter() -> Self {
+        PRIVATE_SEXPS.with(|cell| {
+            let mut t = cell.borrow_mut();
+            let prev_active = t.active;
+            let prev_set = std::mem::replace(
+                &mut t.set,
+                PtrSet::with_capacity_and_hasher(64, Default::default()),
+            );
+            t.active = true;
+            Self(prev_active, prev_set)
+        })
+    }
+}
+impl Drop for PrivateGuard {
+    fn drop(&mut self) {
+        PRIVATE_SEXPS.with(|cell| {
+            let mut t = cell.borrow_mut();
+            t.active = self.0;
+            t.set = std::mem::take(&mut self.1);
+        });
+    }
+}
+
+#[inline]
+pub(super) fn private_is_active() -> bool {
+    PRIVATE_SEXPS.with(|cell| cell.borrow().active)
+}
+
+#[inline]
+pub(super) fn private_clear() {
+    PRIVATE_SEXPS.with(|cell| cell.borrow_mut().set.clear());
+}
+
+#[inline]
+pub(super) fn private_contains(s: SEXP) -> bool {
+    PRIVATE_SEXPS.with(|cell| {
+        let t = cell.borrow();
+        t.active && t.set.contains(&(s as usize))
+    })
+}
+
+#[inline]
+pub(super) fn private_insert_list(s: SEXP) {
+    // SAFETY: reading type tag of protected SEXP.
+    if unsafe { rapi::TYPEOF(s) } != VECSXP {
+        return;
+    }
+    PRIVATE_SEXPS.with(|cell| {
+        let mut t = cell.borrow_mut();
+        if t.active {
+            t.set.insert(s as usize);
+        }
+    });
+}
+
+#[inline]
+pub(super) fn private_insert_atomic(s: SEXP) {
+    // SAFETY: reading type tag of protected SEXP.
+    if !matches!(
+        unsafe { rapi::TYPEOF(s) },
+        rapi::REALSXP | INTSXP | rapi::LGLSXP | STRSXP
+    ) {
+        return;
+    }
+    PRIVATE_SEXPS.with(|cell| {
+        let mut t = cell.borrow_mut();
+        if t.active {
+            t.set.insert(s as usize);
+        }
+    });
+}
+
+#[inline]
+pub(super) fn private_remove(s: SEXP) {
+    PRIVATE_SEXPS.with(|cell| {
+        cell.borrow_mut().set.remove(&(s as usize));
+    });
+}
+
+/// `s` and, for a list, its elements leave the private set (they are about to be
+/// held somewhere besides the state).
+fn private_remove_tree(s: SEXP) {
+    private_remove(s);
+    // SAFETY: reading the type tag of a protected SEXP.
+    if unsafe { rapi::TYPEOF(s) } == VECSXP {
+        for k in 0..len(s) {
+            private_remove(elt(s, k));
+        }
+    }
+}
+
+fn private_remove_replaced(old: SEXP, new_v: SEXP) {
+    if old == new_v {
+        return;
+    }
+    private_remove(old);
+    // SAFETY: reading type tags and elements of protected VECSXP containers.
+    if unsafe { rapi::TYPEOF(old) == VECSXP && rapi::TYPEOF(new_v) == VECSXP } {
+        let on = len(old);
+        let nn = len(new_v);
+        for k in 0..on {
+            let child = elt(old, k);
+            let still_present = (0..nn).any(|q| elt(new_v, q) == child);
+            if !still_present {
+                private_remove(child);
+            }
+        }
+    }
+}
+
+/// Register a newly allocated group frame and its bare numeric/logical columns
+/// into `PrivateSexps` at commit time.
+pub(super) fn register_group_frame(frame: SEXP) {
+    if !private_is_active() {
+        return;
+    }
+    private_insert_list(frame);
+    for j in 0..len(frame) {
+        private_insert_atomic(elt(frame, j));
+    }
+}
+
+/// Check whether `c` is a private bare atomic column that can be overwritten
+/// in-place by `val` over `active_rows` / `mask` / `0..n` without changing R type.
+pub(super) fn can_write_in_place(
+    c: SEXP,
+    val: &Vals<'_>,
+    active_rows: Option<&[usize]>,
+    mask: Option<&[bool]>,
+    n: usize,
+) -> savvy::Result<bool> {
+    if !private_contains(c) || len(c) != n || !st_all_bare(&[c])? {
+        return Ok(false);
+    }
+    // SAFETY: reading type tag of protected SEXP `c`.
+    let tp = unsafe { rapi::TYPEOF(c) };
+    let partial = active_rows.is_some() || mask.is_some();
+    let compat = if partial {
+        match tp {
+            rapi::REALSXP => matches!(val, Vals::Dbl(_) | Vals::Int(_) | Vals::Lgl(_)),
+            INTSXP => matches!(val, Vals::Int(_) | Vals::Lgl(_)),
+            rapi::LGLSXP => matches!(val, Vals::Lgl(_)),
+            STRSXP => matches!(val, Vals::Str(_)),
+            _ => false,
+        }
+    } else {
+        match tp {
+            rapi::REALSXP => matches!(val, Vals::Dbl(_)),
+            INTSXP => matches!(val, Vals::Int(_)),
+            rapi::LGLSXP => matches!(val, Vals::Lgl(_)),
+            STRSXP => matches!(val, Vals::Str(_)),
+            _ => false,
+        }
+    };
+    if !compat {
+        return Ok(false);
+    }
+    let vlen = val.len();
+    Ok(if let Some(rows) = active_rows {
+        vlen == 1 || vlen == rows.len()
+    } else if let Some(m) = mask {
+        m.len() == n && (vlen == 1 || vlen == n)
+    } else {
+        vlen == 1 || vlen == n
+    })
+}
+
+/// Overwrite an existing private bare atomic column `c` in-place when its type
+/// matches `val` (or widens `Int`/`Lgl` -> `REALSXP` without changing rank),
+/// writing only `active_rows` or `mask` rows when given, or all `0..n`.
+pub(super) fn write_col_in_place(
+    c: SEXP,
+    val: &Vals<'_>,
+    active_rows: Option<&[usize]>,
+    mask: Option<&[bool]>,
+    n: usize,
+) -> savvy::Result<bool> {
+    use tidyabm_core::sample::NA_INT;
+    if !can_write_in_place(c, val, active_rows, mask, n)? {
+        return Ok(false);
+    }
+    // SAFETY: reading type tag of protected SEXP `c`.
+    let tp = unsafe { rapi::TYPEOF(c) };
+
+    match (tp, val) {
+        (rapi::REALSXP, Vals::Dbl(src)) => {
+            // SAFETY: `c` is private (unshared in `cur_st`), `REALSXP` of length `n`,
+            // main thread; `rows` / `mask` indices are verified `< n`.
+            unsafe {
+                let dst = rapi::DATAPTR_OR_NULL(c) as *mut f64;
+                if let Some(rows) = active_rows {
+                    if src.len() == 1 {
+                        let s0 = src[0];
+                        for &r in rows {
+                            *dst.add(r) = s0;
+                        }
+                    } else {
+                        for (q, &r) in rows.iter().enumerate() {
+                            *dst.add(r) = src[q];
+                        }
+                    }
+                } else if let Some(m) = mask {
+                    if src.len() == 1 {
+                        let s0 = src[0];
+                        for (i, &b) in m.iter().enumerate() {
+                            if b {
+                                *dst.add(i) = s0;
+                            }
+                        }
+                    } else {
+                        for (i, &b) in m.iter().enumerate() {
+                            if b {
+                                *dst.add(i) = src[i];
+                            }
+                        }
+                    }
+                } else if src.len() == 1 {
+                    std::slice::from_raw_parts_mut(dst, n).fill(src[0]);
+                } else if src.as_ptr() != dst {
+                    std::ptr::copy_nonoverlapping(src.as_ptr(), dst, n);
+                }
+            }
+        }
+        (rapi::REALSXP, Vals::Int(src) | Vals::Lgl(src)) => {
+            // SAFETY: reading static `R_NaReal`; `c` is private `REALSXP` of len `n`.
+            unsafe {
+                let na_real = rapi::R_NaReal;
+                let dst = rapi::DATAPTR_OR_NULL(c) as *mut f64;
+                let cvt = |x: i32| if x == NA_INT { na_real } else { f64::from(x) };
+                if let Some(rows) = active_rows {
+                    if src.len() == 1 {
+                        let s0 = cvt(src[0]);
+                        for &r in rows {
+                            *dst.add(r) = s0;
+                        }
+                    } else {
+                        for (q, &r) in rows.iter().enumerate() {
+                            *dst.add(r) = cvt(src[q]);
+                        }
+                    }
+                } else if let Some(m) = mask {
+                    if src.len() == 1 {
+                        let s0 = cvt(src[0]);
+                        for (i, &b) in m.iter().enumerate() {
+                            if b {
+                                *dst.add(i) = s0;
+                            }
+                        }
+                    } else {
+                        for (i, &b) in m.iter().enumerate() {
+                            if b {
+                                *dst.add(i) = cvt(src[i]);
+                            }
+                        }
+                    }
+                } else if src.len() == 1 {
+                    std::slice::from_raw_parts_mut(dst, n).fill(cvt(src[0]));
+                } else {
+                    for (i, &x) in src.iter().enumerate() {
+                        *dst.add(i) = cvt(x);
+                    }
+                }
+            }
+        }
+        (INTSXP | rapi::LGLSXP, Vals::Int(src) | Vals::Lgl(src)) => {
+            // SAFETY: `c` is private `INTSXP`/`LGLSXP` of len `n`, main thread.
+            unsafe {
+                let dst = rapi::DATAPTR_OR_NULL(c) as *mut i32;
+                if let Some(rows) = active_rows {
+                    if src.len() == 1 {
+                        let s0 = src[0];
+                        for &r in rows {
+                            *dst.add(r) = s0;
+                        }
+                    } else {
+                        for (q, &r) in rows.iter().enumerate() {
+                            *dst.add(r) = src[q];
+                        }
+                    }
+                } else if let Some(m) = mask {
+                    if src.len() == 1 {
+                        let s0 = src[0];
+                        for (i, &b) in m.iter().enumerate() {
+                            if b {
+                                *dst.add(i) = s0;
+                            }
+                        }
+                    } else {
+                        for (i, &b) in m.iter().enumerate() {
+                            if b {
+                                *dst.add(i) = src[i];
+                            }
+                        }
+                    }
+                } else if src.len() == 1 {
+                    std::slice::from_raw_parts_mut(dst, n).fill(src[0]);
+                } else if src.as_ptr() != dst {
+                    std::ptr::copy_nonoverlapping(src.as_ptr(), dst, n);
+                }
+            }
+        }
+        (STRSXP, Vals::Str(src)) => {
+            // `SET_STRING_ELT` (R's write barrier) only where the string changes
+            let cur = store::chars_of(c)?.as_ptr();
+            let put = |i: usize, v: usize| {
+                // SAFETY: `c` is a private `STRSXP` of length `n` and `i < n` (rows /
+                // mask indices are verified), so `cur.add(i)` is inside its data, which
+                // does not move; `v` is the address of a `CHARSXP` kept alive by the
+                // vector or program it was read from; neither call allocates, so
+                // nothing is collected between the read and the write.
+                unsafe {
+                    if *cur.add(i) as usize != v {
+                        rapi::SET_STRING_ELT(c, i as isize, v as SEXP);
+                    }
+                }
+            };
+            let at = |q: usize| if src.len() == 1 { src[0] } else { src[q] };
+            if let Some(rows) = active_rows {
+                for (q, &r) in rows.iter().enumerate() {
+                    put(r, at(q));
+                }
+            } else if let Some(m) = mask {
+                for (i, &b) in m.iter().enumerate() {
+                    if b {
+                        put(i, at(i));
+                    }
+                }
+            } else {
+                for i in 0..n {
+                    put(i, at(i));
+                }
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Can the private bare atomic column `c` of `n` rows take sparse writes
+/// ([`write_rows_in_place`]) of values of its own type?
+pub(super) fn can_write_sparse(c: SEXP, n: usize) -> savvy::Result<bool> {
+    Ok(private_contains(c) && len(c) == n && st_all_bare(&[c])?)
+}
+
+/// Set the rows `rows` of the private column `c` (already checked by
+/// [`can_write_sparse`], of the type of `vals`) to `vals`; with `active` the rows are
+/// positions in it, with `mask` the rows it excludes are skipped.
+pub(super) fn write_rows_in_place(
+    c: SEXP,
+    rows: &[u32],
+    vals: &Vals<'_>,
+    active: Option<&[usize]>,
+    mask: Option<&[bool]>,
+) -> savvy::Result<bool> {
+    // SAFETY: reading type tag of protected SEXP `c`.
+    let tp = unsafe { rapi::TYPEOF(c) };
+    let n = len(c);
+    let row_of = |q: u32| -> Option<usize> {
+        let q = q as usize;
+        let r = match active {
+            Some(a) => *a.get(q)?,
+            None => q,
+        };
+        if r >= n || mask.is_some_and(|m| !m[r]) {
+            return None;
+        }
+        Some(r)
+    };
+    match (tp, vals) {
+        (rapi::REALSXP, Vals::Dbl(v)) if v.len() == rows.len() => {
+            // SAFETY: `c` is a private REALSXP of `n` rows, main thread; `row_of`
+            // gives rows below `n`.
+            unsafe {
+                let dst = rapi::DATAPTR_OR_NULL(c) as *mut f64;
+                for (&q, &x) in rows.iter().zip(v.iter()) {
+                    if let Some(r) = row_of(q) {
+                        *dst.add(r) = x;
+                    }
+                }
+            }
+        }
+        (INTSXP | rapi::LGLSXP, Vals::Int(v) | Vals::Lgl(v)) if v.len() == rows.len() => {
+            // SAFETY: as above for an INTSXP/LGLSXP.
+            unsafe {
+                let dst = rapi::DATAPTR_OR_NULL(c) as *mut i32;
+                for (&q, &x) in rows.iter().zip(v.iter()) {
+                    if let Some(r) = row_of(q) {
+                        *dst.add(r) = x;
+                    }
+                }
+            }
+        }
+        (STRSXP, Vals::Str(v)) if v.len() == rows.len() => {
+            for (&q, &x) in rows.iter().zip(v.iter()) {
+                if let Some(r) = row_of(q) {
+                    // SAFETY: `c` is a private STRSXP of `n` rows and `r < n`; `x` is
+                    // the address of a CHARSXP kept alive by the vector or program it
+                    // was read from; the call is the write barrier for the store.
+                    unsafe { rapi::SET_STRING_ELT(c, r as isize, x as SEXP) };
+                }
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Commit a full-length column `val` under name `target` into group `g`,
+/// mutating an existing private column in-place when possible or allocating a
+/// fresh vector and registering it + the updated group frame in `PrivateSexps`.
+/// Returns `Ok(None)` when `g` did not change (`c` was updated in-place).
+pub(super) fn commit_group_col(
+    g: SEXP,
+    target: SEXP,
+    val: &Vals<'_>,
+    n: usize,
+) -> savvy::Result<Option<H>> {
+    let gn = names_of(g)?;
+    if let Some(j) = find(gn, target) {
+        if write_col_in_place(elt(g, j), val, None, None, n)? {
+            return Ok(None);
+        }
+    }
+    let mut hold = OwnedListSexp::new(1, false)?;
+    hold.set_value(0, expr::to_r(val, n)?)?;
+    let col_sexp = elt(hold.inner(), 0);
+    let g2 = set_named(g, target, col_sexp)?;
+    private_insert_atomic(col_sexp);
+    private_insert_list(g2.get());
+    Ok(Some(g2))
 }
 
 struct PreInterned {
@@ -474,14 +923,26 @@ fn state_is_all_bare(st: SEXP) -> savvy::Result<bool> {
     all_bare(&check)
 }
 
-/// A shallow copy of list `x` with element `i` set to `v`; `i == length(x)`
+/// A shallow copy of list `x` with element `i` set to `v` (or in-place
+/// `SET_VECTOR_ELT` when `x` is private and `i < length(x)`); `i == length(x)`
 /// appends `v` named `nm` (a `CHARSXP`), as `x[[nm]] <- v` does.
 fn with_elt(x: SEXP, i: usize, v: SEXP, nm: SEXP) -> savvy::Result<H> {
+    let n = len(x);
+    if i < n && private_contains(x) {
+        let old = elt(x, i);
+        if old != v {
+            private_remove_replaced(old, v);
+            // SAFETY: main thread; `x` is private (unshared in `cur_st`), `i < n`,
+            // `v` is protected by the caller.
+            unsafe { rapi::SET_VECTOR_ELT(x, i as isize, v) };
+        }
+        return keep(x);
+    }
+    let was_priv = private_contains(x);
     // SAFETY: main thread; `x`, `v`, `nm` protected by the caller; the new list
     // and names are protected while filled; indices stay within the lengths.
-    unsafe {
+    let y = unsafe {
         build(move || {
-            let n = rapi::Rf_xlength(x) as usize;
             let m = if i == n { n + 1 } else { n };
             let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, m as isize));
             for k in 0..n {
@@ -508,7 +969,12 @@ fn with_elt(x: SEXP, i: usize, v: SEXP, nm: SEXP) -> savvy::Result<H> {
             rapi::Rf_unprotect(1);
             y
         })
+    }?;
+    if was_priv {
+        private_remove(x);
+        private_insert_list(y.get());
     }
+    Ok(y)
 }
 
 /// `x[[nm]] <- v` on a shallow copy: replaced when the name is there, else
@@ -523,9 +989,10 @@ fn without(x: SEXP, name: &[u8]) -> savvy::Result<H> {
     let Some(i) = find_str(x, name)? else {
         return keep(x);
     };
+    let was_priv = private_contains(x);
     // SAFETY: main thread; `x` protected by the caller; the new list and names
     // are protected while filled; indices stay within the lengths.
-    unsafe {
+    let y = unsafe {
         build(move || {
             let n = rapi::Rf_xlength(x) as usize;
             let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, n as isize - 1));
@@ -545,15 +1012,38 @@ fn without(x: SEXP, name: &[u8]) -> savvy::Result<H> {
             rapi::Rf_unprotect(2);
             y
         })
+    }?;
+    if was_priv {
+        private_remove(elt(x, i));
+        private_remove(x);
+        private_insert_list(y.get());
     }
+    Ok(y)
 }
 
-/// `x$tick <- t` on a shallow copy (using `tick_idx` directly when known).
+/// `x$tick <- t` on a shallow copy, or in-place when `x` (and its scalar tick)
+/// are private in `RunLoop`.
 fn set_tick(x: SEXP, tick_idx: Option<usize>, t: i32) -> savvy::Result<H> {
     if let Some(ti) = tick_idx {
+        if private_contains(x) {
+            let ts = elt(x, ti);
+            // SAFETY: reading type tag of protected element `ts`.
+            if private_contains(ts) && unsafe { rapi::TYPEOF(ts) } == INTSXP && len(ts) == 1 {
+                // SAFETY: `ts` is private (unshared in `cur_st`), `INTSXP` len 1, main thread.
+                unsafe { *(rapi::DATAPTR_OR_NULL(ts) as *mut i32) = t };
+                return keep(x);
+            }
+            // SAFETY: main thread; scalar tick is kept before writing into `x`.
+            let ts_new = unsafe { build(move || rapi::Rf_ScalarInteger(t)) }?;
+            private_remove(ts);
+            private_insert_atomic(ts_new.get());
+            // SAFETY: `x` is private, `ti < len(x)`, `ts_new` kept.
+            unsafe { rapi::SET_VECTOR_ELT(x, ti as isize, ts_new.get()) };
+            return keep(x);
+        }
         // SAFETY: main thread; `x` is protected by caller, `ti < len(x)`, new list
         // `y` is protected while its scalar tick element is allocated and stored.
-        return unsafe {
+        let y = unsafe {
             build(move || {
                 let n = rapi::Rf_xlength(x) as usize;
                 let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, n as isize));
@@ -565,12 +1055,18 @@ fn set_tick(x: SEXP, tick_idx: Option<usize>, t: i32) -> savvy::Result<H> {
                 rapi::Rf_unprotect(1);
                 y
             })
-        };
+        }?;
+        private_insert_list(y.get());
+        private_insert_atomic(elt(y.get(), ti));
+        return Ok(y);
     }
     // SAFETY: main thread; the scalar is kept before anything else allocates.
     let v = unsafe { build(move || rapi::Rf_ScalarInteger(t)) }?;
     let nm = cached_char(|s| s.tick_ch.get(), c"tick")?;
-    set_named(x, nm.get(), v.get())
+    let y = set_named(x, nm.get(), v.get())?;
+    private_insert_list(y.get());
+    private_insert_atomic(v.get());
+    Ok(y)
 }
 
 /// Replace `miss` entries of `val` with `def` (casting to vctrs common type),
@@ -812,9 +1308,11 @@ struct GroupPlan {
     /// a birth step's program: 0 `when`, 1 `times`, 2 `cost`, 3 `inherit`; 4 a
     /// sequential step's `.order`
     part: u8,
-    /// a sequential step (FR8): per rule, the input its value replaces for the
+    /// a sequential step: per rule, the input its value replaces for the
     /// rules after it (-1 none)
     wslot: Vec<i32>,
+    /// `when` condition simplified to `!is.na(.partner)`
+    when_partner: bool,
 }
 
 /// The R closures of a step whose rules R and Rust share (`rl_rule_fns()`).
@@ -884,7 +1382,7 @@ struct Plan {
     _desc: H,
 }
 
-/// A relation read or write referenced by an `abm_sequential()` step (FR15b).
+/// A relation read or write referenced by an `abm_sequential()` step.
 struct SeqRel {
     name: SEXP,
     rel: SEXP,
@@ -1011,12 +1509,12 @@ struct MovePlan {
     x: SEXP,
     y: SEXP,
     ncell: i32,
-    /// `direction =` (FR13) or `axes_only` (FR14): the lattice's `dir_nb` (or `NULL`)
+    /// `direction =` or `axes_only`: the lattice's `dir_nb` (or `NULL`)
     dir: SEXP,
-    /// `range` (>= 1) and `axes_only` (FR14)
+    /// `range` (>= 1) and `axes_only`
     range: usize,
     axes: bool,
-    /// `uphill` (1), `downhill` (-1), or none (0) (FR14)
+    /// `uphill` (1), `downhill` (-1), or none (0)
     grad: i32,
     /// the lattice's wired group name (for gradient moves)
     on: Option<SEXP>,
@@ -1029,7 +1527,7 @@ struct MovePlan {
 }
 
 /// A network `abm_neighbours()` step evaluated over the `(focal, neighbour)`
-/// view (FR14: `own_<col>`, edge-draw columns, `na.rm`, mixed aggregates).
+/// view (`own_<col>`, edge-draw columns, `na.rm`, mixed aggregates).
 struct NbvPlan {
     /// per rule: 0 `n()`, 1 `sum`, 2 `mean`, 3 `any`, 4 `all`
     fns: Vec<u8>,
@@ -1047,12 +1545,12 @@ struct NbvPlan {
 }
 
 /// A network `abm_neighbours()` step whose rules are `sum()`/`mean()` of bare
-/// double columns (the shapes P4's `rk_neighbours()` folded in Rust), with the
+/// double columns, with the
 /// neighbour index and `state$nb_cache` that R builds for these edges and this
 /// many agents.
 struct NbPlan {
     mean: Vec<bool>,
-    /// per rule 0 `sum`/`mean`, 1 `any`, 2 `all` (FR13), and `na.rm`
+    /// per rule 0 `sum`/`mean`, 1 `any`, 2 `all`, and `na.rm`
     anyall: Vec<i32>,
     narm: Vec<bool>,
     targets: Vec<SEXP>,
@@ -1268,13 +1766,24 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
                 Some(b"inherit") => 3,
                 Some(b"order") => 4,
                 Some(b"when") if kind != 9 => 5,
-                Some(b"range") => 6,
+                Some(b"range") | Some(b"rng_unif") => 6,
                 _ => 0,
             },
             None => 0,
         };
+        let when_partner = match find_str(g, b"when_partner")? {
+            Some(i) => {
+                let v = elt(g, i);
+                // SAFETY: reading a type tag, then a logical of length 1.
+                let ok = unsafe { rapi::TYPEOF(v) } == rapi::LGLSXP && len(v) == 1;
+                // SAFETY: as above.
+                ok && unsafe { *rapi::LOGICAL_RO(v) } == 1
+            }
+            None => false,
+        };
         groups.push(GroupPlan {
             wslot: ints(b"wslot")?,
+            when_partner,
             part,
             rew,
             mcols,
@@ -1897,8 +2406,11 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
     } else {
         None
     };
-    // attaching newborns draws, and so does drawing templates
-    let draws = draws || attach.is_some() || count.is_some();
+    // attaching newborns draws, and so does drawing templates or statically-false rng_unif burn
+    let draws = draws
+        || attach.is_some()
+        || count.is_some()
+        || (kind == 9 && groups.iter().any(|g| g.part == 6));
     let death = if kind == 8 {
         let x = field(d, b"death")?;
         let v = field(x, b"prune")?;
@@ -2364,7 +2876,17 @@ pub(super) struct NativeMatch {
     pub gid: Vec<i32>,
     pub cost: Option<Vec<f64>>,
     pub size: i32,
-    pub index: IdIndex,
+    /// built on first use: models that read only `agent_mrow` never pay for it
+    pub index: std::cell::OnceCell<IdIndex>,
+    /// the population the match ran on (consecutive ids only, else empty) ...
+    pub agent_ids: Vec<i32>,
+    /// ... and each of its agents' first match row (`NO_ROW` if unmatched)
+    pub agent_mrow: Vec<u32>,
+    /// each agent's partner's row among the agents (`NO_ROW` if none); empty unless
+    /// the pairing wrote it
+    pub agent_prow: Vec<u32>,
+    /// every agent has a match row with a group id
+    pub agent_placed: bool,
     pub r_obj: Option<H>,
 }
 
@@ -2405,18 +2927,29 @@ impl NativeMatch {
 }
 
 pub(super) enum MatchIndex<'a> {
-    Borrowed(&'a IdIndex),
+    Lazy(&'a std::cell::OnceCell<IdIndex>, &'a [i32]),
     Owned(IdIndex),
 }
 
 impl MatchIndex<'_> {
+    /// First match row of each id (`NO_ROW` if absent), one variant match for all.
+    pub(super) fn rows_of(&self, ids: &[i32]) -> Vec<u32> {
+        match self {
+            MatchIndex::Lazy(cell, m) => cell.get_or_init(|| IdIndex::new(m)).rows_of(ids),
+            MatchIndex::Owned(ix) => ix.rows_of(ids),
+        }
+    }
+
+    #[inline]
     pub(super) fn get(&self, id: i32) -> Option<usize> {
         match self {
-            MatchIndex::Borrowed(ix) => ix.get(id),
+            MatchIndex::Lazy(cell, ids) => cell.get_or_init(|| IdIndex::new(ids)).get(id),
             MatchIndex::Owned(ix) => ix.get(id),
         }
     }
 }
+
+pub(super) type AgentRows<'a> = (&'a [i32], &'a [u32], bool, &'a [u32]);
 
 /// Borrowed view over a standing match (`&NativeMatch` or R's `state$match`).
 pub(super) struct MatchView<'a> {
@@ -2427,6 +2960,9 @@ pub(super) struct MatchView<'a> {
     pub cost: Option<&'a [f64]>,
     pub size: i32,
     pub index: MatchIndex<'a>,
+    /// `(agent ids, first match row of each, all placed, partner's agent row)` when the
+    /// match recorded them (the last is empty when the pairing did not write it)
+    pub agent: Option<AgentRows<'a>>,
 }
 
 /// Read the standing match from `cur_match` if present, else from `st$match`.
@@ -2444,7 +2980,8 @@ pub(super) fn read_match_view<'a>(
             gid: &nm.gid,
             cost: nm.cost.as_deref(),
             size: nm.size,
-            index: MatchIndex::Borrowed(&nm.index),
+            index: MatchIndex::Lazy(&nm.index, &nm.id),
+            agent: Some((&nm.agent_ids, &nm.agent_mrow, nm.agent_placed, &nm.agent_prow)),
         })));
     }
     let Some(mi) = find_str(st, b"match")? else {
@@ -2506,7 +3043,77 @@ pub(super) fn read_match_view<'a>(
         cost: mcost,
         size,
         index: MatchIndex::Owned(IdIndex::new(mid)),
+        agent: None,
     })))
+}
+
+/// Build a length-`n` boolean mask of rows in `g` that have a non-NA `.partner`
+/// (and, if `require_gid`, a non-NA `.group_id`) in `mv`, plus the hit count.
+/// Returns `Ok(None)` if `g` has no integer `.id` column of length `n`.
+pub(super) fn partner_active_mask(
+    g: SEXP,
+    n: usize,
+    mv_opt: Option<&MatchView<'_>>,
+    cur_match_is_some: bool,
+    require_gid: bool,
+) -> savvy::Result<Option<(Vec<bool>, usize)>> {
+    use tidyabm_core::sample::NA_INT;
+    if n == 0 {
+        return Ok(Some((Vec::new(), 0)));
+    }
+    let Some(mv) = mv_opt else {
+        return Ok(Some((Vec::new(), 0)));
+    };
+    if mv.id.is_empty() || mv.size != 2 {
+        return Ok(Some((Vec::new(), 0)));
+    }
+    let Some(ii) = find_str(g, b".id")? else {
+        return Ok(None);
+    };
+    let Some(ids) = store::numbers_of::<i32>(elt(g, ii), INTSXP)? else {
+        return Ok(None);
+    };
+    if ids.len() != n {
+        return Ok(None);
+    }
+    let mut comb = vec![false; n];
+    let mut hits = 0usize;
+    let id0 = ids[0];
+    let contiguous = id0 != NA_INT
+        && i64::from(id0) + (n as i64 - 1) <= i64::from(i32::MAX)
+        && ids[n - 1] == id0 + (n as i32 - 1)
+        && ids.iter().enumerate().all(|(i, &id)| id == id0 + i as i32);
+    let trust_all = cur_match_is_some && mv.size == 2;
+    if contiguous {
+        let id_end = id0 + (n as i32 - 1);
+        for (r, &mid) in mv.id.iter().enumerate() {
+            if mid >= id0
+                && mid <= id_end
+                && (trust_all || (mv.partner[r] != NA_INT && (!require_gid || mv.gid[r] != NA_INT)))
+            {
+                let idx = (mid - id0) as usize;
+                if !comb[idx] {
+                    comb[idx] = true;
+                    hits += 1;
+                }
+            }
+        }
+    } else {
+        let rows: std::borrow::Cow<[u32]> = match mv.agent {
+            Some((ai, am, _, _)) if ai == ids => std::borrow::Cow::Borrowed(am),
+            _ => std::borrow::Cow::Owned(mv.index.rows_of(ids)),
+        };
+        for (c, &r) in comb.iter_mut().zip(rows.iter()) {
+            let r = r as usize;
+            if r != NO_ROW as usize
+                && (trust_all || (mv.partner[r] != NA_INT && (!require_gid || mv.gid[r] != NA_INT)))
+            {
+                *c = true;
+                hits += 1;
+            }
+        }
+    }
+    Ok(Some((comb, hits)))
 }
 
 /// The columns `augment_group()` / `attach_cell_columns()` add to group `g`, in
@@ -2531,7 +3138,7 @@ fn match_inputs_rel(
     rels: &[SeqRel],
     rels_ov: Option<SEXP>,
     mv: Option<&MatchView<'_>>,
-    match_rows: Option<&[Option<usize>]>,
+    match_rows: Option<&[u32]>,
 ) -> savvy::Result<Option<Vec<Vals<'static>>>> {
     let Some(gi) = find_str(g, b".id")? else {
         return Ok(None);
@@ -2617,7 +3224,7 @@ fn match_inputs_with_cells(
     rels: &[SeqRel],
     rels_ov: Option<SEXP>,
     mv_arg: Option<&MatchView<'_>>,
-    match_rows: Option<&[Option<usize>]>,
+    match_rows: Option<&[u32]>,
 ) -> savvy::Result<Option<Vec<Vals<'static>>>> {
     use std::borrow::Cow;
     use tidyabm_core::sample::NA_INT;
@@ -2638,19 +3245,20 @@ fn match_inputs_with_cells(
         None
     };
     let match_data = if let Some(mv) = mv {
-        let idx: Cow<'_, [Option<usize>]> = match match_rows {
+        let idx: Cow<'_, [u32]> = match match_rows {
             Some(mr) => Cow::Borrowed(mr),
-            None => Cow::Owned(gids.iter().map(|&id| mv.index.get(id)).collect()),
+            None => match mv.agent {
+                Some((ai, am, _, _)) if ai == gids => Cow::Borrowed(am),
+                _ => Cow::Owned(mv.index.rows_of(gids)),
+            },
         };
-        let needs_partner = names.iter().any(|&b| {
-            b == b".partner"
-                || b.starts_with(b"partner_")
-                || rels.iter().any(|r| bytes(r.name) == b)
-        });
+        let needs_partner = names
+            .iter()
+            .any(|&b| b == b".partner" || rels.iter().any(|r| bytes(r.name) == b));
         let partner: Option<Vec<i32>> = if needs_partner {
             Some(
                 idx.iter()
-                    .map(|r| r.map_or(NA_INT, |r| mv.partner[r]))
+                    .map(|&r| if r == NO_ROW { NA_INT } else { mv.partner[r as usize] })
                     .collect(),
             )
         } else {
@@ -2662,7 +3270,10 @@ fn match_inputs_with_cells(
     };
     let mut out = Vec::with_capacity(names.len());
     // the stacked population, built once if a partner column is read
-    let mut stack: Option<(Vec<usize>, IdIndex)> = None;
+    let mut stack: Option<(Vec<usize>, Option<IdIndex>)> = None;
+    // agent row -> the partner's row in the stacked population, shared by every
+    // `partner_*` column
+    let mut rows_p: Option<Cow<'_, [u32]>> = None;
     for &b in names {
         if let Some(ccol) = b.strip_prefix(b"cell_") {
             let Some(cs) = cells else {
@@ -2764,20 +3375,20 @@ fn match_inputs_with_cells(
             )),
             b".group_id" => Vals::Int(Cow::Owned(
                 idx.iter()
-                    .map(|r| r.map_or(NA_INT, |r| mv.gid[r]))
+                    .map(|&r| if r == NO_ROW { NA_INT } else { mv.gid[r as usize] })
                     .collect(),
             )),
             b".role" => Vals::Str(Cow::Owned(if mv.role.is_empty() {
                 vec![na_str; gids.len()]
             } else {
                 idx.iter()
-                    .map(|r| r.map_or(na_str, |r| mv.role[r] as usize))
+                    .map(|&r| if r == NO_ROW { na_str } else { mv.role[r as usize] as usize })
                     .collect()
             })),
             b".cost" => Vals::Dbl(Cow::Owned(
                 idx.iter()
-                    .map(|r| match (r, mv.cost) {
-                        (Some(r), Some(mc)) => mc[*r],
+                    .map(|&r| match (r, mv.cost) {
+                        (r, Some(mc)) if r != NO_ROW => mc[r as usize],
                         _ => na_real,
                     })
                     .collect(),
@@ -2789,7 +3400,6 @@ fn match_inputs_with_cells(
                 if mv.size != 2 {
                     return Ok(None);
                 }
-                let partner = partner_opt.as_ref().ok_or_else(|| bad("partner"))?;
                 if stack.is_none() {
                     let sizes: Vec<usize> = (0..len(groups))
                         .map(|k| rows(elt(groups, k)).unwrap_or(0))
@@ -2797,29 +3407,55 @@ fn match_inputs_with_cells(
                     let Some(Vals::Int(all)) = stacked_col_named(groups, b".id", &sizes)? else {
                         return Ok(None);
                     };
-                    stack = Some((sizes, IdIndex::new(&all)));
+                    // the pairing already wrote each agent's partner row when the stack is
+                    // the population it matched
+                    let same = mv.agent.is_some_and(|a| a.0 == gids && !a.3.is_empty() && a.0 == &all[..]);
+                    stack = Some((sizes, (!same).then(|| IdIndex::new(&all))));
                 }
                 let (sizes, at) = stack.as_ref().ok_or_else(|| bad("stack"))?;
                 let Some(v) = stacked_col_named(groups, c, sizes)? else {
                     return Ok(None);
                 };
                 // combined[[col]][match(partner, combined$.id)]
-                let rows_p: Vec<Option<usize>> = partner
-                    .iter()
-                    .map(|p| if *p == NA_INT { None } else { at.get(*p) })
-                    .collect();
+                let rows_p = rows_p.get_or_insert_with(|| {
+                    let part = |r: u32| if r == NO_ROW { NA_INT } else { mv.partner[r as usize] };
+                    match (at, mv.agent) {
+                        (None, Some(a)) => Cow::Borrowed(a.3),
+                        (None, None) => unreachable!("stack without an index needs the agent arrays"),
+                        (Some(IdIndex::Shift { min, len }), _) => {
+                            let (min, len) = (*min, *len);
+                            // a wrapped difference (NA included) is >= len: see `IdIndex::new`
+                            Cow::Owned(
+                                idx.iter()
+                                    .map(|&r| {
+                                        let a = part(r).wrapping_sub(min) as u32 as usize;
+                                        if a < len { a as u32 } else { NO_ROW }
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        (Some(at), _) => Cow::Owned(
+                            idx.iter()
+                                .map(|&r| match part(r) {
+                                    NA_INT => NO_ROW,
+                                    p => at.get(p).map_or(NO_ROW, |r| r as u32),
+                                })
+                                .collect(),
+                        ),
+                    }
+                });
                 match &v {
                     Vals::Dbl(x) => Vals::Dbl(Cow::Owned(
-                        rows_p.iter().map(|r| r.map_or(na_real, |r| x[r])).collect(),
+                        rows_p.iter().map(|&r| if r == NO_ROW { na_real } else { x[r as usize] }).collect(),
                     )),
                     Vals::Int(x) => Vals::Int(Cow::Owned(
-                        rows_p.iter().map(|r| r.map_or(NA_INT, |r| x[r])).collect(),
+                        rows_p.iter().map(|&r| if r == NO_ROW { NA_INT } else { x[r as usize] }).collect(),
                     )),
                     Vals::Lgl(x) => Vals::Lgl(Cow::Owned(
-                        rows_p.iter().map(|r| r.map_or(NA_INT, |r| x[r])).collect(),
+                        rows_p.iter().map(|&r| if r == NO_ROW { NA_INT } else { x[r as usize] }).collect(),
                     )),
                     Vals::Str(x) => Vals::Str(Cow::Owned(
-                        rows_p.iter().map(|r| r.map_or(na_str, |r| x[r])).collect(),
+                        rows_p.iter().map(|&r| if r == NO_ROW { na_str } else { x[r as usize] }).collect(),
                     )),
                 }
             }
@@ -2946,14 +3582,23 @@ fn stacked_col_named<'a>(
 /// (and only `NA`) false. `None` for anything not logical.
 fn condition(v: &Vals, n: usize) -> Option<Vec<bool>> {
     let Vals::Lgl(x) = v else { return None };
-    if x.len() != 1 && x.len() != n {
-        return None;
+    match x.len() {
+        1 => Some(vec![x[0] == 1; n]),
+        l if l == n => Some(x.iter().map(|&v| v == 1).collect()),
+        _ => None,
     }
-    Some(
-        (0..n)
-            .map(|i| x[if x.len() == 1 { 0 } else { i }] == 1)
-            .collect(),
-    )
+}
+
+/// The positions of the `true`s of `m`.
+pub(super) fn true_rows(m: &[bool]) -> Vec<usize> {
+    let mut out = vec![0usize; m.iter().filter(|&&b| b).count() + 1];
+    let mut k = 0;
+    for (i, &b) in m.iter().enumerate() {
+        out[k] = i;
+        k += usize::from(b);
+    }
+    out.truncate(k);
+    out
 }
 
 /// The sorted values of a side column that `sort(unique())` orders the same in
@@ -3043,7 +3688,7 @@ fn entry_inputs_mv<'a>(
     svals: &Option<H>,
     rows: Option<&[usize]>,
     mv: Option<&MatchView<'_>>,
-    match_rows: Option<&[Option<usize>]>,
+    match_rows: Option<&[u32]>,
 ) -> savvy::Result<Option<Vec<Vals<'a>>>> {
     let cn = names_of(g)?;
     let mut xs = Vec::with_capacity(gp.cols.len() + gp.globs.len());
@@ -3103,9 +3748,18 @@ fn rank(v: &Vals) -> u8 {
     }
 }
 
-/// The first position of each id (`match(id, ids)`): a shifted dense table when
-/// the span is bounded (`<= 4 * len + 256`), else a power-of-2 open-addressed table.
+/// The first position of each id (`match(id, ids)`): arithmetic for consecutive
+/// ids (the usual `1..n`, no table), a shifted dense table when the span is
+/// bounded (`<= 4 * len + 256`), else a power-of-2 open-addressed table.
+/// "No row" in a `Vec<u32>` of row positions.
+pub(super) const NO_ROW: u32 = u32::MAX;
+
 pub(super) enum IdIndex {
+    /// `ids[i] == min + i` for every `i`: unique, so the first position is `id - min`
+    Shift {
+        min: i32,
+        len: usize,
+    },
     Dense {
         min: i32,
         table: Vec<u32>,
@@ -3120,6 +3774,23 @@ pub(super) enum IdIndex {
 impl IdIndex {
     pub(super) fn new(ids: &[i32]) -> IdIndex {
         use tidyabm_core::sample::NA_INT;
+        if let Some(&first) = ids.first() {
+            // one sequential pass; i64 so `first + i` cannot overflow
+            // no wrap-around, so a wrapped match is a real one; branch-free to vectorise
+            let consecutive = first != NA_INT
+                && i64::from(first) + (ids.len() as i64 - 1) <= i64::from(i32::MAX)
+                && ids
+                    .iter()
+                    .enumerate()
+                    .fold(0, |acc, (i, &id)| acc | (id ^ first.wrapping_add(i as i32)))
+                    == 0;
+            if consecutive {
+                return IdIndex::Shift {
+                    min: first,
+                    len: ids.len(),
+                };
+            }
+        }
         let mut min = i32::MAX;
         let mut max = i32::MIN;
         for &id in ids {
@@ -3173,12 +3844,42 @@ impl IdIndex {
             IdIndex::Open { mask, keys, rows }
         }
     }
+    /// `get` of every id as a row (`NO_ROW` if absent), the variant matched once.
+    pub(super) fn rows_of(&self, ids: &[i32]) -> Vec<u32> {
+        use tidyabm_core::sample::NA_INT;
+        match self {
+            IdIndex::Shift { min, len } => ids
+                .iter()
+                .map(|&id| {
+                    // a wrapped difference (NA included) is >= len: see `IdIndex::new`
+                    let a = id.wrapping_sub(*min) as u32 as usize;
+                    if a < *len { a as u32 } else { NO_ROW }
+                })
+                .collect(),
+            IdIndex::Dense { min, table } => ids
+                .iter()
+                .map(|&id| {
+                    if id == NA_INT || id < *min {
+                        return NO_ROW;
+                    }
+                    table.get((i64::from(id) - i64::from(*min)) as usize).copied().unwrap_or(NO_ROW)
+                })
+                .collect(),
+            IdIndex::Open { .. } => ids.iter().map(|&id| self.get(id).map_or(NO_ROW, |r| r as u32)).collect(),
+        }
+    }
+
+    #[inline]
     pub(super) fn get(&self, id: i32) -> Option<usize> {
         use tidyabm_core::sample::NA_INT;
         if id == NA_INT {
             return None;
         }
         match self {
+            IdIndex::Shift { min, len } => {
+                let k = i64::from(id) - i64::from(*min);
+                (0..*len as i64).contains(&k).then_some(k as usize)
+            }
             IdIndex::Dense { min, table } => {
                 if id < *min {
                     return None;
@@ -3438,7 +4139,7 @@ fn exec(plan: &Plan, st: SEXP, cur_match: Option<&NativeMatch>) -> savvy::Result
     }
 }
 
-/// The recorded ticks stacked (FR9b): `pieces[[k]]` is the `state$groups` of tick
+/// The recorded ticks stacked: `pieces[[k]]` is the `state$groups` of tick
 /// `ticks[k]`; the result is the columns `rl_population()` builds from R's own
 /// snapshots (`tick`, `.id`, `.group`, then every other column in order of first
 /// appearance; a column a group lacks is `NA` there), as a named list, or `NULL`
@@ -3508,7 +4209,6 @@ fn stack_ticks(pieces: SEXP, ticks: &[i32]) -> savvy::Result<Option<H>> {
     let mut out = OwnedListSexp::new(k, true)?;
     // SAFETY: reading statics of R's.
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString) };
-    // the tick column
     let tcol = {
         // SAFETY: main thread; the new vector is stored into `out` (protected)
         // before anything else allocates.
@@ -3643,16 +4343,15 @@ enum Slot {
     Ready(Vec<usize>, Box<Plan>),
 }
 
-/// A run driven from Rust. `kinds[i]`: 0 an R step, 1 native `abm_rules`, 2
-/// native `abm_global`, 3 native network `abm_neighbours`. The state is bound as
+/// A run driven from Rust. `kinds[i]`: 0 an R step, a positive native kind (`rl_kind()` in
+/// R/run-loop.R), -1 a block begin, below -1 a block end. The state is bound as
 /// `st` in `ctx`; callbacks (R closures) read it there: `prep(i)` -> descriptor,
 /// `NULL` or `FALSE`; `seg(i, j, restore)` runs steps `i..j` (1-based) on the R
 /// path, after restoring the saved `.Random.seed` when `restore`, and `tick(done,
 /// next)` the book-keeping after tick `done` (0: none) and before tick `next` (0:
 /// none) -- both bind the new state in `ctx` and return it; `tick(-done, 0)` the
 /// R part of a tick closed natively (measures that do not compile, the progress
-/// bar), leaving the state as it is. `rng()` is no longer called: the loop binds
-/// `.Random.seed` as `saved` in `ctx` itself before a native attempt that draws.
+/// bar), leaving the state as it is.
 #[savvy]
 pub struct RunLoop {
     kinds: Vec<i32>,
@@ -3703,6 +4402,7 @@ impl RunLoop {
     /// Step `i` natively, or `None` (declined or not native for this schema).
     /// Bind `x` as the state in the context environment.
     fn put(&self, x: SEXP) -> savvy::Result<()> {
+        private_clear();
         let (sym, env) = (self.st_sym, self.ctx.get());
         // SAFETY: main thread; `x` protected by the caller, `env` kept; defineVar
         // may allocate a binding, hence `protect`.
@@ -3711,6 +4411,7 @@ impl RunLoop {
 
     /// Materialize `self.cur_match` into `st$match` before an R callback runs.
     fn materialize_match(&mut self, st: SEXP, clear_cur: bool) -> savvy::Result<Option<H>> {
+        private_clear();
         let m_sexp = if clear_cur {
             let Some(mut nm) = self.cur_match.take() else {
                 return Ok(None);
@@ -3943,6 +4644,7 @@ impl RunLoop {
         if !keep_now || unsafe { rapi::TYPEOF(slog.0) } != VECSXP || t >= len(slog.0) {
             return Ok(());
         }
+        private_clear();
         let gs = find_str(st, b"groups")?.map_or_else(rapi_nil, |i| elt(st, i));
         // SAFETY: main thread; `slog` is the run's own log list (no other R value
         // aliases it), `t` is in range, `gs` is protected by the state.
@@ -4052,7 +4754,6 @@ impl RunLoop {
         mprep: Sexp,
         until: Sexp,
     ) -> savvy::Result<Self> {
-        // kept in the signature (R's wrapper passes it): the loop saves the seed itself
         let _ = rng;
         run(|| {
             // SAFETY: main thread; installing a symbol may allocate, hence protect.
@@ -4155,6 +4856,7 @@ impl RunLoop {
         run(|| {
             let _bare_guard = BareGuard::enter();
             let _sym_guard = SymGuard::enter(&self.syms);
+            let _priv_guard = PrivateGuard::enter();
             // `logs`: the run's globals, measures and recorded-groups lists
             let lg = |k: usize| -> SEXP {
                 // SAFETY: reading a type tag; `logs` is protected by savvy.
@@ -4189,6 +4891,10 @@ impl RunLoop {
             let has_u = has.get(2) == Some(&true);
             let record_globals = has.get(3) == Some(&true);
             let r_close = has.get(4) == Some(&true);
+            let _fast = match has.get(5) {
+                Some(true) => Some(crate::rng::FastScope::begin()?),
+                _ => None,
+            };
             self.cur_match = None;
             for s in &mut self.stash_match {
                 *s = None;
@@ -4208,14 +4914,20 @@ impl RunLoop {
                 while i < n {
                     let k = self.kinds[i];
                     if k == -1 {
-                        // [run_repeat()]: the match standing when the block begins
+                        // [run_repeat()]: the match standing when the block begins. No R
+                        // code runs here, so the private set stands; only the stashed
+                        // match (now held twice) leaves it.
                         let st = cur_st.get();
                         self.stash_match[i] = self.cur_match.take();
                         self.stash[i] = if self.stash_match[i].is_some() {
                             None
                         } else {
                             match find_str(st, b"match")? {
-                                Some(mi) if elt(st, mi) != rapi_nil() => Some(keep(elt(st, mi))?),
+                                Some(mi) if elt(st, mi) != rapi_nil() => {
+                                    let m = elt(st, mi);
+                                    private_remove_tree(m);
+                                    Some(keep(m)?)
+                                }
                                 _ => None,
                             }
                         };
@@ -4224,6 +4936,8 @@ impl RunLoop {
                         continue;
                     }
                     if k < -1 {
+                        // (the private set stands: `until_met()` reaches R only through
+                        // `put()` / `call_r()`, which clear it)
                         let b = self.begin_of[i];
                         let v = -i64::from(k) - 2;
                         self.passes[b] += 1;
@@ -4391,7 +5105,7 @@ impl RunLoop {
                     }
                     continue;
                 }
-                // FR9b: measures and checks natively; anything else (a decline,
+                // measures and checks natively; anything else (a decline,
                 // a check that is not TRUE) closes the tick through R, which
                 // computes them itself and raises what it raises
                 let mvals = if has_m {
@@ -4447,7 +5161,7 @@ impl RunLoop {
                     // kept.
                     unsafe { rapi::SET_VECTOR_ELT(mlog.0, t as isize, m.get()) };
                 }
-                // FR9: `global_log[[t + 1]]`'s globals, then `st$match <- NULL;
+                // `global_log[[t + 1]]`'s globals, then `st$match <- NULL;
                 // st$tick <- next` (as the R callback does)
                 let gl = find_str(st, b"globals")?.map_or_else(rapi_nil, |i| elt(st, i));
                 // SAFETY: main thread; `glog` is the run's own log list (no other R

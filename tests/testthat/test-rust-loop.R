@@ -941,6 +941,25 @@ test_that("Phase 5: known_bare safety, lazy ctx/seed, two_group match, and GridC
   run_in("rust", m_tg, go_tg_dbl, ticks = 2, seed = 24)
   expect_identical(loop_stats()[["declined"]], 0L)
 
+  # a bare logical eligibility column with NAs, on an identity-keyed larger side
+  m_lgl <- abm_setup(
+    agents = list(
+      cells = abm_agents(n = 80, loc = ~seq_len(n),
+                         grown = ~sample(c(TRUE, FALSE, NA), n, TRUE)),
+      eaters = abm_agents(n = 25, loc = ~sample(1:90, n, TRUE), energy = 0)
+    ),
+    seed = 45
+  )
+  go_tg_lgl <- abm_go(
+    abm_match(pair = "opposite_group", sides = .group, .by = loc,
+              eligible = .group == "eaters" | (.group == "cells" & grown),
+              abm_rules(energy ~ energy + 1, when = .group == "eaters" & !is.na(.partner)),
+              abm_rules(grown ~ FALSE, when = .group == "cells" & !is.na(.partner)))
+  )
+  expect_engines_agree(m_lgl, go_tg_lgl, ticks = 3, seed = 25, what = "two_group bare logical elig with NA")
+  run_in("rust", m_lgl, go_tg_lgl, ticks = 3, seed = 25)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
   # 4. GridCsr cell_vals: multiple agents/cell, NAs, cand_mask, and dist_strict = TRUE
   m_csr <- abm_setup(
     agents = abm_agents(
@@ -984,4 +1003,97 @@ test_that("Phase 5: known_bare safety, lazy ctx/seed, two_group match, and GridC
   expect_engines_agree(m_csr2, go_csr_strict, ticks = 3, seed = 33, what = "GridCsr cell_vals strict r < 0.5 multi-per-cell")
   run_in("rust", m_csr2, go_csr_strict, ticks = 3, seed = 33)
   expect_identical(loop_stats()[["declined"]], 0L)
+})
+
+test_that("grouped rules under a match: draw-only rules take the whole-vector path, others the per-group one", {
+  tm <- function(n, ...) abm_setup(agents = abm_agents(n = n, ...), globals = list(p = 0.4), seed = 7)
+  native <- function(m, go, ticks = 5, seed = 11, what) {
+    expect_engines_agree(m, go, ticks = ticks, seed = seed, what = what)
+    run_in("rust", m, go, ticks = ticks, seed = seed)
+  }
+
+  # 1. the SIR shape: character state, a global, partner columns, and a recovery rule
+  m_sir <- tm(60, state = ~if_else(seq_len(n) <= 10, "I", "S"), sick_for = 0,
+              recover_after = ~pmax(1, rnorm(n, 2, 0.5)))
+  go_sir <- abm_go(
+    abm_match(pair = "one_of"),
+    abm_rules(state ~ if_else(state == "S" & partner_state == "I" & runif(n()) < p, "I", state)),
+    abm_rules(sick_for ~ sick_for + 1, when = state == "I"),
+    abm_rules(state ~ if_else(state == "I" & sick_for > recover_after & runif(n()) < 0.5, "R", state))
+  )
+  native(m_sir, go_sir, what = "SIR shape under one_of")
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 2. two draw sites, groups of two and an odd population (one NA group)
+  go_two <- abm_go(
+    abm_match(pair = "random"),
+    abm_rules(x ~ if_else(runif(n()) < 0.5 & runif(n()) < 0.7, x + 1, x - 1))
+  )
+  native(tm(41, x = 0), go_two, what = "two draw sites, odd population")
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 3. narrowed by `when` under a match
+  go_when <- abm_go(
+    abm_match(pair = "random"),
+    abm_rules(x ~ x + runif(n()), when = x > 0)
+  )
+  native(tm(40, x = ~runif(n) - 0.3), go_when, what = "when under a match")
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 4. not eligible for the whole-vector path: per-group evaluation, one RNG load
+  go_norm <- abm_go(abm_match(pair = "random"), abm_rules(x ~ x + rnorm(n())))
+  native(tm(41, x = 0), go_norm, what = "rnorm per group")
+  go_mean <- abm_go(abm_match(pair = "random"), abm_rules(x ~ x - mean(x)))
+  native(tm(41, x = ~runif(n)), go_mean, what = "mean per group")
+
+  # 5. case_when with a draw in a value and in the default, every agent its own group
+  go_cw <- abm_go(
+    abm_match(pair = "one_of"),
+    abm_rules(x ~ case_when(x > 0.5 ~ runif(n()), .default = x + runif(n())))
+  )
+  native(tm(40, x = ~runif(n)), go_cw, what = "case_when draws under one_of")
+  expect_identical(loop_stats()[["declined"]], 0L)
+})
+
+test_that("in-place writes: character columns, and across nested-step blocks", {
+  # the setup must come back untouched whatever the loop wrote in place
+  untouched <- function(m, go, what) {
+    before <- unserialize(serialize(m$groups, NULL))
+    expect_engines_agree(m, go, ticks = 6, seed = 21, what = what)
+    run_in("rust", m, go, ticks = 6, seed = 21)
+    expect_identical(loop_stats()[["declined"]], 0L)
+    expect_identical(m$groups, before, label = paste(what, ": setup agents after the runs"))
+  }
+
+  # a character column rewritten in full and under `when`, every tick
+  m_chr <- abm_setup(
+    agents = abm_agents(n = 50, state = ~sample(c("S", "I", "R"), n, TRUE), x = ~runif(n)),
+    seed = 3
+  )
+  go_chr <- abm_go(
+    abm_rules(state ~ if_else(x < 0.3, "I", state)),
+    abm_rules(state ~ "R", when = state == "I" & x > 0.2),
+    abm_rules(x ~ runif(n()))
+  )
+  untouched(m_chr, go_chr, "character column in place")
+
+  # rules after a nested match block, then deaths and births: the block markers
+  # keep the loop's own vectors writable in place
+  m_blk <- abm_setup(
+    agents = list(
+      a = abm_agents(n = 30, loc = ~sample(1:10, n, TRUE), e = ~runif(n), tag = "a"),
+      b = abm_agents(n = 20, loc = ~sample(1:10, n, TRUE), e = ~runif(n), tag = "b")
+    ),
+    seed = 5
+  )
+  go_blk <- abm_go(
+    abm_match(pair = "opposite_group", sides = .group, .by = loc,
+              abm_rules(e ~ e + 1, when = .group == "a" & !is.na(.partner)),
+              abm_rules(tag ~ "fed", when = .group == "b" & !is.na(.partner))),
+    abm_rules(e ~ e - 0.4, tag ~ if_else(e < 0.5, "low", tag)),
+    abm_rules(loc ~ sample(1:10, n(), TRUE)),
+    abm_death(when = e < 0),
+    abm_birth(when = .group == "a" & runif(n()) < 0.1, cost = e ~ e / 2)
+  )
+  untouched(m_blk, go_blk, "writes after a nested match block")
 })

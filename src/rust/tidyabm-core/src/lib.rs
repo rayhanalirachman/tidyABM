@@ -1,16 +1,18 @@
-//! tidyABM's engine code that does not touch R. Phase 1 added the panic guard the R
-//! entry points run under; phase 2 the sampling algorithms over R's generator
-//! (`sample`) and the reductions that need no long double (`reduce`); phase 3 the
-//! column store, its snapshots and the stacking of the run's result (`store`); phase
-//! 4 the step kernels (`neighbours`).
+//! tidyABM's engine code that does not touch R: the panic guard the R entry points run
+//! under, the expression evaluator (`expr`, `calls`, `more`), the sampling algorithms over
+//! R's generator (`sample`), the reductions that need no long double (`reduce`), the
+//! column store (`store`), the network kernels (`neighbours`) and the run loop's own
+//! generator (`xoshiro`).
 
 pub mod calls;
 pub mod expr;
+pub mod fused;
 pub mod more;
 pub mod neighbours;
 pub mod reduce;
 pub mod sample;
 pub mod store;
+pub mod xoshiro;
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
@@ -29,7 +31,7 @@ pub const ERROR_PREFIX: &str = "tidyABM-rust-error: ";
 ///
 /// While `f` runs, the process-wide panic hook is a silent one, so a panicking thread
 /// (the main thread or a worker spawned inside `f`) never calls R; savvy's own hook
-/// prints through R's console API from whichever thread panicked (spike S4). The
+/// prints through R's console API from whichever thread panicked. The
 /// message travels in the panic payload instead: a worker's panic comes back through
 /// `JoinHandle::join()` and is re-raised on the calling thread with `resume_unwind`.
 /// The previous hook is restored before returning.

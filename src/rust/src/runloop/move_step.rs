@@ -116,7 +116,9 @@ fn coords_match(col: Option<SEXP>, lv: &Vals<'_>, cell: &[i32]) -> savvy::Result
     })
 }
 
-/// Update `.cell`, `.x`, `.y` on a single shallow copy of `g`.
+/// Update `.cell`, `.x`, `.y` on `g` — in-place when all target columns are
+/// already private in `RunLoop`, else on a single shallow copy of `g` (returned
+/// as `Some(g_new)` and registered in `PrivateSexps`).
 #[allow(clippy::too_many_arguments)]
 fn commit_grid_group(
     g: SEXP,
@@ -127,7 +129,7 @@ fn commit_grid_group(
     lx: Option<&Vals<'_>>,
     yi: Option<usize>,
     ly: Option<&Vals<'_>>,
-) -> savvy::Result<H> {
+) -> savvy::Result<Option<H>> {
     let n = cell.len();
     let cp = cell.as_ptr();
     let old_ncol = len(g);
@@ -157,6 +159,55 @@ fn commit_grid_group(
     };
     let sx = to_src(lx);
     let sy = to_src(ly);
+
+    let can_inplace_col = |idx: Option<usize>, want_type: rapi::SexpType| -> savvy::Result<bool> {
+        let Some(pos) = idx else { return Ok(false) };
+        let col = elt(g, pos);
+        // SAFETY: reading type tag of protected SEXP `col`.
+        Ok(private_contains(col)
+            && unsafe { rapi::TYPEOF(col) } == want_type
+            && len(col) == n
+            && st_all_bare(&[col])?)
+    };
+    let need_src_ok = |idx: Option<usize>, src: Src| -> savvy::Result<bool> {
+        match src {
+            Src::None => Ok(true),
+            Src::Int(_) => can_inplace_col(idx, INTSXP),
+            Src::Dbl(_) => can_inplace_col(idx, rapi::REALSXP),
+        }
+    };
+    let cell_ok = !write_cell || can_inplace_col(Some(cell_idx), INTSXP)?;
+    if !append_x && !append_y && cell_ok && need_src_ok(xi, sx)? && need_src_ok(yi, sy)? {
+        // SAFETY: `cell`, `.x`, `.y` target SEXPs are verified private, bare, matching
+        // type and length `n`; `cp`/`sx`/`sy` borrow live slices in `cells`/`lx`/`ly`.
+        unsafe {
+            if write_cell {
+                let dst = rapi::DATAPTR_OR_NULL(elt(g, cell_idx)) as *mut i32;
+                if cp != dst {
+                    std::ptr::copy_nonoverlapping(cp, dst, n);
+                }
+            }
+            let write_coord_inplace = |pos: Option<usize>, src: Src| match (pos, src) {
+                (Some(p), Src::Int(sp)) => {
+                    let dst = rapi::DATAPTR_OR_NULL(elt(g, p)) as *mut i32;
+                    for i in 0..n {
+                        *dst.add(i) = *sp.add(*cp.add(i) as usize - 1);
+                    }
+                }
+                (Some(p), Src::Dbl(sp)) => {
+                    let dst = rapi::DATAPTR_OR_NULL(elt(g, p)) as *mut f64;
+                    for i in 0..n {
+                        *dst.add(i) = *sp.add(*cp.add(i) as usize - 1);
+                    }
+                }
+                _ => {}
+            };
+            write_coord_inplace(xi, sx);
+            write_coord_inplace(yi, sy);
+        }
+        return Ok(None);
+    }
+
     let x_ch = if append_x {
         Some(cached_char(|s| s.x_ch.get(), c".x")?)
     } else {
@@ -172,7 +223,7 @@ fn commit_grid_group(
     // SAFETY: main thread; `g` is protected by the caller, `cp`/`sx`/`sy` borrow
     // live slices in `cells`/`mv.x`/`mv.y`; `y`, `nn`, `x_ch`, `y_ch` are protected while built
     // and every newly allocated column vector is stored into `y` before the next allocation.
-    unsafe {
+    let g_new = unsafe {
         build(move || {
             let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, new_ncol as isize));
             for q in 0..old_ncol {
@@ -230,7 +281,19 @@ fn commit_grid_group(
             rapi::Rf_unprotect(1);
             y
         })
+    }?;
+    let ys = g_new.get();
+    private_insert_list(ys);
+    if write_cell {
+        private_insert_atomic(elt(ys, cell_idx));
     }
+    if !matches!(sx, Src::None) {
+        private_insert_atomic(elt(ys, x_pos));
+    }
+    if !matches!(sy, Src::None) {
+        private_insert_atomic(elt(ys, y_pos));
+    }
+    Ok(Some(g_new))
 }
 
 /// Return whether `sp` matches a continuous `MovePlan`'s type, `dims`, and `torus`.
@@ -444,7 +507,16 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 Vals::Str(_) => None,
             }
         };
-        let mut cur: Option<H> = None;
+        struct ContMove {
+            k: usize,
+            sz: usize,
+            active: Vec<usize>,
+            xj: usize,
+            nx_vals: Vec<f64>,
+            yj: Option<usize>,
+            ny_vals: Option<Vec<f64>>,
+        }
+        let mut moves: Vec<ContMove> = Vec::with_capacity(ks.len());
         let mut off = 0usize;
         for (p, &k) in ks.iter().enumerate() {
             let sz = sizes[p];
@@ -460,8 +532,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             if active.is_empty() {
                 continue;
             }
-            let gs = cur.as_ref().map_or(groups, |h| h.get());
-            let g = elt(gs, k);
+            let g = elt(groups, k);
             let gp = plan
                 .groups
                 .iter()
@@ -485,7 +556,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     return Ok(None);
                 }
             };
-            let (dx, dy): (Vec<f64>, Option<Vec<f64>>) = if mv.mode == 5 {
+            let (mut dx, dy): (Vec<f64>, Option<Vec<f64>>) = if mv.mode == 5 {
                 let Some(dx) = to_dbl(&res[0], n_eval) else {
                     return decline("non-numeric offset dx");
                 };
@@ -517,39 +588,105 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let Some(old_x) = store::numbers_of::<f64>(elt(g, xj), rapi::REALSXP)? else {
                 return decline(".x that is not double");
             };
-            let mut nx = old_x.to_vec();
             for (q, &row_i) in active.iter().enumerate() {
-                nx[row_i] = wrap_or_clamp(nx[row_i] + dx[q], mv.dims[0], mv.torus[0]);
+                dx[q] = wrap_or_clamp(old_x[row_i] + dx[q], mv.dims[0], mv.torus[0]);
             }
-            let mut hold = OwnedListSexp::new(2, false)?;
-            hold.set_value(0, expr::to_r(&Vals::Dbl(Cow::Owned(nx)), sz)?)?;
-            let xn = cached_char(|s| s.x_ch.get(), c".x")?;
-            let g1 = set_named(g, xn.get(), elt(hold.inner(), 0))?;
-            let g2 = if let Some(dy) = dy {
+            let (yj, ny_vals) = if let Some(mut dy) = dy {
                 let Some(yj) = find_str(g, b".y")? else {
                     return decline("missing .y");
                 };
                 let Some(old_y) = store::numbers_of::<f64>(elt(g, yj), rapi::REALSXP)? else {
                     return decline(".y that is not double");
                 };
-                let mut ny = old_y.to_vec();
                 for (q, &row_i) in active.iter().enumerate() {
-                    ny[row_i] = wrap_or_clamp(ny[row_i] + dy[q], mv.dims[1], mv.torus[1]);
+                    dy[q] = wrap_or_clamp(old_y[row_i] + dy[q], mv.dims[1], mv.torus[1]);
                 }
-                hold.set_value(1, expr::to_r(&Vals::Dbl(Cow::Owned(ny)), sz)?)?;
-                let yn = cached_char(|s| s.y_ch.get(), c".y")?;
-                set_named(g1.get(), yn.get(), elt(hold.inner(), 1))?
+                (Some(yj), Some(dy))
             } else {
-                g1
+                (None, None)
             };
-            // SAFETY: reading a static of R's (unused name: `k` is in range).
-            cur = Some(with_elt(gs, k, g2.get(), unsafe { rapi::R_BlankString })?);
+            moves.push(ContMove {
+                k,
+                sz,
+                active,
+                xj,
+                nx_vals: dx,
+                yj,
+                ny_vals,
+            });
+        }
+        // commit (all groups evaluated without declining)
+        let mut cur: Option<H> = None;
+        for cm in moves {
+            let gs = cur.as_ref().map_or(groups, |h| h.get());
+            let g = elt(gs, cm.k);
+            let sub = if cm.active.len() < cm.sz {
+                Some(cm.active.as_slice())
+            } else {
+                None
+            };
+            let mut g_cur: Option<H> = None;
+            let cx = elt(g, cm.xj);
+            if !write_col_in_place(cx, &Vals::Dbl(Cow::Borrowed(&cm.nx_vals)), sub, None, cm.sz)? {
+                let full_x = if sub.is_some() {
+                    let old_x = store::numbers_of::<f64>(cx, rapi::REALSXP)?
+                        .ok_or_else(|| bad("old .x"))?;
+                    let mut nx = old_x.to_vec();
+                    for (q, &row_i) in cm.active.iter().enumerate() {
+                        nx[row_i] = cm.nx_vals[q];
+                    }
+                    nx
+                } else {
+                    cm.nx_vals
+                };
+                let mut hold = OwnedListSexp::new(1, false)?;
+                hold.set_value(0, expr::to_r(&Vals::Dbl(Cow::Owned(full_x)), cm.sz)?)?;
+                let xn = cached_char(|s| s.x_ch.get(), c".x")?;
+                let col_s = elt(hold.inner(), 0);
+                let g1 = set_named(g, xn.get(), col_s)?;
+                private_insert_atomic(col_s);
+                private_insert_list(g1.get());
+                g_cur = Some(g1);
+            }
+            if let (Some(yj), Some(ny_vals)) = (cm.yj, cm.ny_vals) {
+                let base_g = g_cur.as_ref().map_or(g, |h| h.get());
+                let cy = elt(base_g, yj);
+                if !write_col_in_place(cy, &Vals::Dbl(Cow::Borrowed(&ny_vals)), sub, None, cm.sz)? {
+                    let full_y = if sub.is_some() {
+                        let old_y = store::numbers_of::<f64>(cy, rapi::REALSXP)?
+                            .ok_or_else(|| bad("old .y"))?;
+                        let mut ny = old_y.to_vec();
+                        for (q, &row_i) in cm.active.iter().enumerate() {
+                            ny[row_i] = ny_vals[q];
+                        }
+                        ny
+                    } else {
+                        ny_vals
+                    };
+                    let mut hold = OwnedListSexp::new(1, false)?;
+                    hold.set_value(0, expr::to_r(&Vals::Dbl(Cow::Owned(full_y)), cm.sz)?)?;
+                    let yn = cached_char(|s| s.y_ch.get(), c".y")?;
+                    let col_s = elt(hold.inner(), 0);
+                    let g2 = set_named(base_g, yn.get(), col_s)?;
+                    private_insert_atomic(col_s);
+                    private_insert_list(g2.get());
+                    g_cur = Some(g2);
+                }
+            }
+            if let Some(g2) = g_cur {
+                // SAFETY: reading a static of R's (unused name: `cm.k` is in range).
+                let gs2 = with_elt(gs, cm.k, g2.get(), unsafe { rapi::R_BlankString })?;
+                private_insert_list(gs2.get());
+                cur = Some(gs2);
+            }
         }
         return match cur {
             // SAFETY: as above.
-            Some(gs) => Ok(Some(with_elt(st, gi, gs.get(), unsafe {
-                rapi::R_BlankString
-            })?)),
+            Some(gs) => {
+                let s2 = with_elt(st, gi, gs.get(), unsafe { rapi::R_BlankString })?;
+                private_insert_list(s2.get());
+                Ok(Some(s2))
+            }
             None => Ok(Some(keep(st)?)),
         };
     }
@@ -621,7 +758,6 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         }
         store::numbers_of::<i32>(v, INTSXP)
     };
-    // per-agent `range = <expr>` if supplied
     let mut ranges: Vec<Vec<i32>> = Vec::new();
     if mv.has_range {
         for (p, &k) in ks.iter().enumerate() {
@@ -763,7 +899,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
         }
     }
-    // `uphill()` / `downhill()` (FR14): prepare wired index and per-group inputs
+    // `uphill()` / `downhill()`: prepare wired index and per-group inputs
     // before opening the RNG scope so any type/attribute decline happens cleanly
     struct GradGroup<'a> {
         prog: &'a RxProgram,
@@ -1447,10 +1583,19 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             _ => return decline("coordinates of another kind"),
         }
     };
-    let mut cur: Option<H> = None;
+    struct GridCommit<'a> {
+        k: usize,
+        j: usize,
+        write_cell: bool,
+        cell: &'a [i32],
+        xi: Option<usize>,
+        need_x: bool,
+        yi: Option<usize>,
+        need_y: bool,
+    }
+    let mut gcommits: Vec<GridCommit<'_>> = Vec::with_capacity(len(groups));
     for k in 0..len(groups) {
-        let gs = cur.as_ref().map_or(groups, |h| h.get());
-        let g = elt(gs, k);
+        let g = elt(groups, k);
         let moved = ks.iter().position(|&q| q == k);
         let Some(j) = find_str(g, b".cell")? else {
             continue;
@@ -1486,26 +1631,44 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if cell_unchanged && !need_x && !need_y {
             continue;
         }
-        let g_new = commit_grid_group(
-            g,
+        gcommits.push(GridCommit {
+            k,
             j,
-            !cell_unchanged,
+            write_cell: !cell_unchanged,
             cell,
             xi,
-            need_x.then_some(&lx),
+            need_x,
             yi,
-            if need_y { ly.as_ref() } else { None },
-        )?;
-        // SAFETY: reading a static of R's (unused name: `k` is in range).
-        cur = Some(with_elt(gs, k, g_new.get(), unsafe {
-            rapi::R_BlankString
-        })?);
+            need_y,
+        });
+    }
+    let mut cur: Option<H> = None;
+    for gc in gcommits {
+        let gs = cur.as_ref().map_or(groups, |h| h.get());
+        let g = elt(gs, gc.k);
+        if let Some(g_new) = commit_grid_group(
+            g,
+            gc.j,
+            gc.write_cell,
+            gc.cell,
+            gc.xi,
+            gc.need_x.then_some(&lx),
+            gc.yi,
+            if gc.need_y { ly.as_ref() } else { None },
+        )? {
+            // SAFETY: reading a static of R's (unused name: `gc.k` is in range).
+            let gs2 = with_elt(gs, gc.k, g_new.get(), unsafe { rapi::R_BlankString })?;
+            private_insert_list(gs2.get());
+            cur = Some(gs2);
+        }
     }
     match cur {
         // SAFETY: as above.
-        Some(gs) => Ok(Some(with_elt(st, gi, gs.get(), unsafe {
-            rapi::R_BlankString
-        })?)),
+        Some(gs) => {
+            let s2 = with_elt(st, gi, gs.get(), unsafe { rapi::R_BlankString })?;
+            private_insert_list(s2.get());
+            Ok(Some(s2))
+        }
         None => Ok(Some(keep(st)?)),
     }
 }

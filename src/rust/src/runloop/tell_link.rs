@@ -501,9 +501,9 @@ pub(super) fn exec_tell(
     }
 }
 
-// ---- abm_sequential (FR8) ----------------------------------------------------
+// ---- abm_sequential -----------------------------------------------------------
 
-/// `abm_draw()` natively (FR14, [run_draw()]): rules evaluated over the edge
+/// `abm_draw()` natively ([run_draw()]): rules evaluated over the edge
 /// table (one per edge, or twice for `.each = "endpoint"`), written into
 /// `.draw_<target>` and `.back_<target>` on shallow copies of `state$edges`,
 /// clearing `state$stale_draws`.
@@ -933,7 +933,7 @@ fn exec_link_rel(
     Ok(Some(with_elt(st, ri, rels2.get(), blank)?))
 }
 
-/// Network or relation `abm_link()` / `abm_unlink()` (FR15a + `via =`).
+/// Network or relation `abm_link()` / `abm_unlink()` (`via =` for a relation).
 pub(super) fn exec_link(
     plan: &Plan,
     st: SEXP,
@@ -1145,7 +1145,7 @@ pub(super) fn exec_link(
     }
 }
 
-/// `abm_pairs(via = <rel>, ..., .when =)` natively (FR15b, [run_pairs()]):
+/// `abm_pairs(via = <rel>, ..., .when =)` natively ([run_pairs()]):
 /// `.when` (optional) and rules evaluated over `rel$edges` plus `from_<col>` /
 /// `to_<col>`, updating existing columns via `assign_rows()` (`vctrs` common type).
 pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {

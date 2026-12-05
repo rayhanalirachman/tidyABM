@@ -128,7 +128,7 @@ NULL
   .Call(savvy_rs_sample_int__impl, `n`, `size`, `replace`)
 }
 
-#' The recorded ticks stacked (FR9b): `pieces[[k]]` is the `state$groups` of tick
+#' The recorded ticks stacked: `pieces[[k]]` is the `state$groups` of tick
 #' `ticks[k]`; the result is the columns `rl_population()` builds from R's own
 #' snapshots (`tick`, `.id`, `.group`, then every other column in order of first
 #' appearance; a column a group lacks is `NA` there), as a named list, or `NULL`
@@ -282,16 +282,15 @@ class(`AgentStore`) <- c("tidyABM::AgentStore__bundle", "savvy_tidyABM__sealed")
 }
 
 
-#' A run driven from Rust. `kinds[i]`: 0 an R step, 1 native `abm_rules`, 2
-#' native `abm_global`, 3 native network `abm_neighbours`. The state is bound as
+#' A run driven from Rust. `kinds[i]`: 0 an R step, a positive native kind (`rl_kind()` in
+#' R/run-loop.R), -1 a block begin, below -1 a block end. The state is bound as
 #' `st` in `ctx`; callbacks (R closures) read it there: `prep(i)` -> descriptor,
 #' `NULL` or `FALSE`; `seg(i, j, restore)` runs steps `i..j` (1-based) on the R
 #' path, after restoring the saved `.Random.seed` when `restore`, and `tick(done,
 #' next)` the book-keeping after tick `done` (0: none) and before tick `next` (0:
 #' none) -- both bind the new state in `ctx` and return it; `tick(-done, 0)` the
 #' R part of a tick closed natively (measures that do not compile, the progress
-#' bar), leaving the state as it is. `rng()` is no longer called: the loop binds
-#' `.Random.seed` as `saved` in `ctx` itself before a native attempt that draws.
+#' bar), leaving the state as it is.
 `RunLoop` <- new.env(parent = emptyenv())
 
 ### associated functions for RunLoop

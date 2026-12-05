@@ -1,4 +1,4 @@
-//! Reductions over R vectors that need no long double (migration phase 2): integer
+//! Reductions over R vectors that need no long double: integer
 //! and logical sums, integer cumulative sums, extremes and `any`/`all`, with R's NA
 //! rules as documented in `?sum`, `?cumsum`, `?Extremes` and `?any`. Double sums and
 //! means need R's long double accumulator and live in the C helper `src/reduce.c`.

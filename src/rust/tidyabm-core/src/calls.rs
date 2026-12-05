@@ -478,16 +478,21 @@ pub(crate) fn call<'a>(f: Fun, mut vals: Vec<Vals<'a>>, h: &mut dyn Host) -> R<V
                 }
                 // `round(x)` goes to the even neighbour on a .5 (?Round), without a
                 // call into R (each call there costs more than the rounding)
-                Fun::Round(false) if y.len() == 1 && y[0] == 0.0 => x
-                    .iter()
-                    .map(|&v| {
-                        if v.is_nan() {
-                            missing2(v, 0.0, h)
-                        } else {
-                            v.round_ties_even()
-                        }
-                    })
-                    .collect(),
+                Fun::Round(false) if y.len() == 1 && y[0] == 0.0 => {
+                    if !any_of(&x, f64::is_nan) {
+                        x.iter().map(|&v| v.round_ties_even()).collect()
+                    } else {
+                        x.iter()
+                            .map(|&v| {
+                                if v.is_nan() {
+                                    missing2(v, 0.0, h)
+                                } else {
+                                    v.round_ties_even()
+                                }
+                            })
+                            .collect()
+                    }
+                }
                 Fun::Round(signif) => {
                     let mut out = h.math2(1 + u8::from(signif), &x, &y, m)?;
                     for (i, o) in out.iter_mut().enumerate() {
@@ -637,4 +642,152 @@ fn one<'a>(f: Fun, x: Vals<'a>, h: &mut dyn Host) -> R<Vals<'a>> {
         Fun::Rank(ties) => rank(&x, ties)?,
         _ => return Err(Decline("a function without its arguments")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestHost;
+    impl Host for TestHost {
+        fn na_real(&self) -> f64 {
+            f64::from_bits(0x7ff0_0000_0000_07a2)
+        }
+        fn na_str(&self) -> usize {
+            0
+        }
+        fn str_ascii(&self, _s: usize) -> bool {
+            true
+        }
+        fn runif(&mut self, _n: usize) -> R<Vec<f64>> {
+            unreachable!()
+        }
+        fn math2(&mut self, _kind: u8, _x: &[f64], _y: &[f64], _m: usize) -> R<Vec<f64>> {
+            unreachable!("round(x, 0) must not call Host::math2")
+        }
+        fn modulus(&self, _x: &[f64], _y: &[f64], _m: usize, _div: bool) -> R<Vec<f64>> {
+            unreachable!()
+        }
+        fn cum(&self, _product: bool, _x: &[f64]) -> Vec<f64> {
+            unreachable!()
+        }
+        fn cov(&self, _x: &[f64], _y: &[f64]) -> f64 {
+            unreachable!()
+        }
+        fn cov_narm(&self, _x: &[f64]) -> f64 {
+            unreachable!()
+        }
+        fn sum(&self, _x: &[f64]) -> f64 {
+            unreachable!()
+        }
+        fn mean(&self, _x: &[f64]) -> f64 {
+            unreachable!()
+        }
+        fn mean_int(&self, _x: &[i32]) -> f64 {
+            unreachable!()
+        }
+        fn prod(&self, _x: &[f64], _na_rm: bool) -> f64 {
+            unreachable!()
+        }
+        fn rand2(&mut self, _norm: bool, _a: f64, _b: f64, _n: usize) -> R<Vec<f64>> {
+            unreachable!()
+        }
+        fn unif_index(&mut self, _dn: f64, _n: usize) -> R<Vec<i32>> {
+            unreachable!()
+        }
+        fn sample_int(&mut self, _n: usize, _size: usize, _replace: bool) -> R<Vec<i32>> {
+            unreachable!()
+        }
+        fn sample_int_prob(
+            &mut self,
+            _n: usize,
+            _size: usize,
+            _replace: bool,
+            _prob: &[f64],
+        ) -> R<Vec<i32>> {
+            unreachable!()
+        }
+        fn rdist(&mut self, _kind: u8, _a: &[f64], _b: &[f64], _n: usize) -> R<Vals<'static>> {
+            unreachable!()
+        }
+        fn nan(&self) -> f64 {
+            f64::NAN
+        }
+        fn dist(
+            &mut self,
+            _kind: u8,
+            _x: &[f64],
+            _a: &[f64],
+            _b: &[f64],
+            _m: usize,
+            _lower: bool,
+            _log: bool,
+        ) -> R<Vec<f64>> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn round_zero_matches_ieee754_and_r_missing_bits() {
+        let mut h = TestHost;
+        let na = h.na_real();
+        let big_even = 4503599627370496.0_f64; // 2^52
+        let half_below = 2251799813685248.5_f64; // 2^51 + 0.5 -> 2^51
+        let inputs = vec![
+            -0.0,
+            -0.5,
+            0.5,
+            1.5,
+            2.5,
+            -1.5,
+            -2.5,
+            big_even + 0.5,
+            half_below,
+            1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let expect_bits = [
+            (-0.0_f64).to_bits(),
+            (-0.0_f64).to_bits(),
+            0.0_f64.to_bits(),
+            2.0_f64.to_bits(),
+            2.0_f64.to_bits(),
+            (-2.0_f64).to_bits(),
+            (-2.0_f64).to_bits(),
+            big_even.to_bits(),
+            2251799813685248.0_f64.to_bits(),
+            1e300_f64.to_bits(),
+            f64::INFINITY.to_bits(),
+            f64::NEG_INFINITY.to_bits(),
+        ];
+        // Fast path (no NaN)
+        let Vals::Dbl(res) = call(
+            Fun::Round(false),
+            vec![dbl(inputs.clone()), dbl(vec![0.0])],
+            &mut h,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let got_bits: Vec<u64> = res.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(got_bits, expect_bits);
+
+        // Slow path (with NA_real_ and NaN)
+        let mut with_na = inputs;
+        with_na.push(na);
+        with_na.push(f64::NAN);
+        let Vals::Dbl(res_na) = call(
+            Fun::Round(false),
+            vec![dbl(with_na), dbl(vec![0.0])],
+            &mut h,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let got_na_bits: Vec<u64> = res_na.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(&got_na_bits[..expect_bits.len()], &expect_bits);
+        assert_eq!(got_na_bits[expect_bits.len()], na.to_bits());
+        assert_eq!(got_na_bits[expect_bits.len() + 1], f64::NAN.to_bits());
+    }
 }

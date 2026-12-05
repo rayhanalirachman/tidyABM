@@ -1,42 +1,111 @@
-//! Access to R's random number generator from Rust (migration phase 2).
-//!
-//! Every draw is made by R's own generator through its public C API, so the stream
-//! is R's by construction, for whatever `RNGkind()` is set; Rust only decides how
-//! many draws to make and what to do with them (`tidyabm_core::sample`).
-//!
-//! Rules (PLAN.md, phase 2):
-//! * R's RNG is touched only on the R main thread, between `GetRNGstate()` and
-//!   `PutRNGstate()`. [`with_rng`] is the only way to get an [`RRng`]; the token is
-//!   neither `Send` nor `Sync`, so it cannot reach a worker thread.
-//! * `PutRNGstate()` runs on every exit path: normal return, a returned error and a
-//!   panic, so `.Random.seed` always holds the state after the draws actually made
-//!   and R code that runs next continues the same stream.
-//! * Calls that may raise an R error or warning (`GetRNGstate()`, `PutRNGstate()`,
-//!   the Rmath variate functions) run under [`rapi::protect`], so an R condition
-//!   never unwinds through Rust frames.
+//! Random draws for the Rust engine: [`with_rng`] is the only way to get an [`RRng`].
+//! Draws come from R's generator, or, inside a run loop with `tidyABM.rng = "fast"`,
+//! from tidyABM's own generator seeded from R's stream (dev/adr/0002, 0006).
 
 use crate::rapi;
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use tidyabm_core::sample::RDraws;
+use tidyabm_core::xoshiro::Xoshiro;
 
-/// Proof that R's RNG state is loaded on the R main thread. Created only by
-/// [`with_rng`]; the raw-pointer marker makes it `!Send` and `!Sync`.
+/// Draws of `d` into `out` from tidyABM's own generator; `false` (nothing drawn)
+/// for an Rmath variate it does not make, which then comes from R's stream.
+fn fast_fill(g: &mut Xoshiro, out: &mut [f64], d: Draw) -> bool {
+    // the same Rmath function (fn pointers compared by address)
+    let is = |f: usize, h: usize| f == h;
+    let (runif, rnorm, rlnorm): (Rmath2, Rmath2, Rmath2) = (rapi::Rf_runif, rapi::Rf_rnorm, rapi::Rf_rlnorm);
+    let rexp: Rmath1 = rapi::Rf_rexp;
+    let bulk = out.len() >= tidyabm_core::xoshiro::LANES_MIN;
+    match d {
+        Draw::Unif if bulk => g.lanes().fill_unif(out),
+        Draw::Index(dn) if bulk => g.lanes().fill_index(out, dn as u64),
+        Draw::Rmath2(f, a, b) if bulk && is(f as usize, runif as usize) => {
+            g.lanes().fill_unif(out);
+            if a == b {
+                out.fill(a);
+            } else {
+                out.iter_mut().for_each(|o| *o = a + (b - a) * *o);
+            }
+        }
+        Draw::Unif => out.iter_mut().for_each(|o| *o = g.unif()),
+        Draw::Norm => out.iter_mut().for_each(|o| *o = g.norm()),
+        Draw::Exp => out.iter_mut().for_each(|o| *o = -g.unif().ln()),
+        Draw::Index(dn) => out.iter_mut().for_each(|o| *o = g.index(dn as u64) as f64),
+        // `?runif`, `?rnorm`, `?rlnorm`: callers have checked the parameters
+        Draw::Rmath2(f, a, b) if is(f as usize, runif as usize) => {
+            out.iter_mut().for_each(|o| *o = if a == b { a } else { a + (b - a) * g.unif() })
+        }
+        Draw::Rmath2(f, a, b) if is(f as usize, rnorm as usize) => {
+            out.iter_mut().for_each(|o| *o = a + b * g.norm())
+        }
+        Draw::Rmath2(f, a, b) if is(f as usize, rlnorm as usize) => {
+            out.iter_mut().for_each(|o| *o = (a + b * g.norm()).exp())
+        }
+        // `Rf_rexp()` takes the scale
+        Draw::Rmath1(f, scale) if is(f as usize, rexp as usize) => {
+            out.iter_mut().for_each(|o| *o = -scale * g.unif().ln())
+        }
+        _ => return false,
+    }
+    true
+}
+thread_local! {
+    /// The run loop's own generator while a fast run is active (taken by `with_rng`).
+    static FAST: Cell<Option<Xoshiro>> = const { Cell::new(None) };
+}
+
+/// While alive, draws inside `with_rng` come from tidyABM's own generator, seeded
+/// from four uniforms of R's stream (so `set.seed()` reproduces the run). Dropping
+/// it restores what was there before.
+pub(crate) struct FastScope(Option<Xoshiro>);
+
+impl FastScope {
+    pub(crate) fn begin() -> savvy::Result<Self> {
+        let prev = FAST.with(Cell::take);
+        let mut u = [0.0; 4];
+        with_rng(|r| r.fill(&mut u, Draw::Unif))?;
+        let w = |k: usize| (u[k] * 4_294_967_296.0) as u64;
+        FAST.with(|f| f.set(Some(Xoshiro::seeded(w(0) << 32 | w(1), w(2) << 32 | w(3)))));
+        Ok(FastScope(prev))
+    }
+}
+
+impl Drop for FastScope {
+    fn drop(&mut self) {
+        FAST.with(|f| f.set(self.0.take()));
+    }
+}
+
+/// The right to draw, on the R main thread: tidyABM's own generator when a
+/// [`FastScope`] is active, else R's (its state loaded). The raw-pointer marker
+/// makes it `!Send` and `!Sync`.
 pub struct RRng {
+    fast: Option<Xoshiro>,
+    r_loaded: bool,
     _main_thread_only: PhantomData<*const ()>,
 }
 
-/// Run `body` with R's RNG state loaded; `.Random.seed` is written back whatever
-/// way `body` ends (its panic is re-raised after `PutRNGstate()`).
+/// Run `body` with a generator; R's `.Random.seed` is loaded when R's generator is
+/// used and written back whatever way `body` ends (its panic is re-raised after
+/// `PutRNGstate()`).
 pub fn with_rng<T>(body: impl FnOnce(&mut RRng) -> savvy::Result<T>) -> savvy::Result<T> {
-    // SAFETY (both calls): R main thread, as every entry point; no panic inside.
-    unsafe { rapi::protect(|| rapi::GetRNGstate()) }?;
     let mut rng = RRng {
+        fast: FAST.with(Cell::take),
+        r_loaded: false,
         _main_thread_only: PhantomData,
     };
+    if rng.fast.is_none() {
+        rng.load_r()?;
+    }
     let out = catch_unwind(AssertUnwindSafe(|| body(&mut rng)));
-    // SAFETY: as above; runs whether `body` returned or panicked.
-    unsafe { rapi::protect(|| rapi::PutRNGstate()) }?;
+    if rng.fast.is_some() {
+        FAST.with(|f| f.set(rng.fast));
+    }
+    if rng.r_loaded {
+        // SAFETY: R main thread; runs whether `body` returned or panicked.
+        unsafe { rapi::protect(|| rapi::PutRNGstate()) }?;
+    }
     out.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
@@ -57,8 +126,23 @@ pub enum Draw {
 }
 
 impl RRng {
+    fn load_r(&mut self) -> savvy::Result<()> {
+        if !self.r_loaded {
+            // SAFETY: R main thread, as every entry point; no panic inside.
+            unsafe { rapi::protect(|| rapi::GetRNGstate()) }?;
+            self.r_loaded = true;
+        }
+        Ok(())
+    }
+
     /// Fill `out` with draws of one kind, in order.
     pub fn fill(&mut self, out: &mut [f64], d: Draw) -> savvy::Result<()> {
+        if let Some(g) = self.fast.as_mut() {
+            if fast_fill(g, out, d) {
+                return Ok(());
+            }
+        }
+        self.load_r()?;
         let (p, n) = (out.as_mut_ptr(), out.len());
         // SAFETY: main thread, RNG state loaded (the token exists); the loop cannot
         // panic; `i < n` stays inside `out`, which is borrowed mutably for this call.
@@ -80,6 +164,23 @@ impl RRng {
 }
 
 impl RRng {
+    /// Fill `out` with random bits from the fast generator; `false` (nothing drawn)
+    /// when the run uses R's generator.
+    pub fn fill_bits(&mut self, out: &mut [u64]) -> bool {
+        let Some(g) = self.fast.as_mut() else { return false };
+        out.iter_mut().for_each(|o| *o = g.next_u64());
+        true
+    }
+
+    /// `sample(x)` in place, the draws of `RDraws::unif_index` (the loop runs on the
+    /// fast generator directly when there is one).
+    pub fn shuffle_i32(&mut self, x: &mut [i32]) {
+        match self.fast.as_mut() {
+            Some(g) => tidyabm_core::xoshiro::shuffle(g, x),
+            None => tidyabm_core::sample::shuffle_in_place(self, x),
+        }
+    }
+
     /// Fill `out` with `f(a[i], b[i])`, the parameters recycled (each non-empty when
     /// `out` is), as R's two-parameter variate functions recycle them.
     pub fn fill_vec(
@@ -89,6 +190,7 @@ impl RRng {
         a: &[f64],
         b: &[f64],
     ) -> savvy::Result<()> {
+        self.load_r()?;
         let (p, n) = (out.as_mut_ptr(), out.len());
         let (pa, la, pb, lb) = (a.as_ptr(), a.len(), b.as_ptr(), b.len());
         // SAFETY: as `fill`; `i % la` / `i % lb` stay inside `a` / `b`, both borrowed
@@ -105,16 +207,22 @@ impl RRng {
 
 /// For the sampling algorithms: `unif_rand` and `R_unif_index` raise no R condition
 /// under the verified `RNGkind()`s (no user-supplied generator), so they are called
-/// directly.
+/// directly. Without a fast generator R's state is loaded from the start.
 impl RDraws for RRng {
     fn unif(&mut self) -> f64 {
-        // SAFETY: main thread, RNG state loaded (the token exists).
-        unsafe { rapi::unif_rand() }
+        match self.fast.as_mut() {
+            Some(g) => g.unif(),
+            // SAFETY: main thread, R's RNG state loaded (`fast` is `None`).
+            None => unsafe { rapi::unif_rand() },
+        }
     }
 
     fn unif_index(&mut self, dn: f64) -> f64 {
-        // SAFETY: as for `unif`; callers pass dn >= 1.
-        unsafe { rapi::R_unif_index(dn) }
+        match self.fast.as_mut() {
+            Some(g) => g.index(dn as u64) as f64,
+            // SAFETY: as for `unif`; callers pass dn >= 1.
+            None => unsafe { rapi::R_unif_index(dn) },
+        }
     }
 
     fn revsort(&mut self, a: &mut [f64], ib: &mut [i32]) {
@@ -128,3 +236,4 @@ impl RDraws for RRng {
         crate::reduce::sum(x, false)
     }
 }
+

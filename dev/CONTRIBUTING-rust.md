@@ -100,6 +100,13 @@ Rules the code follows (PLAN.md section 1):
 * R's RNG only inside `rng::with_rng()`: it loads the state with `GetRNGstate()`,
   hands out the `!Send` token `RRng`, and writes the state back with
   `PutRNGstate()` on every exit (return, error, panic). Never draw on a worker.
+* Every draw goes through `RRng` (`fill`, `fill_vec`, `RDraws`). Inside a run loop
+  with `tidyABM.rng = "fast"` (the default) `RRng` draws from tidyABM's own
+  generator (`tidyabm-core/src/xoshiro.rs`, dev/adr/0006) and loads R's state only
+  for an Rmath variate it does not make. Bit-for-bit parity with the R engine holds
+  under `tidyABM.rng = "r"`, which `tests/testthat/helper-engine.R` sets for the
+  whole suite (`TIDYABM_RNG=fast` runs it with the fast generator; tests that pin a
+  seed's exact outcome then fail by design).
 * Any call that may raise an R error or warning (`GetRNGstate`, `PutRNGstate`,
   Rmath functions, `R_pow`, which warns for huge exponents) goes through
   `rapi::protect()`: a warning turns into a longjmp under `options(warn = 2)` or an
@@ -218,7 +225,7 @@ functions in R. The elementary functions (`exp`,
 2026-11-29 for the trigonometric ones, extended to the rest the next day, for
 speed): `exp`, `log1p`, `expm1`, `sin`, `cos` and `tan` may differ from R's in the
 last bit for some arguments (seen near zero on macOS arm64); so may the inverse
-and hyperbolic functions and `atan2()` (seen for `atan()`).
+and hyperbolic functions, `atan2()` (seen for `atan()`) and `cor()` on x86_64.
 Group 3's draws (`rbeta`, `rgamma`, `rgeom`: `Node::RDist` kinds 4-6) take
 vector parameters, recycled per draw (`RRng::fill_vec()`); they decline before
 drawing wherever R would make a NaN (the conditions measured against R, e.g. a

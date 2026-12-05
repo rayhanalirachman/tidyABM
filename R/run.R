@@ -388,13 +388,14 @@ model_table <- function(globals, measures, measured, front,
                         call = rlang::caller_env()) {
   check_measure_names(measured, names(globals), call = call)
   if (length(measured)) globals[measured] <- measures[measured]
-  globals[c(intersect(front, names(globals)), setdiff(names(globals), front))]
+  nms <- names(globals)
+  globals[c(unique(front[front %in% nms]), unique(nms[!nms %in% front]))]
 }
 
 #' A measure and a global of one name would be two values for one column
 #' @noRd
 check_measure_names <- function(measured, taken, call = rlang::caller_env()) {
-  clash <- intersect(measured, taken)
+  clash <- if (length(measured)) unique(measured[measured %in% taken])
   if (length(clash)) {
     abm_abort(
       c("A measure cannot share a name with a global or a parameter: {.field {clash}}.",

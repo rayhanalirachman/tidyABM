@@ -321,13 +321,13 @@ materialise_lattice_group <- function(spec, group_name, lat, globals) {
   out$.x <- lat$x
   if (!is.null(lat$y)) out$.y <- lat$y
   mask_extra <- list(n = n, dims = lat$dims)
+  with_env <- setup_env_cache(n, globals)
 
   for (nm in names(spec$cols)) {
     val <- spec$cols[[nm]]
     if (is_formula1(val)) {
-      quo <- rlang::as_quosure(val)
-      quo <- rlang::quo_set_env(quo, setup_eval_env(quo, n, globals))
-      value <- rlang::eval_tidy(quo, data = c(as.list(out), mask_extra))
+      quo <- with_env(rlang::as_quosure(val))
+      value <- setup_eval(quo, c(as.list(out), mask_extra))
     } else {
       value <- val
     }

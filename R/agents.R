@@ -101,7 +101,8 @@ abm_agents <- function(n = NULL, ..., at = NULL) {
       class = "tidyABM_unnamed_column"
     )
   }
-  bad <- grep("^\\.", names(cols), value = TRUE)
+  nms <- as.character(names(cols))
+  bad <- nms[startsWith(nms, ".")]
   if (length(bad)) {
     abm_abort(
       c("Column names beginning with {.code .} are reserved by tidyABM.",
@@ -109,7 +110,7 @@ abm_agents <- function(n = NULL, ..., at = NULL) {
       class = "tidyABM_reserved_column"
     )
   }
-  bad_cell <- grep("^cell_", names(cols), value = TRUE)
+  bad_cell <- nms[startsWith(nms, "cell_")]
   if (length(bad_cell)) {
     abm_abort(
       c("Column names beginning with {.code cell_} are reserved for reading patch columns.",
@@ -141,9 +142,38 @@ validate_abm_agents <- function(x, call = rlang::caller_env()) {
 setup_eval_env <- function(quo, n, globals = list()) {
   env <- rlang::quo_get_env(quo)
   # formula globals do not exist yet: they are computed from the built agents
-  plain <- Filter(Negate(rlang::is_formula), as.list(globals))
+  plain <- as.list(globals)
+  plain <- plain[!vapply(plain, rlang::is_formula, NA)]
   if (length(plain)) env <- list2env(plain, parent = env)
   rlang::new_environment(list(n = function() n), parent = env)
+}
+
+#' A setup formula over `data` (the columns so far, `n`): base `eval()`, which
+#' is cheaper than `eval_tidy()`'s mask, unless it uses the `.data` / `.env`
+#' pronouns or holds an inlined quosure
+#' @noRd
+setup_eval <- function(quo, data) {
+  expr <- rlang::quo_get_expr(quo)
+  if (any(c(".data", ".env", "~") %in% all.names(expr))) {
+    return(rlang::eval_tidy(quo, data = data))
+  }
+  eval(expr, list2env(data, parent = rlang::quo_get_env(quo)))
+}
+
+#' `quo` with [setup_eval_env()] as its environment, built once per formula
+#' environment of a group (its formulas usually share one)
+#' @noRd
+setup_env_cache <- function(n, globals) {
+  last <- NULL
+  built <- NULL
+  function(quo) {
+    env <- rlang::quo_get_env(quo)
+    if (is.null(built) || !identical(env, last)) {
+      last <<- env
+      built <<- setup_eval_env(quo, n, globals)
+    }
+    rlang::quo_set_env(quo, built)
+  }
 }
 
 #' Build the tibble for one agent group
@@ -154,14 +184,14 @@ materialise_agents <- function(spec, group_name, id_offset = 0L,
   # a plain list while the columns are added, one tibble at the end
   out <- list(.id = id_offset + seq_len(n))
   mask_extra <- list(n = n)
+  with_env <- setup_env_cache(n, globals)
 
   for (nm in names(spec$cols)) {
     val <- spec$cols[[nm]]
     if (is_formula1(val)) {
-      quo <- rlang::as_quosure(val)
-      quo <- rlang::quo_set_env(quo, setup_eval_env(quo, n, globals))
+      quo <- with_env(rlang::as_quosure(val))
       value <- withCallingHandlers(
-        rlang::eval_tidy(quo, data = c(as.list(out), mask_extra)),
+        setup_eval(quo, c(as.list(out), mask_extra)),
         error = function(e) {
           if (inherits(e, "tidyABM_error")) return()
           rethrow_column_error(e, nm, group_name, spec, names(out), globals, call)

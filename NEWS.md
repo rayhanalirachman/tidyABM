@@ -1,5 +1,64 @@
 # tidyABM (development version)
 
+## Fused rules, threaded neighbours, faster draws
+
+* Elementwise rules are evaluated in chunks of 256 rows by one compiled program instead
+  of one vector per expression node, and a rule of the form `x ~ if_else(cond, new, x)`
+  writes only the rows that change.
+* Grid neighbour sums (as in Schelling) run on several threads above a work threshold;
+  results are identical for any thread count. `options(tidyABM.threads = 1)` turns this
+  off; the default is the number of cores, at most 8.
+* The fast generator draws in four lanes for bulk draws, and shuffles, role coin flips
+  and `one_of` partner draws use it; random pairings write their output and each agent's
+  partner row in one pass. Under `options(tidyABM.rng = "r")` every draw is the same as
+  before; under the default generator the stream differs from the previous version.
+* Less R work per run before and after the loop (`abm_setup()`, `abm_run()`).
+
+  | Model (large) | before | after |
+  |---|---|---|
+  | SIR | 22 ms | 14 ms |
+  | Wealth | 13 ms | 9.4 ms |
+  | Deffuant | 8.3 ms | 6.4 ms |
+  | Schelling | 12.5 ms | 7.3 ms |
+  | Flocking | 31 ms | 27 ms |
+  | WolfSheep | 42 ms | 38 ms |
+
+## Faster matching models
+
+* A native `abm_match()` now records each agent's match row and partner once, so the
+  rules that follow read `partner_*`, `.role` and `.group_id` without looking ids up
+  again. Shuffles run in place, role assignment and `if_else()` avoid unpredictable
+  branches, `one_of` matches skip grouping when every group is one agent, and string
+  columns are compared without a call into R per element. Same draws as before.
+
+  | Model (large) | before | after |
+  |---|---|---|
+  | Wealth | 27 ms | 13 ms |
+  | Deffuant | 17.5 ms | 8.3 ms |
+  | SIR | 49 ms | 22 ms |
+
+## Own random number generator
+
+* The Rust tick loop now draws from tidyABM's own generator (xoshiro256++, no new
+  dependency) instead of R's. It is seeded from R's stream at the start of each run,
+  so `set.seed()` and `abm_run(seed =)` reproduce a run exactly, but the draws are no
+  longer the R engine's. `runif()`, `rnorm()`, `rlnorm()`, `rexp()`, `sample()` and
+  `abm_match()`'s shuffles and partner draws use it; the other Rmath variates and
+  steps the loop hands to R still use R's generator. Benchmarks against the previous
+  release:
+
+  | Model (large) | before | after |
+  |---|---|---|
+  | WolfSheep | 63 ms | 42 ms |
+  | Wealth | 50 ms | 27 ms |
+  | Deffuant | 39 ms | 17 ms |
+  | SIR | 83 ms | 49 ms |
+
+  Flocking and Schelling draw nothing inside the loop and are unchanged.
+* `options(tidyABM.rng = "r")` restores R's generator, draw for draw, so results are
+  `identical()` to the R engine's again; the test suite runs this way. See
+  `vignette("engines")`.
+
 ## Faster spatial and multi-group models
 
 * Grid `abm_neighbours(within = .dist <= r)` indexes cells directly in a CSR
@@ -10,16 +69,29 @@
   distance, sorts only kept hits when floating-point summation order requires it,
   evaluates pair chunks in a single pass, and shares pure duplicate subtrees
   across rules via common subexpression elimination (Flocking-large: 68 to
-  51.9 ms).
+  31.6 ms).
 * `abm_match(.by =)` prunes ineligible groups statically, partitions bounded
   integer keys in linear time, fast-paths two-group `sides = .group` matches
-  without stacking, and keeps scoped matches in Rust (`NativeMatch`) without
-  building an R tibble unless an R step reads it.
+  without stacking (now also when one side's eligibility is a bare logical
+  column, which fell back to the stacked match before), and keeps scoped
+  matches in Rust (`NativeMatch`) without building an R tibble unless an R step
+  reads it.
 * Grid `abm_move()` flattens cell adjacency into a CSR table (handling bounded
   non-torus grids without per-mover allocations), tracks `random_empty` free
   cells in a two-level bitmap, syncs `.x`/`.y` only on groups that moved, and
   commits changed columns and `abm_birth()` frames in a single protected call
-  (WolfSheep-large: 273 to 138 ms).
+  (WolfSheep-large: 273 to 77 ms).
+* An `abm_rules()` rule after an `abm_match()` whose only grouped part is
+  `runif(n())` is evaluated once over all agents, the draws laid out as the
+  per-pair evaluation takes them, instead of once per pair; other grouped rules
+  that draw load the random number generator once per step instead of once per
+  pair (a well-mixed SIR model with `pair = "one_of"`, 10,000 agents: 1.65 s to
+  87 ms).
+* Steps nested in `abm_match()` no longer stop the steps after them from writing
+  columns in place (every rule write of WolfSheep allocated a new column before),
+  character columns are written in place too, `case_when()` selects column by
+  column, and deaths skip the scan of a lattice's edges when the dead cannot be
+  on them (WolfSheep-large: 81 to 63 ms).
 * `abm_setup()` caches built lattices, lattice edge tables and `abm_space()`
   objects, and `abm_go()` reuses its `RunLoop` and two-slot compiled plans across
   runs while pre-interning standard symbols and tracking bare state columns.
@@ -89,8 +161,8 @@
   `nth()`, `na_if()`, `n_distinct()`, `cumany()`, `cumall()`, `cummean()`,
   `row_number()`, `min_rank()`, `dense_rank()`, `percent_rank()` and
   `cume_dist()`. Results are R's bit for bit, except that the inverse and
-  hyperbolic functions and `atan2()` use the platform's math library and may
-  differ in the last bit (seen for `atan()`). Where R would warn or error, R
+  hyperbolic functions, `atan2()`, and `cor()` (on x86_64) may
+  differ in the last bit (seen for `atan()` and `cor()`). Where R would warn or error, R
   computes the step.
 * `rbeta()`, `rgamma()` (`rate` or `scale`) and `rgeom()` draw natively, with
   R's Rmath code and R's generator, parameters recycled as R recycles them

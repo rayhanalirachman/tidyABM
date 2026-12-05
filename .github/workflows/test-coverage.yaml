@@ -28,6 +28,12 @@ jobs:
 
       - name: Test coverage
         run: |
+          # covr compiles C at -O0, where x87 long-double sums carry other NaN payloads
+          # than R's -O2 build (NA for NaN in the bit-for-bit tests); keep -O2
+          loadNamespace("covr")
+          flags <- getOption("covr.flags")
+          if (length(flags)) options(covr.flags = sub("-O0", "-O2", flags, fixed = TRUE))
+          print(getOption("covr.flags"))
           cov <- covr::package_coverage(
             quiet = FALSE,
             clean = FALSE,

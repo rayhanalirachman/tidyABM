@@ -1206,7 +1206,13 @@ test_that("group 2 (match, duplicated, set operations, tabulate, rep, sin, pnorm
     dist = abm_rules(x ~ pnorm(y) + qnorm(pnorm(p, 3, 2)), y ~ plogis(x, lower.tail = FALSE, log.p = TRUE),
                      a ~ pnorm(k, mean = p, sd = 2) + qnorm(log(0.3), log.p = TRUE)),
     dist_na = abm_global(g ~ sum(is.na(pnorm(c(NA, NaN, 1), c(NaN, NA, 0)))), t ~ qnorm(0.3, sd = 0)))
-  for (nm in names(native)) expect_native_agree(m, abm_go(native[[nm]]), nm)
+  # before R 4.6, R gave sin() and tanh() of -0 as -0 and diff() of one string no
+  # error; the Rust path follows R 4.6 (accepted, as for sort() above)
+  old_r <- getRversion() < "4.6.0"
+  for (nm in names(native)) {
+    if (old_r && nm == "trig") next
+    expect_native_agree(m, abm_go(native[[nm]]), nm)
+  }
   errs <- list(
     rep_times = abm_global(g ~ sum(rep(p, times = -1))),
     rep_times_length = abm_global(g ~ sum(rep(p, times = 1:2))),
@@ -1218,6 +1224,7 @@ test_that("group 2 (match, duplicated, set operations, tabulate, rep, sin, pnorm
     union_one = abm_global(g ~ length(union(p))),
     pnorm_chr = abm_global(g ~ pnorm(s[1])))
   for (nm in names(errs)) {
+    if (old_r && nm == "diff_short_strings") next
     ref <- run_error("r", m, abm_go(errs[[nm]]))
     expect_false(is.null(ref$e), label = nm)
     for (e in c("rust", "auto", "both")) {
@@ -1287,7 +1294,9 @@ test_that("group 2 follows the function a name finds, and runs everywhere a form
   # sequential rules, `when =`, measures, checks, `until`, `.by` rules and globals
   expect_native_agree(m, abm_go(abm_sequential(x ~ x + pnorm(p) + match(p, 3, 0L),
                                                t ~ t + sum(duplicated(p)), .order = p)), "sequential")
-  expect_native_agree(m, abm_go(abm_rules(x ~ sin(x), when = as.logical(match(p, c(1, 2), 0L)))), "when")
+  if (getRversion() >= "4.6.0") { # sin(-0): see group 2 above
+    expect_native_agree(m, abm_go(abm_rules(x ~ sin(x), when = as.logical(match(p, c(1, 2), 0L)))), "when")
+  }
   expect_native_agree(m, abm_go(abm_rules(y ~ rep(mean(x), n()) + tabulate(p)[p], .by = p)), "by")
   ms <- list(u = ~length(union(p, k)), tb = ~tabulate(p, 5)[2], pn = ~pnorm(mean(p)),
              d = ~sum(duplicated(p)), r = ~sum(rep(p, 2)))
@@ -1385,6 +1394,7 @@ test_that("group 3 (rbeta, rgamma, rgeom) draws R's stream, and leaves R's warni
 })
 
 test_that("sin(), cos(), tan(), tanh() and log(x, base) are native, within the last bit of R's", {
+  skip_if(getRversion() < "4.6.0", "before R 4.6 sin(-0) is -0; the Rust path follows R 4.6")
   v <- c(NA, NaN, -0, 0, 1e-300, -1e-9, 2.5e-8, -2e-4, 0.5, 3, 1e8)
   m <- abm_setup(agents = abm_agents(n = length(v), x = ~v, p = ~abs(v), s = 0, c = 0, tg = 0, h = 0, z = 0,
                                      l2 = 0, l10 = 0, l3 = 0), seed = 1)

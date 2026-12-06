@@ -80,6 +80,7 @@ test_that("abm_plot_lattice() leaves empty (NA) cells blank without a warning", 
   d <- data.frame(.x = rep(1:4, 4), .y = rep(1:4, each = 4),
                   type = rep(c("A", "B", NA, "A"), 4))
   p <- abm_plot_lattice(d, fill = type)
+  withr::local_pdf(NULL) # drawing opens a device; keep Rplots.pdf out of tests/
   # the warning, when there is one, comes from the draw stage, not the build
   draw <- function(p) ggplot2::ggplot_gtable(ggplot2::ggplot_build(p))
 

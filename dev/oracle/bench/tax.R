@@ -65,4 +65,4 @@ res <- abm_run(economy, year, ticks = 40, reps = 25, seed = 1, record = "globals
                params = list(audit_rate = c(0, 0.02, 0.04, 0.06, 0.08, 0.10)))
 d <- proc.time() - p
 cat(sprintf("tax %s: real %.1f s, cpu %.1f s\n", basename(pkg), d[["elapsed"]], d[["user.self"]] + d[["sys.self"]]))
-saveRDS(as.data.frame(abm_globals(res)), args[2])
+saveRDS(as.data.frame(res$model), args[2])

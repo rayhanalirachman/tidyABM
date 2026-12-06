@@ -10,21 +10,9 @@ gross_defaults <- list(mu = 0.05, tar = 0.10, sf = 1, pricing = 1, smRP = 15,
                        loangrant = 1, Dmu = 0, Dsig = 0, iD = 0, bCAPRmin = 0,
                        directed = 0)
 
-# MATLAB arithmetic
-mean_m    <- function(x) sum(x) / length(x)
-nanmean_m <- function(x) { x <- x[!is.na(x)]; sum(x) / length(x) }
-max_m     <- function(a, b) if (is.na(b)) a else max(a, b)
-pow_m     <- function(x, y) -stats::pweibull(x, y, lower.tail = FALSE, log.p = TRUE)
-annuity   <- function(P, D, i) {
-  ifelse(D > 1, ifelse(i > 0, P * (i * pow_m(1 + i, pmax(D, 2))) / (pow_m(1 + i, pmax(D, 2)) - 1), pmin(P, P / D)),
-         i * P + P)
-}
-ledger <- function(x0, keep, ...) sum(c(x0, rbind(...)[, keep]))
-gross_randn <- function(draw, sig) {
-  z <- numeric(length(draw))
-  if (sig != 0 && any(draw)) z[draw] <- stats::rnorm(sum(draw))
-  z
-}
+# MATLAB arithmetic is written out in the formulas, with no helper functions, so
+# the Rust engine compiles them: a NaN-skipping mean is
+# `sum(x, na.rm = TRUE) / sum(!is.na(x))`, a power is `^`
 
 # World: firms, households in blocks by employer (matlab/distrib.m); the bank is globals
 gross_world <- function(F = 200, N = 100 * F, seed = 1, params = list()) {
@@ -69,7 +57,14 @@ gross_go <- abm_go(
     act0 ~ case_when(block > 0 ~ 0, dur == 0 ~ 1, dur > 0 & block == 0 ~ 1,
                      TRUE ~ NA_real_),
     aI   ~ if_else(dur > 0, rate * loan, 0),
-    ann  ~ if_else(dur > 0, annuity(loan, dur, rate), 0)),
+    ann  ~ if_else(dur > 0,
+                   if_else(dur > 1,
+                           if_else(rate > 0,
+                                   loan * (rate * (1 + rate)^pmax(dur, 2)) /
+                                     ((1 + rate)^pmax(dur, 2) - 1),
+                                   pmin(loan, loan / dur)),
+                           rate * loan + loan),
+                   0)),
   abm_rules(
     status ~ case_when(dur <= 0                    ~ 0L,
                        cash >= ann                 ~ 1L,
@@ -99,13 +94,13 @@ gross_go <- abm_go(
     active ~ if_else(status == 3L, 0, act0)),
   abm_global(
     lg      ~ sum(lossg[.group == "firm"]),
-    ln      ~ ledger(0, .group == "firm", lossg, -seize),
+    ln      ~ sum(lossg[.group == "firm"] - seize[.group == "firm"]),
     ndef    ~ sum(status == 3L, na.rm = TRUE),
     nrepay  ~ sum(status == 1L, na.rm = TRUE),
     nroll   ~ sum(status == 2L, na.rm = TRUE),
-    bL      ~ ledger(bL, .group == "firm", -(prin + lossg)),
-    bNW     ~ ledger(bNW, .group == "firm", intpaid - lossg, seize),
-    bDEP    ~ ledger(bDEP, .group == "firm", -(intpaid + seize), -prin),
+    bL      ~ bL - sum(prin[.group == "firm"] + lossg[.group == "firm"]),
+    bNW     ~ bNW + sum(intpaid[.group == "firm"] - lossg[.group == "firm"] + seize[.group == "firm"]),
+    bDEP    ~ bDEP - sum(intpaid[.group == "firm"] + seize[.group == "firm"] + prin[.group == "firm"]),
     icr_w   ~ sum(icr * lw, na.rm = TRUE) / sum(lw, na.rm = TRUE),
     icr_med ~ median(icr, na.rm = TRUE)),
 
@@ -113,18 +108,21 @@ gross_go <- abm_go(
   abm_global(
     PD     ~ if (npos > 0) lg / L0 else 0,
     LGD    ~ if (isTRUE(lg > 0)) ln / lg else 0,
+    # the last smRP values, kept as a list column
     pdh    ~ list(c(utils::tail(pdh[[1]], smRP - 1), PD)),
     lgdh   ~ list(c(utils::tail(lgdh[[1]], smRP - 1), LGD)),
-    sPD    ~ mean_m(pdh[[1]]),
-    sLGD   ~ mean_m(lgdh[[1]]),
+    sPD    ~ sum(pdh[[1]]) / length(pdh[[1]]),
+    sLGD   ~ sum(lgdh[[1]]) / length(lgdh[[1]]),
     iDt    ~ iD,
     spread ~ if (pricing == 1) sPD * sLGD / (1 - sPD) else 0,
-    iL     ~ max_m(0, iDt + spread + mu)),
+    iL     ~ if (is.na(iDt + spread + mu)) 0 else max(0, iDt + spread + mu)),
 
   ## Step 1: wage setting, Eq.(1), wage_setting.m
   abm_global(
-    mc1 ~ nanmean_m(cpe1), mc2 ~ nanmean_m(cpe2),
-    mp1 ~ nanmean_m(p1),   mp2 ~ nanmean_m(p2),
+    mc1 ~ sum(cpe1, na.rm = TRUE) / sum(!is.na(cpe1)),
+    mc2 ~ sum(cpe2, na.rm = TRUE) / sum(!is.na(cpe2)),
+    mp1 ~ sum(p1, na.rm = TRUE) / sum(!is.na(p1)),
+    mp2 ~ sum(p2, na.rm = TRUE) / sum(!is.na(p2)),
     anyboth ~ sum(act1 == 1 & act2 == 1, na.rm = TRUE) > 0,
     wga ~ if (anyboth) log(mc1 / mc2) else 0,
     pga ~ if (anyboth) log(mp1 / mp2) else 0),
@@ -152,7 +150,8 @@ gross_go <- abm_go(
   abm_rules(borrow ~ coalesce(cash < wbill, FALSE)),
   abm_rules(
     need ~ if_else(borrow, wbill - cash, 0),
-    zD   ~ gross_randn(borrow, Dsig)),
+    # a normal draw for each borrower, only when durations are random
+    zD   ~ if (Dsig != 0) if_else(borrow, rnorm(n()), 0) else 0),
   abm_rules(
     grant ~ borrow & loangrant != 0,
     deny  ~ borrow & loangrant == 0,
@@ -173,8 +172,8 @@ gross_go <- abm_go(
     ninig    ~ sum(gtype == 1L, na.rm = TRUE),
     ntopup   ~ sum(gtype == 2L, na.rm = TRUE),
     nclose   ~ sum(deny, na.rm = TRUE),
-    bL       ~ ledger(bL, .group == "firm", lent),
-    bDEP     ~ ledger(bDEP, .group == "firm", lent)),
+    bL       ~ bL + sum(lent[.group == "firm"]),
+    bDEP     ~ bDEP + sum(lent[.group == "firm"])),
 
   ## Step 3: wages
   abm_rules(wage_out ~ if_else(active == 1, cpe, 0),
@@ -197,7 +196,9 @@ gross_go <- abm_go(
 
   ## Deposit interest
   abm_global(iDt ~ if (isTRUE(bNW - iDt * bDEP < bCAPRmin * bL))
-                     max_m(0, (bNW - bCAPRmin * bL) / bDEP) else iDt),
+                     if (is.na((bNW - bCAPRmin * bL) / bDEP)) 0
+                     else max(0, (bNW - bCAPRmin * bL) / bDEP)
+                   else iDt),
   abm_rules(dint ~ if (iDt > 0) iDt * (cash - 0.5 * rev) else 0,
             dint ~ if (iDt > 0) iDt * (dep + 0.5 * spend) else 0, .scope = "population"),
   abm_rules(cash ~ cash + dint, nw ~ nw + dint, dep ~ dep + dint, .scope = "population"),
@@ -218,8 +219,8 @@ gross_go <- abm_go(
     gdp   ~ sum(rev[.group == "firm"]),
     wages ~ sum(paid[.group == "firm"]),
     unemp ~ sum(nf[.group == "firm" & active == 0], na.rm = TRUE) / nhh,
-    pm    ~ nanmean_m(p1),
-    wm    ~ nanmean_m(cpe1),
+    pm    ~ sum(p1, na.rm = TRUE) / sum(!is.na(p1)),
+    wm    ~ sum(cpe1, na.rm = TRUE) / sum(!is.na(cpe1)),
     nact  ~ sum(active == 1, na.rm = TRUE))
 )
 
@@ -243,7 +244,7 @@ run_gross <- function(seed = 1, T = 1000, F = 200, N = 100 * F, params = list(),
   w <- gross_world(F, N, seed, params)
   r <- abm_run(w, gross_go, ticks = T, seed = seed, record = "globals",
                measures = gross_residuals, checks = if (checks) gross_checks)
-  g <- merge(as.data.frame(abm_globals(r)), as.data.frame(abm_measures(r)), by = "tick")
+  g <- as.data.frame(r$model)
   g <- g[g$tick >= 1, ]
   g$debt_gdp <- g$bL / g$gdp
   g$profit_share <- 1 - g$wages / g$gdp

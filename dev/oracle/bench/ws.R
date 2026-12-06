@@ -51,7 +51,7 @@ run_one <- function(wolf_gain, w = 40, ticks = 400, seed = 1, record = "globals"
 # usage: TIDYABM_PKG=<pkgdir> Rscript ws.R <out.rds>
 # benchmark: standard regime (wolf_gain = 20), 40x40 torus, 400 ticks, seeds 1..5; arg 1 = output rds
 p <- proc.time(); out <- list()
-for (s in 1:5) { r <- run_one(20, ticks = 400, seed = s); out[[s]] <- cbind(seed = s, as.data.frame(abm_globals(r))) }
+for (s in 1:5) { r <- run_one(20, ticks = 400, seed = s); out[[s]] <- cbind(seed = s, as.data.frame(r$model)) }
 d <- proc.time() - p
 cat(sprintf("wolf-sheep 5 seeds: real %.1f s, cpu %.1f s\n", d[["elapsed"]], d[["user.self"]] + d[["sys.self"]]))
 res <- do.call(rbind, out); saveRDS(res, commandArgs(TRUE)[1])

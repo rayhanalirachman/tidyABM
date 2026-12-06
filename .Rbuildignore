@@ -19,3 +19,4 @@
 ^src/rust/\.cargo-home$
 ^tools/vendor\.sh$
 ^src/rust/deny\.toml$
+^Rplots\.pdf$

@@ -11,9 +11,20 @@ is tidy data.
 
 ``` r
 
+# prebuilt binaries, no Rust toolchain needed
+install.packages("tidyABM", repos = c("https://rayhanalirachman.r-universe.dev",
+                                       "https://cloud.r-project.org"))
+```
+
+Or from GitHub source:
+
+``` r
+
 # install.packages("pak")
 pak::pak("rayhanalirachman/tidyABM")
 ```
+
+Building from GitHub source needs Rust (cargo, rustc \>= 1.81).
 
 ## Three parts
 

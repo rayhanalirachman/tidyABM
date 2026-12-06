@@ -42,7 +42,8 @@
 
     <div class="section level2">
 <h2 class="pkg-version" data-toc-text="development version" id="tidyabm-development-version">tidyABM (development version)<a class="anchor" aria-label="anchor" href="#tidyabm-development-version"></a></h2>
-<div class="section level3">
+<ul><li>tidyABM is available as prebuilt binaries from R-universe (<code>https://rayhanalirachman.r-universe.dev</code>).</li>
+</ul><div class="section level3">
 <h3 id="fused-rules-threaded-neighbours-faster-draws-development-version">Fused rules, threaded neighbours, faster draws<a class="anchor" aria-label="anchor" href="#fused-rules-threaded-neighbours-faster-draws-development-version"></a></h3>
 <ul><li><p>Elementwise rules are evaluated in chunks of 256 rows by one compiled program instead of one vector per expression node, and a rule of the form <code>x ~ if_else(cond, new, x)</code> writes only the rows that change.</p></li>
 <li><p>Grid neighbour sums (as in Schelling) run on several threads above a work threshold; results are identical for any thread count. <code>options(tidyABM.threads = 1)</code> turns this off; the default is the number of cores, at most 8.</p></li>

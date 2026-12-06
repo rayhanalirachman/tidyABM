@@ -76,8 +76,14 @@
 <h2 id="installation">Installation<a class="anchor" aria-label="anchor" href="#installation"></a>
 </h2>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="co"># prebuilt binaries, no Rust toolchain needed</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="st">"tidyABM"</span>, repos <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"https://rayhanalirachman.r-universe.dev"</span>,</span>
+<span>                                       <span class="st">"https://cloud.r-project.org"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>Or from GitHub source:</p>
+<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># install.packages("pak")</span></span>
 <span><span class="fu">pak</span><span class="fu">::</span><span class="fu"><a href="https://pak.r-lib.org/reference/pak.html" class="external-link">pak</a></span><span class="op">(</span><span class="st">"rayhanalirachman/tidyABM"</span><span class="op">)</span></span></code></pre></div>
+<p>Building from GitHub source needs Rust (cargo, rustc &gt;= 1.81).</p>
 </div>
 <div class="section level2">
 <h2 id="three-parts">Three parts<a class="anchor" aria-label="anchor" href="#three-parts"></a>
@@ -113,7 +119,7 @@
 </tr>
 </tbody>
 </table>
-<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">world</span>  <span class="op">&lt;-</span> <span class="fu"><a href="reference/abm_setup.html">abm_setup</a></span><span class="op">(</span><span class="va">...</span><span class="op">)</span>                                <span class="co"># 1</span></span>
 <span><span class="va">go</span>     <span class="op">&lt;-</span> <span class="fu"><a href="reference/abm_go.html">abm_go</a></span><span class="op">(</span><span class="va">...</span><span class="op">)</span>                                   <span class="co"># 2</span></span>
 <span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">world</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="va">...</span>, seed <span class="op">=</span> <span class="va">...</span><span class="op">)</span>   <span class="co"># 3</span></span></code></pre></div>
@@ -124,7 +130,7 @@
 <h2 id="a-whole-model">A whole model<a class="anchor" aria-label="anchor" href="#a-whole-model"></a>
 </h2>
 <p>Wilensky and Rand’s <em>Simple Economy</em>: 500 agents start with $100 each, and every tick anyone with money gives $1 to someone else. Nobody is doing anything clever, and inequality shows up anyway: the starting spike spreads, and run far enough past the thousand ticks below it relaxes into an exponential.</p>
-<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://rayhanalirachman.github.io/tidyABM/">tidyABM</a></span><span class="op">)</span></span>
 <span></span>
 <span><span class="co"># 1. the world</span></span>
@@ -350,7 +356,7 @@
 </tr></tbody>
 </table>
 <p>So a two-phase model (play, then imitate) is written flat and in order:</p>
-<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">go</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/abm_go.html">abm_go</a></span><span class="op">(</span></span>
 <span>  <span class="fu"><a href="reference/abm_match.html">abm_match</a></span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"random"</span><span class="op">)</span>,</span>
 <span>  <span class="fu"><a href="reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">payoff</span> <span class="op">~</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/case-and-replace-when.html" class="external-link">case_when</a></span><span class="op">(</span><span class="va">...</span><span class="op">)</span><span class="op">)</span>,</span>
@@ -415,14 +421,14 @@
 <h2 id="many-runs">Many runs<a class="anchor" aria-label="anchor" href="#many-runs"></a>
 </h2>
 <p>An experiment is the same third statement with two more arguments. <code>params</code> overrides the model’s globals, one run per value and every combination of several; <code>reps</code> repeats each of those.</p>
-<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">500</span>, seed <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>                  params <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>step <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">5</span>, <span class="fl">10</span><span class="op">)</span><span class="op">)</span>,</span>
 <span>                  reps   <span class="op">=</span> <span class="fl">20</span><span class="op">)</span></span></code></pre></div>
 <p>Sixty runs, stacked into one result with <code>.run</code>, <code>.rep</code> and a <code>step</code> column in front of the ordinary ones in both tables. A single run has no <code>.run</code> or <code>.rep</code>. One seed covers the whole thing, a seed per run being derived from it, so an experiment reproduces at once rather than run by run.</p>
 <p>A parameter is a global, and every run builds its world again with it. To sweep <code>n</code>, <code>degree</code> or <code>dims</code>, make it a global and name it in the <code><a href="reference/abm_setup.html">abm_setup()</a></code> call (<code>abm_agents(n = N)</code>). Without <code>abm_setup(seed =)</code> each run draws its own starting columns and random network. <code><a href="reference/abm_run.html">abm_run()</a></code> also accepts <code>until = ~expr</code> to stop early once a population/global condition is reached.</p>
 <p><code>measures</code> is how you get numbers out of sixty runs without keeping sixty populations. Each one is a one-sided formula evaluated over the whole population once per tick:</p>
-<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">500</span>, seed <span class="op">=</span> <span class="fl">1</span>, reps <span class="op">=</span> <span class="fl">20</span>,</span>
 <span>                  record   <span class="op">=</span> <span class="st">"globals"</span>,</span>
 <span>                  measures <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>gini <span class="op">=</span> <span class="op">~</span><span class="fu">gini</span><span class="op">(</span><span class="va">money</span><span class="op">)</span>, broke <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">money</span> <span class="op">==</span> <span class="fl">0</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
@@ -493,6 +499,8 @@
 <h2 data-toc-skip>Dev status</h2>
 <ul class="list-unstyled">
 <li><a href="https://github.com/rayhanalirachman/tidyABM/actions/workflows/R-CMD-check.yaml" class="external-link"><img src="https://github.com/rayhanalirachman/tidyABM/actions/workflows/R-CMD-check.yaml/badge.svg" alt="R-CMD-check"></a></li>
+<li><a href="https://rayhanalirachman.r-universe.dev/tidyABM" class="external-link"><img src="https://rayhanalirachman.r-universe.dev/tidyABM/badges/version" alt="r-universe version"></a></li>
+<li><a href="https://rayhanalirachman.r-universe.dev/tidyABM" class="external-link"><img src="https://rayhanalirachman.r-universe.dev/tidyABM/badges/checks" alt="r-universe status"></a></li>
 <li><a href="https://lifecycle.r-lib.org/articles/stages.html#experimental" class="external-link"><img src="https://img.shields.io/badge/lifecycle-experimental-orange.svg" alt="Lifecycle: experimental"></a></li>
 </ul>
 </div>

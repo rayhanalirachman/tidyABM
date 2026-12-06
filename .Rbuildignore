@@ -11,7 +11,6 @@
 ^models$
 ^\.DS_Store$
 ^CITATION\.cff$
-^codecov\.yml$
 ^src/rust/\.cargo$
 ^src/rust/target$
 ^src/Makevars$

@@ -4,7 +4,7 @@
 # its advisories check reads the RustSec database that cargo-audit uses).
 on:
   push:
-    branches: [rust]
+    branches: [main]
   pull_request:
     paths: ['src/rust/**', '.github/workflows/rust.yaml']
   workflow_dispatch:

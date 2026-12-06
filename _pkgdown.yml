@@ -6,17 +6,17 @@ template:
 home:
   links:
   - text: Comparison with Agents.jl, Ark.jl and Mesa
-    href: https://github.com/rayhanalirachman/tidyABM/tree/rust/dev/abm-comparison
+    href: https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison
   - text: The model corpus
-    href: https://github.com/rayhanalirachman/tidyABM/blob/rust/models/README.md
+    href: https://github.com/rayhanalirachman/tidyABM/blob/main/models/README.md
   - text: The 54 non-spatial models
-    href: https://github.com/rayhanalirachman/tidyABM/blob/rust/models/non-spatial/README.md
+    href: https://github.com/rayhanalirachman/tidyABM/blob/main/models/non-spatial/README.md
   - text: The spatial models
-    href: https://github.com/rayhanalirachman/tidyABM/blob/rust/models/spatial/README.md
+    href: https://github.com/rayhanalirachman/tidyABM/blob/main/models/spatial/README.md
   - text: What each stress test changed
-    href: https://github.com/rayhanalirachman/tidyABM/blob/rust/models/what-changed.md
+    href: https://github.com/rayhanalirachman/tidyABM/blob/main/models/what-changed.md
   - text: What the grammar still cannot say
-    href: https://github.com/rayhanalirachman/tidyABM/blob/rust/models/open-items.md
+    href: https://github.com/rayhanalirachman/tidyABM/blob/main/models/open-items.md
 
 navbar:
   structure:
@@ -38,7 +38,7 @@ navbar:
       - text: Corrections
         href: articles/corrections.html
       - text: Framework comparison
-        href: https://github.com/rayhanalirachman/tidyABM/tree/rust/dev/abm-comparison
+        href: https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison
 
 reference:
 - title: The three parts

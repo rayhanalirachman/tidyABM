@@ -1,27 +1,39 @@
+# R CMD check --as-cran on every platform tidyABM supports, built the CRAN way:
+# offline from src/rust/vendor.tar.xz with `cargo -j 2`. A failed job uploads its
+# check folder (00install.out with the cargo log, 00check.log, testthat.Rout) as an
+# artifact and puts the error in a public annotation.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 name: R-CMD-check
+
+permissions: read-all
 
 jobs:
   R-CMD-check:
     runs-on: ${{ matrix.config.os }}
-    name: ${{ matrix.config.os }} (${{ matrix.config.r }})
+    name: ${{ matrix.config.os }} (R ${{ matrix.config.r }})
+    continue-on-error: ${{ matrix.config.allow-failure }}
     strategy:
       fail-fast: false
       matrix:
         config:
-          - {os: macos-latest,   r: 'release'}
-          - {os: windows-latest, r: 'release'}
-          - {os: ubuntu-latest,  r: 'devel', http-user-agent: 'release'}
-          - {os: ubuntu-latest,  r: 'release'}
-          - {os: ubuntu-latest,  r: 'oldrel-1'}
+          - {os: ubuntu-latest,  r: 'release', allow-failure: false}
+          - {os: ubuntu-latest,  r: 'devel',   allow-failure: false, http-user-agent: 'release'}
+          - {os: macos-latest,   r: 'release', allow-failure: false}   # arm64
+          - {os: macos-15-intel, r: 'release', allow-failure: false}   # x86_64
+          - {os: windows-latest, r: 'release', allow-failure: false}   # x86_64
+          - {os: windows-11-arm, r: 'release', allow-failure: true}    # allowed to fail (spike S5)
+          - {os: ubuntu-latest,  r: 'oldrel-1', allow-failure: false}
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
+      NOT_CRAN: true
       MAKEFLAGS: -j2
+      _R_CHECK_CRAN_INCOMING_REMOTE_: false
     steps:
       - uses: actions/checkout@v4
       - uses: r-lib/actions/setup-pandoc@v2
@@ -31,13 +43,21 @@ jobs:
           http-user-agent: ${{ matrix.config.http-user-agent }}
           use-public-rspm: true
       - uses: dtolnay/rust-toolchain@stable
+      - name: Toolchain and platform
+        shell: bash
+        run: |
+          cargo --version; rustc --version --verbose
+          Rscript -e 'cat(R.version.string, R.version$platform, "\n"); print(RNGkind())'
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           extra-packages: any::rcmdcheck
           needs: check
       - uses: r-lib/actions/check-r-package@v2
         with:
+          args: 'c("--as-cran", "--no-manual")'
+          error-on: '"warning"'
           upload-snapshots: true
+          upload-results: true
       # The job log needs a GitHub login; annotations are public, so a failed check
       # also puts its error there.
       - name: Show the check error as an annotation
@@ -67,3 +87,37 @@ jobs:
             note("first test failure", from(test, "Failure|Error|segfault"))
             note("end of test output", tail(test, 60))
           }
+      - name: Verify R reference engine and both-mode parity
+        shell: Rscript {0}
+        run: |
+          rcheck <- Sys.glob("check/*.Rcheck")[1]
+          if (is.na(rcheck)) stop("No .Rcheck directory found")
+          .libPaths(c(normalizePath(rcheck), .libPaths()))
+          Sys.setenv(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
+          Sys.setenv(TIDYABM_ENGINE = "r", NOT_CRAN = "true")
+          options(tidyABM.engine = "r")
+          testthat::test_dir("tests/testthat", package = "tidyABM",
+                             reporter = "summary", stop_on_failure = TRUE)
+          Sys.setenv(TIDYABM_ENGINE = "both", NOT_CRAN = "true")
+          options(tidyABM.engine = "both")
+          testthat::test_dir("tests/testthat", package = "tidyABM",
+                             filter = "^rust-(engine|expr|grammar|loop)$",
+                             reporter = "summary", stop_on_failure = TRUE)
+      # The Rust differential tests (test-rust-rng.R, test-rust-reduce.R) name the
+      # platform, long double size and first mismatch in their failure messages; this
+      # prints them, and the library's platform facts, whether the check passed or not.
+      - name: Rust platform facts and testthat output
+        if: always()
+        shell: Rscript {0}
+        run: |
+          rcheck <- Sys.glob("check/*.Rcheck")[1]
+          if (is.na(rcheck)) quit()
+          for (f in Sys.glob(file.path(rcheck, "tests", "testthat.Rout*"))) {
+            cat("==== ", f, "\n"); writeLines(tail(readLines(f), 300))
+          }
+          ns <- tryCatch(loadNamespace("tidyABM", lib.loc = rcheck), error = function(e) NULL)
+          if (is.null(ns)) quit()
+          print(ns$rust_info())
+          cat(R.version.string, R.version$platform, "\n")
+          print(RNGkind())
+          cat("sizeof(long double) in R:", .Machine$sizeof.longdouble, "\n")

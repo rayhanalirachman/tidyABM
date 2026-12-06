@@ -481,8 +481,9 @@ built before anything is timed.
 
 ## CI
 
-* `R-CMD-check-rust.yaml`: `R CMD check --as-cran --no-manual` on Linux (R release
-  and devel), macOS arm64 and Intel, Windows x86_64, and Windows arm64 (allowed to
-  fail), on pushes to `rust`. A failed job uploads its check folder as an artifact.
+* `R-CMD-check.yaml`: `R CMD check --as-cran --no-manual` on Linux (R release,
+  devel and oldrel-1), macOS arm64 and Intel, Windows x86_64, and Windows arm64
+  (allowed to fail), on pushes to `main` and pull requests. A failed job uploads its
+  check folder as an artifact.
 * `rust.yaml`: fmt, clippy, `cargo test`, the 1.81 build, cargo-deny.
-* `R-CMD-check.yaml`, `pkgdown.yaml`, `test-coverage.yaml` run for `main` as before.
+* `pkgdown.yaml`, `test-coverage.yaml` run for `main`.

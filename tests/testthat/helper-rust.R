@@ -8,11 +8,16 @@ rust_platform <- function() {
          .Machine$sizeof.longdouble, "), RNGkind ", paste(RNGkind(), collapse = "/"))
 }
 
-# NA and NaN told apart, and doubles compared bit for bit (identical() treats all
-# NaN payloads and both zeros alike)
+# NA and NaN told apart (identical() does that), and every other double compared
+# bit for bit, so 0 and -0 stay apart. A NaN's payload and sign bits are not
+# compared: they are the chip's, not R's (R-universe: arm64 Linux's 0/0 is
+# 7fff..., M1's 7ff8...; R 4.5 on macOS quiets NA to 7ff8...7a2), and R itself
+# only promises which of NA and NaN.
 same_bits <- function(a, b) {
-  identical(a, b) &&
-    (!is.double(a) || identical(writeBin(as.vector(a), raw()), writeBin(as.vector(b), raw())))
+  if (!identical(a, b)) return(FALSE)
+  if (!is.double(a)) return(TRUE)
+  num <- !is.na(a)
+  identical(writeBin(as.vector(a)[num], raw()), writeBin(as.vector(b)[num], raw()))
 }
 
 first_diff <- function(rust, r) {

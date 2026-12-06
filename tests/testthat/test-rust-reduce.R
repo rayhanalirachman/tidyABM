@@ -1,6 +1,6 @@
 # Migration phase 2: reductions from Rust (and the long-double C helper
 # src/reduce.c) give R's bits: same order, same accumulator, same NA/NaN rules.
-# Doubles are compared bit for bit, which also tells NA from NaN.
+# Numbers are compared bit for bit and NA told from NaN (`same_bits()`).
 
 specials <- c(NA, NaN, Inf, -Inf, 0, -0, .Machine$double.xmax, -.Machine$double.xmax,
               .Machine$double.xmin, 5e-324)
@@ -25,10 +25,20 @@ double_ops <- list(
   min_na_rm = function(x) suppressWarnings(min(x, na.rm = TRUE)))
 
 check_ops <- function(x, label, ops = double_ops) {
+  # ?NA: with both NA and NaN in the input, which of the two comes out "may
+  # depend on the R platform" (macOS x86_64 gives NaN for sum(c(NaN, NA)), M1 NA)
+  both <- is.double(x) && any(is.nan(x)) && any(is.na(x) & !is.nan(x))
   for (op in names(ops)) {
     na_rm <- endsWith(op, "_na_rm")
     rust <- suppressWarnings(rust_reduce(sub("_na_rm$", "", op), x, na_rm))
-    expect_same_as_r(rust, ops[[op]](x), paste(op, "of", label))
+    r <- ops[[op]](x)
+    if (both && !na_rm) {
+      ok <- identical(is.na(rust), is.na(r)) && same_bits(rust[!is.na(r)], r[!is.na(r)])
+      expect(ok, paste0(op, " of ", label, ": Rust and R differ beyond NA vs NaN on ",
+                        rust_platform(), "; ", first_diff(rust, r)))
+    } else {
+      expect_same_as_r(rust, r, paste(op, "of", label))
+    }
   }
 }
 
@@ -108,9 +118,9 @@ test_that("empty vectors reduce as in R", {
   }
 })
 
-test_that("the mean of nothing is a run-time 0/0, with the hardware's NaN sign", {
-  # CI 775a129: a NaN constant (sign bit clear) differed from R on x86_64, where
-  # 0/0 sets the sign bit (fff8000000000000); arm64 clears it (7ff8000000000000)
+test_that("the mean of nothing is a run-time 0/0: NaN, not NA", {
+  # CI 775a129 found a NaN constant's sign bit differing from x86_64's 0/0; the
+  # sign and payload are the chip's, so `same_bits()` compares only NaN-ness
   zero <- 0
   runtime_nan <- zero / zero
   cases <- list(rs_reduce("mean", double(), FALSE), rs_reduce("mean", NA_real_, TRUE),

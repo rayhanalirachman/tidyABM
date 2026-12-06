@@ -47,13 +47,13 @@ else setup read (R variables, the functions it called) is kept as it was
 when \code{abm_setup()} was called, so changing or removing a variable later
 does not change a rebuilt world.}
 
-\item{seed}{Optional integer. Sets the random seed for setup only, so the
-starting population is reproducible independently of the run. Note that this
-and \code{\link[=abm_run]{abm_run()}}'s \code{seed} do different jobs: this one fixes \emph{who the agents
-are}, \code{abm_run()}'s fixes \emph{what happens to them}. A model whose columns are
-drawn at random needs both to be reproducible end to end. Every world
-\code{\link[=abm_run]{abm_run()}} rebuilds for a sweep or replicates uses it too, so they all
-start from the same population except for what the parameters change.}
+\item{seed}{Optional integer. Pins the starting population. It is not needed
+for reproducibility: without it, a world drawn at random is drawn again from
+\code{\link[=abm_run]{abm_run()}}'s \code{seed} when the run starts, so that one seed reproduces a run end
+to end. With it, the population is the same whatever the run's seed, and every
+world \code{\link[=abm_run]{abm_run()}} rebuilds for a sweep or replicates starts from it, so runs
+differ only in what the parameters change and what the run draws. Use it to
+compare runs on one population, or to look at the exact world before running it.}
 }
 \value{
 An \code{abm_model} object.

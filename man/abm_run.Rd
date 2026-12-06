@@ -121,14 +121,18 @@ fixed population and wrong for a growing one -- a run that ends with fifty
 thousand agents has been keeping every one of them, every tick, since the
 start. \code{record} says how much to keep.
 
-It fixes the run, though, not the model. If the agents' starting columns
-were drawn at random, they were drawn when \code{\link[=abm_setup]{abm_setup()}} was called, and
-this seed comes too late to affect them. Seed both for an experiment that
-reproduces end to end:
+It fixes the starting world too, as one seed covers setup and run in
+NetLogo, Mesa and Agents.jl: a world \code{\link[=abm_setup]{abm_setup()}} drew at random, with no
+\code{seed} of its own, is drawn again from this seed when the run starts. The
+world printed after \code{\link[=abm_setup]{abm_setup()}} is then not the one the run starts from.
+To pin the population, and look at it before running, give \code{\link[=abm_setup]{abm_setup()}} a
+\code{seed} as well; runs then differ only in what they draw:
 
 \if{html}{\out{<div class="sourceCode r">}}\preformatted{m <- abm_setup(agents = abm_agents(n = 100, x = ~runif(n)), seed = 1)
 r <- abm_run(m, go, ticks = 100, seed = 1)
 }\if{html}{\out{</div>}}
+
+A world changed by hand after \code{\link[=abm_setup]{abm_setup()}} runs as it stands.
 }
 \section{Many runs}{
 
@@ -169,9 +173,11 @@ run starts from the same population except for what the parameters change,
 and replicates differ only in what the run draws. Without one, each run
 draws its own world, starting columns and random network included, from the
 run's seed, so \code{seed} here reproduces the worlds as well as the runs. A
-single run (no \code{params}, \code{reps = 1}) is handed the world as it was built, and
-so is a sweep under a setup seed of globals the setup never reads, since
-rebuilding it would give the same world. A world changed by hand after
+single run (no \code{params}, \code{reps = 1}) does the same when it has a \code{seed}; it
+is handed the world as it was built when it has none, when setup drew
+nothing at random, or under a setup seed, and so is a sweep under a setup
+seed of globals the setup never reads, since rebuilding it would give the
+same world. A world changed by hand after
 \code{\link[=abm_setup]{abm_setup()}} (\code{m$globals$x <- 1}) is an error where it would be rebuilt,
 since rebuilding it would lose the change.
 

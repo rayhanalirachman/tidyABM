@@ -568,11 +568,10 @@ b <- abm_run(economy, go, ticks = 20, seed = 42)
 identical(as.data.frame(a$agents), as.data.frame(b$agents))
 ```
 
-There is a sharp edge here worth knowing about. `abm_run()`'s seed fixes the
-*run*, not the *model*. If your agents' starting columns are random, they were
-drawn when `abm_setup()` was called, before `abm_run()` had a chance to set
-anything, so two experiments built the same way can start from different
-populations:
+That one seed covers the starting world too. If your agents' starting columns
+are random, `abm_run()` draws them again from its own seed when the run starts,
+as NetLogo, Mesa and Agents.jl do, so two experiments built the same way start
+from the same population whatever the random state was when `abm_setup()` ran:
 
 ```{r}
 random_pop <- function() abm_setup(agents = abm_agents(n = 50, x = ~runif(n)))
@@ -583,17 +582,16 @@ set.seed(2); two <- abm_run(random_pop(), noop_go, ticks = 1, seed = 5)
 identical(one$agents$x, two$agents$x)
 ```
 
-Seed both, and the whole experiment reproduces:
+`abm_setup()` has a `seed` of its own for when you want to pin the population:
+to compare runs on one population, with only the run's draws changing, or to
+look at the exact world before running it. Without it, the world printed after
+`abm_setup()` is not the one the run starts from.
 
 ```{r}
-experiment <- function() {
-  m <- abm_setup(agents = abm_agents(n = 50, x = ~runif(n)), seed = 4)
-  noop_go <- abm_go(abm_rules(x ~ x))
-  abm_run(m, noop_go, ticks = 1, seed = 5)
-}
-set.seed(1); one <- experiment()
-set.seed(2); two <- experiment()
-identical(one$agents$x, two$agents$x)
+m <- abm_setup(agents = abm_agents(n = 50, x = ~runif(n)), seed = 4)
+a <- abm_run(m, noop_go, ticks = 1, seed = 5)
+b <- abm_run(m, noop_go, ticks = 1, seed = 6)
+identical(a$agents$x[a$agents$tick == 0], b$agents$x[b$agents$tick == 0])
 ```
 
 One further caveat: a seed fixes a run given a version of the package, not across

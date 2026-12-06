@@ -1,3 +1,13 @@
+# tidyABM (development version)
+
+* `abm_run(seed =)` now reproduces a single run end to end, its starting world
+  included, as one seed does in NetLogo, Mesa and Agents.jl. A world that
+  `abm_setup()` drew at random, with no `seed` of its own, is drawn again from
+  the run's seed, as it already was for `reps` and `params`. Before, the same
+  script gave a different starting population on every run unless both seeds
+  were set. `abm_setup(seed =)` still pins the population. Breaking: a single
+  seeded run of such a world gives different numbers than in 0.9.0.
+
 # tidyABM 0.9.0
 
 * tidyABM is available as prebuilt binaries from R-universe

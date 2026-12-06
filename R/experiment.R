@@ -99,10 +99,18 @@ apply_params <- function(model, values) {
 #' A world changed by hand after it was built cannot be rebuilt without losing
 #' the change, so that is an error rather than a silent loss.
 #' @noRd
-check_rebuild <- function(model, params, reps, call = rlang::caller_env()) {
-  if (is.function(model) || (is.null(params) && reps == 1L)) return(FALSE)
+check_rebuild <- function(model, params, reps, seed = NULL, call = rlang::caller_env()) {
+  if (is.function(model)) return(FALSE)
   recipe <- model$recipe
   if (is.null(recipe)) return(FALSE)
+  if (is.null(params) && reps == 1L) {
+    # one seed reproduces a run end to end, as in NetLogo, Mesa and Agents.jl: a
+    # world setup drew at random, with no setup seed, is drawn again from the
+    # run's. A world edited by hand is run as it stands, since a rebuild would
+    # lose the edit.
+    return(!is.null(seed) && is.null(recipe$seed) && isTRUE(recipe$random) &&
+             identical(unclass(model)[names(recipe$built)], recipe$built))
+  }
   shadowed <- intersect(names(params), recipe$shadowed)
   if (length(shadowed)) {
     abm_abort(

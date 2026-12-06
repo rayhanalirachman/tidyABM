@@ -17,6 +17,27 @@ test_that("a single run keeps the columns it always had", {
   expect_equal(attr(r, "runs"), 1L)
 })
 
+test_that("one run seed reproduces a world setup drew at random", {
+  soup <- function(...) abm_setup(agents = abm_agents(n = 40, x = ~runif(n)), ...)
+  noop <- abm_go(abm_rules(x ~ x))
+  start <- function(r) r$agents$x[r$agents$tick == 0]
+  # whatever the random state when the world was built
+  one <- withr::with_seed(1, abm_run(soup(), noop, ticks = 1, seed = 5))
+  two <- withr::with_seed(2, abm_run(soup(), noop, ticks = 1, seed = 5))
+  expect_identical(start(one), start(two))
+  other <- withr::with_seed(1, abm_run(soup(), noop, ticks = 1, seed = 6))
+  expect_false(identical(start(one), start(other)))
+  # a setup seed pins the world whatever the run's seed
+  pinned <- soup(seed = 3)
+  expect_identical(start(abm_run(pinned, noop, ticks = 1, seed = 5)), pinned$groups$agents$x)
+  expect_identical(start(abm_run(pinned, noop, ticks = 1, seed = 6)), pinned$groups$agents$x)
+  # no run seed: the world as built; a world edited by hand: run as it stands
+  free <- soup()
+  expect_identical(start(abm_run(free, noop, ticks = 1)), free$groups$agents$x)
+  free$groups$agents$x[1] <- 99
+  expect_identical(start(abm_run(free, noop, ticks = 1, seed = 5))[1], 99)
+})
+
 test_that("a single run is unaffected by the arguments it does not use", {
   withr::local_seed(2002)
   plain <- abm_run(econ(), give, ticks = 8, seed = 42)

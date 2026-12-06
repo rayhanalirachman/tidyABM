@@ -22,15 +22,19 @@
 #' thousand agents has been keeping every one of them, every tick, since the
 #' start. `record` says how much to keep.
 #'
-#' It fixes the run, though, not the model. If the agents' starting columns
-#' were drawn at random, they were drawn when [abm_setup()] was called, and
-#' this seed comes too late to affect them. Seed both for an experiment that
-#' reproduces end to end:
+#' It fixes the starting world too, as one seed covers setup and run in
+#' NetLogo, Mesa and Agents.jl: a world [abm_setup()] drew at random, with no
+#' `seed` of its own, is drawn again from this seed when the run starts. The
+#' world printed after [abm_setup()] is then not the one the run starts from.
+#' To pin the population, and look at it before running, give [abm_setup()] a
+#' `seed` as well; runs then differ only in what they draw:
 #'
 #' ```r
 #' m <- abm_setup(agents = abm_agents(n = 100, x = ~runif(n)), seed = 1)
 #' r <- abm_run(m, go, ticks = 100, seed = 1)
 #' ```
+#'
+#' A world changed by hand after [abm_setup()] runs as it stands.
 #'
 #' @section Many runs:
 #'
@@ -73,9 +77,11 @@
 #' and replicates differ only in what the run draws. Without one, each run
 #' draws its own world, starting columns and random network included, from the
 #' run's seed, so `seed` here reproduces the worlds as well as the runs. A
-#' single run (no `params`, `reps = 1`) is handed the world as it was built, and
-#' so is a sweep under a setup seed of globals the setup never reads, since
-#' rebuilding it would give the same world. A world changed by hand after
+#' single run (no `params`, `reps = 1`) does the same when it has a `seed`; it
+#' is handed the world as it was built when it has none, when setup drew
+#' nothing at random, or under a setup seed, and so is a sweep under a setup
+#' seed of globals the setup never reads, since rebuilding it would give the
+#' same world. A world changed by hand after
 #' [abm_setup()] (`m$globals$x <- 1`) is an error where it would be rebuilt,
 #' since rebuilding it would lose the change.
 #'
@@ -285,7 +291,7 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
   }
   reps <- as.integer(reps)
   params <- check_params(params, model)
-  rebuild <- check_rebuild(model, params, reps)
+  rebuild <- check_rebuild(model, params, reps, seed)
   # checked; not sent to a worker a second time
   if (rebuild) model$recipe$built <- NULL
   measures <- check_measures(measures)

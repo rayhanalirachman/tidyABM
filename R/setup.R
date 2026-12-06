@@ -51,13 +51,13 @@ new_abm_model <- function(groups, globals, edges, network_spec,
 #'   else setup read (R variables, the functions it called) is kept as it was
 #'   when `abm_setup()` was called, so changing or removing a variable later
 #'   does not change a rebuilt world.
-#' @param seed Optional integer. Sets the random seed for setup only, so the
-#'   starting population is reproducible independently of the run. Note that this
-#'   and [abm_run()]'s `seed` do different jobs: this one fixes *who the agents
-#'   are*, `abm_run()`'s fixes *what happens to them*. A model whose columns are
-#'   drawn at random needs both to be reproducible end to end. Every world
-#'   [abm_run()] rebuilds for a sweep or replicates uses it too, so they all
-#'   start from the same population except for what the parameters change.
+#' @param seed Optional integer. Pins the starting population. It is not needed
+#'   for reproducibility: without it, a world drawn at random is drawn again from
+#'   [abm_run()]'s `seed` when the run starts, so that one seed reproduces a run end
+#'   to end. With it, the population is the same whatever the run's seed, and every
+#'   world [abm_run()] rebuilds for a sweep or replicates starts from it, so runs
+#'   differ only in what the parameters change and what the run draws. Use it to
+#'   compare runs on one population, or to look at the exact world before running it.
 #'
 #' @return An `abm_model` object.
 #' @export
@@ -85,6 +85,8 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
     }
     local_seed(seed)
   }
+  # to tell a world drawn at random from one that is not (`check_rebuild()`)
+  rng0 <- get0(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
   if (!is.list(globals) || (length(globals) && !rlang::is_named(globals))) {
     abm_abort("{.arg globals} must be a named list.",
               class = "tidyABM_bad_globals")
@@ -114,6 +116,8 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
   finish <- function(model) {
     if (isTRUE(.rebuild$on)) return(model)
     recipe$built <- unclass(model)
+    recipe$random <- !identical(rng0, get0(".Random.seed", envir = .GlobalEnv,
+                                           inherits = FALSE))
     model$recipe <- freeze_recipe(recipe, names(plain))
     model
   }

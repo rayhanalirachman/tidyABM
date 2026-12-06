@@ -63,12 +63,12 @@ test_that("seeding setup and run together reproduces an experiment end to end", 
   expect_equal(as.data.frame(a$agents), as.data.frame(b$agents))
 })
 
-test_that("abm_run's seed alone does not fix a randomly drawn population", {
-  # documented sharp edge: the population is drawn when abm_setup() runs
+test_that("abm_run's seed alone fixes a randomly drawn population", {
+  # the world is drawn again from the run's seed, whatever the ambient state
   go <- abm_go(abm_rules(x ~ x))
   withr::local_seed(1); a <- abm_run(abm_setup(agents = abm_agents(n = 50, x = ~runif(n))), go, 1, seed = 5)
   withr::local_seed(2); b <- abm_run(abm_setup(agents = abm_agents(n = 50, x = ~runif(n))), go, 1, seed = 5)
-  expect_false(isTRUE(all.equal(a$agents$x, b$agents$x)))
+  expect_equal(a$agents$x, b$agents$x)
 })
 
 test_that("a seeded run or setup leaves no random state behind", {

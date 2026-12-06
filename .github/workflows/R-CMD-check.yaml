@@ -1,6 +1,6 @@
 on:
   push:
-    branches: [main]
+    branches: [rust]
   pull_request:
 
 name: R-CMD-check

@@ -169,7 +169,7 @@ faster) and in brackets the milliseconds.
 | SIR large | 1.00 (3.94 ms) | 1.88 (7.4 ms) | 28.57 (112 ms) | 3.48 (13.7 ms) |
 
 The small sizes, the model code and how to rerun are in
-[`dev/abm-comparison`](https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison).
+[`dev/abm-comparison`](https://github.com/rayhanalirachman/tidyABM/tree/rust/dev/abm-comparison).
 tidyABM runs Schelling large on its default worker threads; the other
 frameworks and models run on one thread. With `options(tidyABM.threads = 1)`
 Schelling large takes about 12.4 ms.

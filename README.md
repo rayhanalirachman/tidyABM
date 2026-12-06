@@ -272,7 +272,7 @@ Experimental. The API is shaped by what porting models turns up, and it is still
 moving. Build on it now and expect to edit that code later.
 
 Fifty-four models are implemented and documented in
-[`models/`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/README.md), each on its
+[`models/`](https://github.com/rayhanalirachman/tidyABM/blob/rust/models/README.md), each on its
 own page with its code, the result it reproduces and its source: thirteen the
 grammar was designed against, two of those rebuilt because the short version
 does not show what the model is known for, and four rounds of ten ported as
@@ -284,9 +284,9 @@ one of those forty models asked for it: `abm_link()`, `abm_neighbours()`,
 `among =`, `cost =`, `within =`, `.by =`, `.order =`, `times =`, `record =`,
 `.scope = "population"`, clique linking, the Poisson and scale-free and ring
 networks, and the cascading semantics of `abm_sequential()`.
-[`models/what-changed.md`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/what-changed.md)
+[`models/what-changed.md`](https://github.com/rayhanalirachman/tidyABM/blob/rust/models/what-changed.md)
 is the history.
-[`models/open-items.md`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/open-items.md)
+[`models/open-items.md`](https://github.com/rayhanalirachman/tidyABM/blob/rust/models/open-items.md)
 is what is still out of reach, and is currently empty.
 
 Several of the validations are quantitative rather than qualitative. Hawks and

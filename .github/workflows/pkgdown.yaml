@@ -1,6 +1,6 @@
 on:
   push:
-    branches: [main]
+    branches: [rust]
   release:
     types: [published]
   workflow_dispatch:

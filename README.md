@@ -2,6 +2,8 @@
 
 <!-- badges: start -->
 [![R-CMD-check](https://github.com/rayhanalirachman/tidyABM/actions/workflows/R-CMD-check.yaml/badge.svg)](https://github.com/rayhanalirachman/tidyABM/actions/workflows/R-CMD-check.yaml)
+[![r-universe version](https://rayhanalirachman.r-universe.dev/tidyABM/badges/version)](https://rayhanalirachman.r-universe.dev/tidyABM)
+[![r-universe status](https://rayhanalirachman.r-universe.dev/tidyABM/badges/checks)](https://rayhanalirachman.r-universe.dev/tidyABM)
 [![Lifecycle: experimental](https://img.shields.io/badge/lifecycle-experimental-orange.svg)](https://lifecycle.r-lib.org/articles/stages.html#experimental)
 <!-- badges: end -->
 
@@ -14,9 +16,19 @@ tibble, rules are dplyr-style formulas, and the output is tidy data.
 ## Installation
 
 ``` r
+# prebuilt binaries, no Rust toolchain needed
+install.packages("tidyABM", repos = c("https://rayhanalirachman.r-universe.dev",
+                                       "https://cloud.r-project.org"))
+```
+
+Or from GitHub source:
+
+``` r
 # install.packages("pak")
 pak::pak("rayhanalirachman/tidyABM")
 ```
+
+Building from GitHub source needs Rust (cargo, rustc >= 1.81).
 
 ## Three parts
 

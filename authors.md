@@ -10,7 +10,7 @@
 ## Citation
 
 Source:
-[`inst/CITATION`](https://github.com/rayhanalirachman/tidyABM/blob/main/inst/CITATION)
+[`inst/CITATION`](https://github.com/rayhanalirachman/tidyABM/blob/rust/inst/CITATION)
 
 Rachman R (2026). *tidyABM: Agent-Based Modelling with Tidy Data and a
 Declarative Grammar*. R package version 0.0.0.9000,

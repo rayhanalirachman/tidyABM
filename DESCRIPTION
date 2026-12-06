@@ -27,6 +27,9 @@ Suggests: ggplot2, knitr, rmarkdown, testthat (>= 3.0.0), withr
 Config/testthat/edition: 3
 VignetteBuilder: knitr
 URL: https://rayhanalirachman.github.io/tidyABM/,
+    https://rayhanalirachman.r-universe.dev/tidyABM,
     https://github.com/rayhanalirachman/tidyABM
 BugReports: https://github.com/rayhanalirachman/tidyABM/issues
 Config/roxygen2/version: 8.1.0
+X-schema.org-keywords: agent-based-model, simulation, netlogo, tidyverse,
+    complex-systems, rust

@@ -1,4 +1,4 @@
-# tidyABM (development version)
+# tidyABM 0.1.0
 
 * tidyABM is available as prebuilt binaries from R-universe
   (`https://rayhanalirachman.r-universe.dev`).

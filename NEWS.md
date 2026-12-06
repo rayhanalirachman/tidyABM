@@ -1,5 +1,8 @@
 # tidyABM (development version)
 
+* tidyABM is available as prebuilt binaries from R-universe
+  (`https://rayhanalirachman.r-universe.dev`).
+
 ## Fused rules, threaded neighbours, faster draws
 
 * Elementwise rules are evaluated in chunks of 256 rows by one compiled program instead

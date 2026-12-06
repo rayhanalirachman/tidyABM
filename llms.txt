@@ -304,7 +304,7 @@ Experimental. The API is shaped by what porting models turns up, and it
 is still moving. Build on it now and expect to edit that code later.
 
 Fifty-four models are implemented and documented in
-[`models/`](https://github.com/rayhanalirachman/tidyABM/blob/rust/models/README.md),
+[`models/`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/README.md),
 each on its own page with its code, the result it reproduces and its
 source: thirteen the grammar was designed against, two of those rebuilt
 because the short version does not show what the model is known for, and
@@ -322,9 +322,9 @@ the `one_of` pairing mode, `among =`, `cost =`, `within =`, `.by =`,
 linking, the Poisson and scale-free and ring networks, and the cascading
 semantics of
 [`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md).
-[`models/what-changed.md`](https://github.com/rayhanalirachman/tidyABM/blob/rust/models/what-changed.md)
+[`models/what-changed.md`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/what-changed.md)
 is the history.
-[`models/open-items.md`](https://github.com/rayhanalirachman/tidyABM/blob/rust/models/open-items.md)
+[`models/open-items.md`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/open-items.md)
 is what is still out of reach, and is currently empty.
 
 Several of the validations are quantitative rather than qualitative.

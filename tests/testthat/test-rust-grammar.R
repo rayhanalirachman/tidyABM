@@ -16,15 +16,15 @@ gram_model <- function(n = 60) {
     globals = list(g = 2, t = 0), seed = 5)
 }
 
-# every double column bit for bit, then the rest with identical()
+# every double column bit for bit, then the rest as the engine check compares it
 expect_bits_agree <- function(got, ref, what) {
   for (tab in c("agents", "model")) for (nm in names(ref[[tab]])) {
     if (is.double(ref[[tab]][[nm]])) {
       expect_same_as_r(got[[tab]][[nm]], ref[[tab]][[nm]], paste(what, tab, nm))
     }
   }
-  expect(identical(got, ref), paste0(what, ": results differ on ", rust_platform(), "; ",
-                                     diff_where(ref, got) %||% "?"))
+  where <- diff_where(ref, got) # NA vs NaN aside, as in same_bits()
+  expect(is.null(where), paste0(what, ": results differ on ", rust_platform(), "; ", where))
 }
 
 run_capture <- function(engine, ...) {

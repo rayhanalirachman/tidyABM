@@ -1,6 +1,6 @@
 # Migration phase 2: reductions from Rust (and the long-double C helper
 # src/reduce.c) give R's bits: same order, same accumulator, same NA/NaN rules.
-# Numbers are compared bit for bit and NA told from NaN (`same_bits()`).
+# Numbers are compared bit for bit, NA and NaN only as missing (`same_bits()`).
 
 specials <- c(NA, NaN, Inf, -Inf, 0, -0, .Machine$double.xmax, -.Machine$double.xmax,
               .Machine$double.xmin, 5e-324)
@@ -25,23 +25,10 @@ double_ops <- list(
   min_na_rm = function(x) suppressWarnings(min(x, na.rm = TRUE)))
 
 check_ops <- function(x, label, ops = double_ops) {
-  # ?NA: with both NA and NaN in the input, which of the two comes out "may
-  # depend on the R platform" (macOS x86_64 gives NaN for sum(c(NaN, NA)), M1 NA).
-  # Inf and -Inf together make a NaN too: sum(c(Inf, -Inf, NA)) is NaN on x86_64.
-  makes_nan <- is.double(x) && (any(is.nan(x)) || (any(x == Inf, na.rm = TRUE) &&
-                                                   any(x == -Inf, na.rm = TRUE)))
-  both <- makes_nan && any(is.na(x) & !is.nan(x))
   for (op in names(ops)) {
     na_rm <- endsWith(op, "_na_rm")
     rust <- suppressWarnings(rust_reduce(sub("_na_rm$", "", op), x, na_rm))
-    r <- ops[[op]](x)
-    if (both && !na_rm) {
-      ok <- identical(is.na(rust), is.na(r)) && same_bits(rust[!is.na(r)], r[!is.na(r)])
-      expect(ok, paste0(op, " of ", label, ": Rust and R differ beyond NA vs NaN on ",
-                        rust_platform(), "; ", first_diff(rust, r)))
-    } else {
-      expect_same_as_r(rust, r, paste(op, "of", label))
-    }
+    expect_same_as_r(rust, ops[[op]](x), paste(op, "of", label))
   }
 }
 

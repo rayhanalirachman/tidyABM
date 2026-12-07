@@ -13,11 +13,13 @@ rust_platform <- function() {
 # compared: they are the chip's, not R's (R-universe: arm64 Linux's 0/0 is
 # 7fff..., M1's 7ff8...; R 4.5 on macOS quiets NA to 7ff8...7a2), and R itself
 # only promises which of NA and NaN.
+# NA vs NaN is not compared: ?NA says which comes out of a mix "may depend on the
+# R platform" (macOS x86_64 gives NaN for sum(c(NaN, NA)), M1 NA)
 same_bits <- function(a, b) {
-  if (!identical(a, b)) return(FALSE)
-  if (!is.double(a)) return(TRUE)
+  if (!is.double(a) || !is.double(b)) return(identical(a, b))
   num <- !is.na(a)
-  identical(writeBin(as.vector(a)[num], raw()), writeBin(as.vector(b)[num], raw()))
+  identical(num, !is.na(b)) && identical(attributes(a), attributes(b)) &&
+    identical(writeBin(as.vector(a)[num], raw()), writeBin(as.vector(b)[num], raw()))
 }
 
 first_diff <- function(rust, r) {

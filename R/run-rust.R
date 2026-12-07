@@ -418,15 +418,18 @@ diff_where <- function(a, b, path = character()) {
   } else if (is.atomic(a) && is.atomic(b) && identical(typeof(a), typeof(b)) &&
              length(a) == length(b)) {
     show <- function(v) if (is.double(v)) sprintf("%.17g", v) else format(v)
+    ua <- unclass(a)
+    ub <- unclass(b)
     for (i in seq_along(a)) {
-      if (!identical(unclass(a)[i], unclass(b)[i])) {
-        return(sprintf("%s, row %d: R %s, Rust %s", here, i, show(unclass(a)[i]),
-                       show(unclass(b)[i])))
+      # ?NA: which of NA and NaN comes out of a mix of the two depends on the platform
+      if (!identical(ua[i], ub[i]) && !(is.double(ua) && is.na(ua[i]) && is.na(ub[i]))) {
+        return(sprintf("%s, row %d: R %s, Rust %s", here, i, show(ua[i]), show(ub[i])))
       }
     }
   } else {
     return(sprintf("%s: R has %s of length %d, Rust %s of length %d", here,
                    class(a)[[1]], length(a), class(b)[[1]], length(b)))
   }
+  if (identical(attributes(a), attributes(b))) return(NULL) # differed only in NA vs NaN
   paste0(here, ": the attributes differ")
 }

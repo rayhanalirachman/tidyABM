@@ -28,11 +28,12 @@ $(STATLIB):
 	# In some environments, ~/.cargo/bin might not be included in PATH, so we need
 	# to set it here to ensure cargo can be invoked. It is appended to PATH and
 	# therefore is only used if cargo is absent from the user's PATH.
+	# offline is not for wasm: -Zbuild-std also builds std, whose own crates (cfg-if, ...) are not vendored
 	export PATH="$(PATH):$(HOME)/.cargo/bin" && \
 	  export CC="$(CC)" && \
 	  export CFLAGS="$(CFLAGS)" && \
 	  export RUSTFLAGS="$(RUSTFLAGS)" && \
-	  if [ -f ./rust/vendor.tar.xz ]; then export CARGO_HOME="$$PWD/rust/.cargo-home"; OFFLINE="-j 2 --offline"; fi && \
+	  if [ -f ./rust/vendor.tar.xz ] && [ "$(TARGET)" != "wasm32-unknown-emscripten" ]; then export CARGO_HOME="$$PWD/rust/.cargo-home"; OFFLINE="-j 2 --offline"; fi && \
 	  @BEFORE_CARGO_BUILD@ \
 	  if [ "$(TARGET)" != "wasm32-unknown-emscripten" ]; then \
 	    cargo build $$OFFLINE $(CARGO_BUILD_ARGS); \

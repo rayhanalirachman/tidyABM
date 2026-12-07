@@ -988,42 +988,60 @@ model short, fast and reproducible:
     `"globals"` plus `measures`; a model whose population grows needs
     this.
 
-All seven in one model, the Simple Economy again, with how unequal the
-start is as a global: 0 gives everyone \$100, and 1 draws starting money
-from an exponential.
+The model on the front page follows them: the Simple Economy again, with
+a global `inequality` that tracks the standard deviation of wealth.
 
 ``` r
 
 library(tidyABM)
 
-# 1. The world. Every constant is a global, so steps can read it and abm_run() can sweep it.
+# 1. The world: 500 agents with $100 each, and a global for inequality.
 economy <- abm_setup(
-  agents  = abm_agents(n = 500, money = ~round((1 - inequality) * 100 + inequality * rexp(n, 1 / 100))),
+  agents  = abm_agents(n = 500, money = 100),
   globals = list(inequality = 0)
 )
 
-# 2. The tick. Built-in steps only; conditions go in `when =`.
+# 2. The tick: givers pass $1 to receivers, then inequality is measured.
 go <- abm_go(
   abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE)),
   abm_rules(money ~ money - 1, when = .role == "giver"),
-  abm_rules(money ~ money + 1, when = .role == "receiver")
+  abm_rules(money ~ money + 1, when = .role == "receiver"),
+  abm_global(inequality ~ sd(money))
 )
 
-# 3. The run. One seed reproduces everything; keep only what you will analyse.
-result <- abm_run(economy, go, ticks = 1000, seed = 1,
-                  params   = list(inequality = c(0, 0.5, 1)), reps = 5,
-                  record   = "final",
-                  measures = list(spread = ~sd(money)))
+# 3. The run: one seed reproduces it.
+result <- abm_run(economy, go, ticks = 1000, seed = 1)
 
-final <- subset(result$model, tick %in% c(0, 1000))
-aggregate(spread ~ inequality + tick, data = final, FUN = mean)
-#>   inequality tick   spread
-#> 1        0.0    0  0.00000
-#> 2        0.5    0 48.62707
-#> 3        1.0    0 99.83488
-#> 4        0.0 1000 32.00963
-#> 5        0.5 1000 56.96286
-#> 6        1.0 1000 99.88224
+result$agents
+#> # A tibble: 500,500 × 4
+#>     tick   .id .group money
+#>    <int> <int> <chr>  <dbl>
+#>  1     0     1 agents   100
+#>  2     0     2 agents   100
+#>  3     0     3 agents   100
+#>  4     0     4 agents   100
+#>  5     0     5 agents   100
+#>  6     0     6 agents   100
+#>  7     0     7 agents   100
+#>  8     0     8 agents   100
+#>  9     0     9 agents   100
+#> 10     0    10 agents   100
+#> # ℹ 500,490 more rows
+result$model
+#> # A tibble: 1,001 × 2
+#>     tick inequality
+#>    <int>      <dbl>
+#>  1     0       0   
+#>  2     1       1.00
+#>  3     2       1.40
+#>  4     3       1.76
+#>  5     4       2.01
+#>  6     5       2.25
+#>  7     6       2.45
+#>  8     7       2.63
+#>  9     8       2.83
+#> 10     9       3.08
+#> # ℹ 991 more rows
 ```
 
 ## Where to go next

@@ -907,40 +907,59 @@ yourself: each run then rebuilds its world from the swept globals, and
 <code>record = "final"</code> or <code>"globals"</code> plus
 <code>measures</code>; a model whose population grows needs this.</li>
 </ol>
-<p>All seven in one model, the Simple Economy again, with how unequal
-the start is as a global: 0 gives everyone $100, and 1 draws starting
-money from an exponential.</p>
+<p>The model on the front page follows them: the Simple Economy again,
+with a global <code>inequality</code> that tracks the standard deviation
+of wealth.</p>
 <div class="sourceCode" id="cb35"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://rayhanalirachman.github.io/tidyABM/">tidyABM</a></span><span class="op">)</span></span>
 <span></span>
-<span><span class="co"># 1. The world. Every constant is a global, so steps can read it and abm_run() can sweep it.</span></span>
+<span><span class="co"># 1. The world: 500 agents with $100 each, and a global for inequality.</span></span>
 <span><span class="va">economy</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span></span>
-<span>  agents  <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">500</span>, money <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="op">(</span><span class="fl">1</span> <span class="op">-</span> <span class="va">inequality</span><span class="op">)</span> <span class="op">*</span> <span class="fl">100</span> <span class="op">+</span> <span class="va">inequality</span> <span class="op">*</span> <span class="fu"><a href="https://rdrr.io/r/stats/Exponential.html" class="external-link">rexp</a></span><span class="op">(</span><span class="va">n</span>, <span class="fl">1</span> <span class="op">/</span> <span class="fl">100</span><span class="op">)</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>  agents  <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">500</span>, money <span class="op">=</span> <span class="fl">100</span><span class="op">)</span>,</span>
 <span>  globals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>inequality <span class="op">=</span> <span class="fl">0</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
-<span><span class="co"># 2. The tick. Built-in steps only; conditions go in `when =`.</span></span>
+<span><span class="co"># 2. The tick: givers pass $1 to receivers, then inequality is measured.</span></span>
 <span><span class="va">go</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span></span>
 <span>  <span class="fu"><a href="../reference/abm_match.html">abm_match</a></span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"random"</span>, role <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>giver <span class="op">=</span> <span class="va">money</span> <span class="op">&gt;</span> <span class="fl">0</span>, receiver <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">)</span>,</span>
 <span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">money</span> <span class="op">~</span> <span class="va">money</span> <span class="op">-</span> <span class="fl">1</span>, when <span class="op">=</span> <span class="va">.role</span> <span class="op">==</span> <span class="st">"giver"</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">money</span> <span class="op">~</span> <span class="va">money</span> <span class="op">+</span> <span class="fl">1</span>, when <span class="op">=</span> <span class="va">.role</span> <span class="op">==</span> <span class="st">"receiver"</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">money</span> <span class="op">~</span> <span class="va">money</span> <span class="op">+</span> <span class="fl">1</span>, when <span class="op">=</span> <span class="va">.role</span> <span class="op">==</span> <span class="st">"receiver"</span><span class="op">)</span>,</span>
+<span>  <span class="fu"><a href="../reference/abm_global.html">abm_global</a></span><span class="op">(</span><span class="va">inequality</span> <span class="op">~</span> <span class="fu"><a href="https://rdrr.io/r/stats/sd.html" class="external-link">sd</a></span><span class="op">(</span><span class="va">money</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
-<span><span class="co"># 3. The run. One seed reproduces everything; keep only what you will analyse.</span></span>
-<span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">1000</span>, seed <span class="op">=</span> <span class="fl">1</span>,</span>
-<span>                  params   <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>inequality <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">0</span>, <span class="fl">0.5</span>, <span class="fl">1</span><span class="op">)</span><span class="op">)</span>, reps <span class="op">=</span> <span class="fl">5</span>,</span>
-<span>                  record   <span class="op">=</span> <span class="st">"final"</span>,</span>
-<span>                  measures <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>spread <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/stats/sd.html" class="external-link">sd</a></span><span class="op">(</span><span class="va">money</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="co"># 3. The run: one seed reproduces it.</span></span>
+<span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">1000</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">final</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/subset.html" class="external-link">subset</a></span><span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">model</span>, <span class="va">tick</span> <span class="op"><a href="https://rdrr.io/r/base/match.html" class="external-link">%in%</a></span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">0</span>, <span class="fl">1000</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/stats/aggregate.html" class="external-link">aggregate</a></span><span class="op">(</span><span class="va">spread</span> <span class="op">~</span> <span class="va">inequality</span> <span class="op">+</span> <span class="va">tick</span>, data <span class="op">=</span> <span class="va">final</span>, FUN <span class="op">=</span> <span class="va">mean</span><span class="op">)</span></span>
-<span><span class="co">#&gt;   inequality tick   spread</span></span>
-<span><span class="co">#&gt; 1        0.0    0  0.00000</span></span>
-<span><span class="co">#&gt; 2        0.5    0 48.62707</span></span>
-<span><span class="co">#&gt; 3        1.0    0 99.83488</span></span>
-<span><span class="co">#&gt; 4        0.0 1000 32.00963</span></span>
-<span><span class="co">#&gt; 5        0.5 1000 56.96286</span></span>
-<span><span class="co">#&gt; 6        1.0 1000 99.88224</span></span></code></pre></div>
+<span><span class="va">result</span><span class="op">$</span><span class="va">agents</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 500,500 × 4</span></span></span>
+<span><span class="co">#&gt;     tick   .id .group money</span></span>
+<span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>     0     1 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>     0     2 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>     0     3 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     0     4 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     0     5 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     0     6 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     0     7 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     0     8 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     0     9 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     0    10 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 500,490 more rows</span></span></span>
+<span><span class="va">result</span><span class="op">$</span><span class="va">model</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 1,001 × 2</span></span></span>
+<span><span class="co">#&gt;     tick inequality</span></span>
+<span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>     0       0   </span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>     1       1.00</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>     2       1.40</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     3       1.76</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     4       2.01</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     5       2.25</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     6       2.45</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     7       2.63</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     8       2.83</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     9       3.08</span></span>
+<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 991 more rows</span></span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="where-to-go-next">Where to go next<a class="anchor" aria-label="anchor" href="#where-to-go-next"></a>

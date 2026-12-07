@@ -793,7 +793,8 @@ of the transfer a global and it becomes something to sweep:</p>
 <span>                      globals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>step <span class="op">=</span> <span class="fl">1</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="va">go2</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span></span>
 <span>  <span class="fu"><a href="../reference/abm_match.html">abm_match</a></span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"random"</span>, role <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>giver <span class="op">=</span> <span class="va">money</span> <span class="op">&gt;=</span> <span class="va">step</span>, receiver <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">money</span> <span class="op">~</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/if_else.html" class="external-link">if_else</a></span><span class="op">(</span><span class="va">.role</span> <span class="op">==</span> <span class="st">"giver"</span>, <span class="va">money</span> <span class="op">-</span> <span class="va">step</span>, <span class="va">money</span> <span class="op">+</span> <span class="va">step</span><span class="op">)</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">money</span> <span class="op">~</span> <span class="va">money</span> <span class="op">-</span> <span class="va">step</span>, when <span class="op">=</span> <span class="va">.role</span> <span class="op">==</span> <span class="st">"giver"</span><span class="op">)</span>,</span>
+<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">money</span> <span class="op">~</span> <span class="va">money</span> <span class="op">+</span> <span class="va">step</span>, when <span class="op">=</span> <span class="va">.role</span> <span class="op">==</span> <span class="st">"receiver"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">many</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy2</span>, <span class="va">go2</span>, ticks <span class="op">=</span> <span class="fl">200</span>, seed <span class="op">=</span> <span class="fl">1</span>, record <span class="op">=</span> <span class="st">"final"</span>,</span>
@@ -869,6 +870,77 @@ population, apart from what the parameters change; without it each run
 draws its own starting columns and random network. You can also pass
 <code>until = ~expr</code> to <code><a href="../reference/abm_run.html">abm_run()</a></code> to stop early as
 soon as a population/global condition holds.</p>
+</div>
+<div class="section level2">
+<h2 id="good-habits">Good habits<a class="anchor" aria-label="anchor" href="#good-habits"></a>
+</h2>
+<p>The examples on this page follow a few habits. They are what keep a
+model short, fast and reproducible:</p>
+<ol style="list-style-type: decimal">
+<li>
+<strong>Three statements.</strong> Build the world, the tick and the
+run as three named objects, so each can be printed, checked and
+reused.</li>
+<li>
+<strong>No loose variables.</strong> Every constant goes in
+<code>globals =</code>. Setup formulas and every step can read it,
+<code>params =</code> can sweep it, and a rebuilt world follows it.</li>
+<li>
+<strong>Built-in steps over your own R functions.</strong> Built-in
+steps run on the Rust engine. A step that calls a user-defined R
+function stays on R (<code><a href="../articles/engines.html">vignette("engines")</a></code>).</li>
+<li>
+<strong>Conditions in <code>when =</code>.</strong>
+<code>abm_rules(x ~ ..., when = cond)</code> reads as the rule it is,
+where <code>if_else(cond, ..., x)</code> hides it.</li>
+<li>
+<strong>One seed, in <code><a href="../reference/abm_run.html">abm_run()</a></code>.</strong> It fixes the
+starting world too. Use <code>abm_setup(seed =)</code> only to keep one
+population across different run seeds.</li>
+<li>
+<strong>Sweeps through <code>params</code> and
+<code>reps</code>.</strong> Don’t loop over <code><a href="../reference/abm_run.html">abm_run()</a></code>
+yourself: each run then rebuilds its world from the swept globals, and
+<code>cores</code> can spread the runs out.</li>
+<li>
+<strong>Keep only what you will analyse.</strong>
+<code>record = "final"</code> or <code>"globals"</code> plus
+<code>measures</code>; a model whose population grows needs this.</li>
+</ol>
+<p>All seven in one model, the Simple Economy again, with how unequal
+the start is as a global: 0 gives everyone $100, and 1 draws starting
+money from an exponential.</p>
+<div class="sourceCode" id="cb35"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://rayhanalirachman.github.io/tidyABM/">tidyABM</a></span><span class="op">)</span></span>
+<span></span>
+<span><span class="co"># 1. The world. Every constant is a global, so steps can read it and abm_run() can sweep it.</span></span>
+<span><span class="va">economy</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span></span>
+<span>  agents  <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">500</span>, money <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="op">(</span><span class="fl">1</span> <span class="op">-</span> <span class="va">inequality</span><span class="op">)</span> <span class="op">*</span> <span class="fl">100</span> <span class="op">+</span> <span class="va">inequality</span> <span class="op">*</span> <span class="fu"><a href="https://rdrr.io/r/stats/Exponential.html" class="external-link">rexp</a></span><span class="op">(</span><span class="va">n</span>, <span class="fl">1</span> <span class="op">/</span> <span class="fl">100</span><span class="op">)</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>  globals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>inequality <span class="op">=</span> <span class="fl">0</span><span class="op">)</span></span>
+<span><span class="op">)</span></span>
+<span></span>
+<span><span class="co"># 2. The tick. Built-in steps only; conditions go in `when =`.</span></span>
+<span><span class="va">go</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_go.html">abm_go</a></span><span class="op">(</span></span>
+<span>  <span class="fu"><a href="../reference/abm_match.html">abm_match</a></span><span class="op">(</span>pair <span class="op">=</span> <span class="st">"random"</span>, role <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>giver <span class="op">=</span> <span class="va">money</span> <span class="op">&gt;</span> <span class="fl">0</span>, receiver <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">money</span> <span class="op">~</span> <span class="va">money</span> <span class="op">-</span> <span class="fl">1</span>, when <span class="op">=</span> <span class="va">.role</span> <span class="op">==</span> <span class="st">"giver"</span><span class="op">)</span>,</span>
+<span>  <span class="fu"><a href="../reference/abm_rules.html">abm_rules</a></span><span class="op">(</span><span class="va">money</span> <span class="op">~</span> <span class="va">money</span> <span class="op">+</span> <span class="fl">1</span>, when <span class="op">=</span> <span class="va">.role</span> <span class="op">==</span> <span class="st">"receiver"</span><span class="op">)</span></span>
+<span><span class="op">)</span></span>
+<span></span>
+<span><span class="co"># 3. The run. One seed reproduces everything; keep only what you will analyse.</span></span>
+<span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">1000</span>, seed <span class="op">=</span> <span class="fl">1</span>,</span>
+<span>                  params   <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>inequality <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">0</span>, <span class="fl">0.5</span>, <span class="fl">1</span><span class="op">)</span><span class="op">)</span>, reps <span class="op">=</span> <span class="fl">5</span>,</span>
+<span>                  record   <span class="op">=</span> <span class="st">"final"</span>,</span>
+<span>                  measures <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>spread <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/stats/sd.html" class="external-link">sd</a></span><span class="op">(</span><span class="va">money</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
+<span></span>
+<span><span class="va">final</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/subset.html" class="external-link">subset</a></span><span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">model</span>, <span class="va">tick</span> <span class="op"><a href="https://rdrr.io/r/base/match.html" class="external-link">%in%</a></span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">0</span>, <span class="fl">1000</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/stats/aggregate.html" class="external-link">aggregate</a></span><span class="op">(</span><span class="va">spread</span> <span class="op">~</span> <span class="va">inequality</span> <span class="op">+</span> <span class="va">tick</span>, data <span class="op">=</span> <span class="va">final</span>, FUN <span class="op">=</span> <span class="va">mean</span><span class="op">)</span></span>
+<span><span class="co">#&gt;   inequality tick   spread</span></span>
+<span><span class="co">#&gt; 1        0.0    0  0.00000</span></span>
+<span><span class="co">#&gt; 2        0.5    0 48.62707</span></span>
+<span><span class="co">#&gt; 3        1.0    0 99.83488</span></span>
+<span><span class="co">#&gt; 4        0.0 1000 32.00963</span></span>
+<span><span class="co">#&gt; 5        0.5 1000 56.96286</span></span>
+<span><span class="co">#&gt; 6        1.0 1000 99.88224</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="where-to-go-next">Where to go next<a class="anchor" aria-label="anchor" href="#where-to-go-next"></a>

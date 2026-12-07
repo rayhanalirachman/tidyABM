@@ -87,7 +87,7 @@ abm_repeat(
 #> $until
 #> <quosure>
 #> expr: ^sum(state == "I") == 0
-#> env:  0x5fd7028b48e0
+#> env:  0x62d3e152f4e0
 #> 
 #> $max
 #> [1] 500
@@ -110,7 +110,7 @@ abm_repeat(
 #> $until
 #> <quosure>
 #> expr: ^all(bid >= partner_ask | bid >= reservation)
-#> env:  0x5fd7028b48e0
+#> env:  0x62d3e152f4e0
 #> 
 #> $max
 #> [1] 20

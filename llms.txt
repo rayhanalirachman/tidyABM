@@ -62,61 +62,59 @@ Every other `abm_*()` function is a step inside
 
 ## A whole model
 
-Wilensky and Rand’s *Simple Economy*: 500 agents start with \$100 each,
-and every tick anyone with money gives \$1 to someone else. Nobody is
-doing anything clever, and inequality shows up anyway: the starting
-spike spreads, and run far enough past the thousand ticks below it
-relaxes into an exponential.
+Wilensky and Rand’s *Simple Economy*: 500 agents, and every tick anyone
+with money gives \$1 to someone else. Nobody is doing anything clever,
+and inequality shows up anyway. Here the global `inequality` sets how
+unequal the start is: 0 gives everyone \$100, and 1 draws starting money
+from an exponential, the distribution the model drifts towards. The run
+sweeps it, five runs per value.
 
 ``` r
 
 library(tidyABM)
 
-# 1. the world
-economy <- abm_setup(agents = abm_agents(n = 500, money = 100))
-
-# 2. the tick
-go <- abm_go(
-  abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE)),
-  abm_rules(money ~ if_else(.role == "giver", money - 1, money + 1))
+# 1. The world. Every constant is a global, so steps can read it and abm_run() can sweep it.
+economy <- abm_setup(
+  agents  = abm_agents(n = 500, money = ~round((1 - inequality) * 100 + inequality * rexp(n, 1 / 100))),
+  globals = list(inequality = 0)
 )
 
-# 3. the run
-result <- abm_run(economy, go, ticks = 1000, seed = 1)
-result
-#> <abm_result> 1000 ticks, 500 distinct agents
-#> 
-#> $agents
-#> # A tibble: 500,500 x 4
-#>     tick   .id .group money
-#>    <int> <int> <chr>  <dbl>
-#>  1     0     1 agents   100
-#>  2     0     2 agents   100
-#>  ...
-#> 
-#> $model
-#> # A tibble: 1,001 x 1
-#>     tick
-#>    <int>
-#>  1     0
-#>  2     1
-#>  ...
+# 2. The tick. Built-in steps only; conditions go in `when =`.
+go <- abm_go(
+  abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE)),
+  abm_rules(money ~ money - 1, when = .role == "giver"),
+  abm_rules(money ~ money + 1, when = .role == "receiver")
+)
+
+# 3. The run. One seed reproduces everything; keep only what you will analyse.
+result <- abm_run(economy, go, ticks = 1000, seed = 1,
+                  params   = list(inequality = c(0, 0.5, 1)), reps = 5,
+                  record   = "final",
+                  measures = list(spread = ~sd(money)))
+
+final <- subset(result$model, tick %in% c(0, 1000))
+aggregate(spread ~ inequality + tick, data = final, FUN = mean)
+#>   inequality tick   spread
+#> 1        0.0    0  0.00000
+#> 2        0.5    0 48.62707
+#> 3        1.0    0 99.83488
+#> 4        0.0 1000 32.00963
+#> 5        0.5 1000 56.96286
+#> 6        1.0 1000 99.88224
 ```
 
+An equal start spreads out slowly, by about the square root of the
+number of ticks, while a start that is already exponential stays where
+it is: that is the model’s resting state.
+
 A result holds two plain tibbles, so the analysis is ordinary dplyr and
-ggplot2: `result$agents` has one row per agent per tick, and
-`result$model` one row per tick with every global and measure. The
-network and relations at the end of the run are read with
+ggplot2: `result$agents` has one row per agent per recorded tick, and
+`result$model` one row per tick with every global and measure. Both
+start with `.run`, `.rep` and the swept parameter. The network and
+relations at the end of the run are read with
 [`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md)
 and
 [`abm_relations()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relations.md).
-
-The rest of this page is the map.
-[`vignette("tidyABM")`](https://rayhanalirachman.github.io/tidyABM/articles/tidyABM.html)
-is the walkthrough, and works the same example line by line.
-[`vignette("grammar")`](https://rayhanalirachman.github.io/tidyABM/articles/grammar.html)
-is the cheat sheet: every step, every special name a rule can use, and
-the five things that trip people up, on one page.
 
 ## The grammar
 
@@ -209,7 +207,7 @@ go <- abm_go(
   abm_match(pair = "random"),
   abm_rules(payoff ~ case_when(...)),
   abm_match(pair = "random"),
-  abm_rules(strategy ~ if_else(partner_payoff > payoff, partner_strategy, strategy))
+  abm_rules(strategy ~ partner_strategy, when = partner_payoff > payoff)
 )
 ```
 
@@ -246,125 +244,91 @@ than a rule, the mode *is* the model.
 
 ## Reproducibility
 
-`abm_run(..., seed =)` sets the seed for the whole run and restores your
-session’s random state afterwards, so a model is reproducible without
-you having to arrange it. It seeds the *run*, not the world: a starting
-column drawn at random (`x = ~runif(n)`) was drawn when
+`abm_run(..., seed =)` reproduces a run end to end, as one seed does in
+NetLogo, Mesa and Agents.jl. It covers what happens each tick, and also
+a starting column
 [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
-was called, so such a model also wants `abm_setup(..., seed =)`. One
-seed fixes who the agents are, the other what happens to them.
+drew at random (`x = ~runif(n)`), which is drawn again from that seed.
+Your session’s random state is restored afterwards, so a model is
+reproducible without you having to arrange it.
 
-`abm_run(..., record =)` controls how much of that to keep: every tick,
-every *n*th tick, only the last one, or none of the populations at all.
+`abm_setup(..., seed =)` is for something else: it pins the starting
+population, so several run seeds can play out on the same agents. A
+world you change by hand after
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+runs as it stands.
+
+`abm_run(..., record =)` controls how much to keep: every tick, every
+*n*th tick, only the last one, or none of the populations at all.
 `result$model` is kept every tick whatever you pass. A fixed population
 can ignore the argument. A growing one can’t, because keeping every
 agent of every tick is what turns a slow run into one the kernel stops.
 
 ## Many runs
 
-An experiment is the same third statement with two more arguments.
-`params` overrides the model’s globals, one run per value and every
-combination of several; `reps` repeats each of those.
+The model above is already an experiment. `params` overrides the model’s
+globals, one run per value and every combination of several; `reps`
+repeats each of those. Its fifteen runs come back stacked into one
+result, with `.run`, `.rep` and an `inequality` column in front of the
+ordinary ones in both tables. A single run has no `.run` or `.rep`. One
+seed covers the whole thing, a seed per run being derived from it, so an
+experiment reproduces at once rather than run by run.
 
-``` r
-
-result <- abm_run(economy, go, ticks = 500, seed = 1,
-                  params = list(step = c(1, 5, 10)),
-                  reps   = 20)
-```
-
-Sixty runs, stacked into one result with `.run`, `.rep` and a `step`
-column in front of the ordinary ones in both tables. A single run has no
-`.run` or `.rep`. One seed covers the whole thing, a seed per run being
-derived from it, so an experiment reproduces at once rather than run by
-run.
-
-A parameter is a global, and every run builds its world again with it.
-To sweep `n`, `degree` or `dims`, make it a global and name it in the
+A parameter is a global, and every run builds its world again with it,
+the way NetLogo’s BehaviorSpace reruns `setup`. That is why the starting
+money follows `inequality`. To sweep `n`, `degree` or `dims`, make it a
+global and name it in the
 [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
-call (`abm_agents(n = N)`). Without `abm_setup(seed =)` each run draws
-its own starting columns and random network.
+call (`abm_agents(n = N)`).
 [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
-also accepts `until = ~expr` to stop early once a population/global
-condition is reached.
+also accepts `until = ~expr` to stop early once a population or global
+condition holds.
 
-`measures` is how you get numbers out of sixty runs without keeping
-sixty populations. Each one is a one-sided formula evaluated over the
-whole population once per tick:
-
-``` r
-
-result <- abm_run(economy, go, ticks = 500, seed = 1, reps = 20,
-                  record   = "globals",
-                  measures = list(gini = ~gini(money), broke = ~mean(money == 0)))
-
-result$model
-#> # A tibble: 10,020 x 5
-#>    .run  .rep  tick   gini broke
-```
-
+`measures` is how you get numbers out of many runs without keeping many
+populations. Each one is a one-sided formula evaluated over the whole
+population once per tick, and goes to its own column of `result$model`.
 A measure is an observation, not model state, and that is not a cosmetic
 distinction: writing the same summary with
 [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md)
-would put it where every rule in the model can read it. A measure goes
-to its column of `result$model` and nowhere else.
+would put it where every rule in the model can read it.
 
 ## Status
 
 Experimental. The API is shaped by what porting models turns up, and it
 is still moving. Build on it now and expect to edit that code later.
 
-Fifty-four models are implemented and documented in
-[`models/`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/README.md),
-each on its own page with its code, the result it reproduces and its
-source: thirteen the grammar was designed against, two of those rebuilt
-because the short version does not show what the model is known for, and
-four rounds of ten ported as stress tests.
-
-Every feature in the package that is not in the founding thirteen exists
-because one of those forty models asked for it:
-[`abm_link()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_link.md),
-[`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md),
-[`abm_tell()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_tell.md),
-[`abm_draw()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_draw.md),
-[`abm_repeat()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_repeat.md),
-the `one_of` pairing mode, `among =`, `cost =`, `within =`, `.by =`,
-`.order =`, `times =`, `record =`, `.scope = "population"`, clique
-linking, the Poisson and scale-free and ring networks, and the cascading
-semantics of
-[`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md).
+The [model
+corpus](https://github.com/rayhanalirachman/tidyABM/blob/main/models/README.md)
+has every model on its own page, with its code, the result it reproduces
+and its source. Every feature beyond the thirteen models the grammar was
+designed against exists because one of the stress-test models asked for
+it:
 [`models/what-changed.md`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/what-changed.md)
-is the history.
-[`models/open-items.md`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/open-items.md)
-is what is still out of reach, and is currently empty.
+is the history, and the [model
+gallery](https://rayhanalirachman.github.io/tidyABM/articles/models.html#how-closely-the-models-reproduce)
+lists the results that match a closed form or a published number.
 
-Several of the validations are quantitative rather than qualitative.
-Hawks and Doves matches the analytic evolutionarily stable frequency
-`V/C` to three decimals across a twelve-fold range of the cost
-parameter. The information cascade matches `p² / (p² + (1-p)²)` at five
-values of the signal accuracy, and Deffuant’s cluster count matches
-`floor(1/(2d))` at six values of the threshold. Watts’s cascade window
-comes out at its closed-form boundaries on both ends. The Minority Game
-reproduces the σ²/α curve with its minimum at the reported critical
-value, and the Naming Game’s two scaling exponents land at 1.45 and 1.39
-against a reported 3/2.
+## Learn more
 
-The fourth round added three more. Division of labour settles at δ/α to
-two decimals whatever the thresholds are. The neutral model’s variant
-counts land on the Ewens sampling formula across two orders of magnitude
-in the innovation rate. Deferred acceptance reproduces Pittel’s `ln n`
-and `n / ln n` on the nose at n = 200, which for a model this simple
-still surprises me.
+- [Get
+  started](https://rayhanalirachman.github.io/tidyABM/articles/tidyABM.html):
+  the walkthrough, which builds a single run of this model step by step
+  and ends with the habits the code above follows.
+- [The grammar on one
+  page](https://rayhanalirachman.github.io/tidyABM/articles/grammar.html):
+  every step, every name a rule can use, and the five things that trip
+  people up.
+- [Model
+  gallery](https://rayhanalirachman.github.io/tidyABM/articles/models.html)
+  and the [model
+  corpus](https://github.com/rayhanalirachman/tidyABM/blob/main/models/README.md):
+  classic models, each with the result it reproduces.
+- [Engines and
+  performance](https://rayhanalirachman.github.io/tidyABM/articles/engines.html):
+  the Rust engine and when a step stays on R.
 
-See
-[`vignette("tidyABM")`](https://rayhanalirachman.github.io/tidyABM/articles/tidyABM.html)
-to get started,
-[`vignette("grammar")`](https://rayhanalirachman.github.io/tidyABM/articles/grammar.html)
-for the one-page cheat sheet,
-[`vignette("models")`](https://rayhanalirachman.github.io/tidyABM/articles/models.html)
-for a tour of the grammar, and
-[`vignette("corrections")`](https://rayhanalirachman.github.io/tidyABM/articles/corrections.html)
-for the three models whose short form runs but is wrong.
+tidyABM is experimental: the API is still moving, so expect to edit code
+you build on it now.
 
 # Package index
 

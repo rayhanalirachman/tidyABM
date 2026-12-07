@@ -26,8 +26,11 @@ double_ops <- list(
 
 check_ops <- function(x, label, ops = double_ops) {
   # ?NA: with both NA and NaN in the input, which of the two comes out "may
-  # depend on the R platform" (macOS x86_64 gives NaN for sum(c(NaN, NA)), M1 NA)
-  both <- is.double(x) && any(is.nan(x)) && any(is.na(x) & !is.nan(x))
+  # depend on the R platform" (macOS x86_64 gives NaN for sum(c(NaN, NA)), M1 NA).
+  # Inf and -Inf together make a NaN too: sum(c(Inf, -Inf, NA)) is NaN on x86_64.
+  makes_nan <- is.double(x) && (any(is.nan(x)) || (any(x == Inf, na.rm = TRUE) &&
+                                                   any(x == -Inf, na.rm = TRUE)))
+  both <- makes_nan && any(is.na(x) & !is.nan(x))
   for (op in names(ops)) {
     na_rm <- endsWith(op, "_na_rm")
     rust <- suppressWarnings(rust_reduce(sub("_na_rm$", "", op), x, na_rm))

@@ -15,7 +15,7 @@ shared globals. The result is the model argument of abm_run()."><meta property="
 
     <a class="navbar-brand me-2" href="../index.html">tidyABM</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.9.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.9.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -117,13 +117,13 @@ does not change a rebuilt world.</p></dd>
 
 
 <dt id="arg-seed">seed<a class="anchor" aria-label="anchor" href="#arg-seed"></a></dt>
-<dd><p>Optional integer. Sets the random seed for setup only, so the
-starting population is reproducible independently of the run. Note that this
-and <code><a href="abm_run.html">abm_run()</a></code>'s <code>seed</code> do different jobs: this one fixes <em>who the agents
-are</em>, <code><a href="abm_run.html">abm_run()</a></code>'s fixes <em>what happens to them</em>. A model whose columns are
-drawn at random needs both to be reproducible end to end. Every world
-<code><a href="abm_run.html">abm_run()</a></code> rebuilds for a sweep or replicates uses it too, so they all
-start from the same population except for what the parameters change.</p></dd>
+<dd><p>Optional integer. Pins the starting population. It is not needed
+for reproducibility: without it, a world drawn at random is drawn again from
+<code><a href="abm_run.html">abm_run()</a></code>'s <code>seed</code> when the run starts, so that one seed reproduces a run end
+to end. With it, the population is the same whatever the run's seed, and every
+world <code><a href="abm_run.html">abm_run()</a></code> rebuilds for a sweep or replicates starts from it, so runs
+differ only in what the parameters change and what the run draws. Use it to
+compare runs on one population, or to look at the exact world before running it.</p></dd>
 
 </dl></div>
     <div class="section level2">

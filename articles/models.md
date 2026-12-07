@@ -55,7 +55,7 @@ go <- abm_go(
 result <- abm_run(elfarol, go, ticks = 20, seed = 2)
 
 result$model$last_attendance
-#>  [1]  60  44  88   0 100   0 100   0 100   0 100   0 100   0 100   0 100   0 100
+#>  [1]  60  45  90   0 100   0 100   0 100   0 100   0 100   0 100   0 100   0 100
 #> [20]   0 100
 ```
 
@@ -133,7 +133,7 @@ go <- abm_go(
 result <- abm_run(ethno, go, ticks = 30, seed = 4)
 
 as.integer(table(result$agents$tick))[c(1, 11, 21, 31)]
-#> [1] 100 103  70  18
+#> [1] 100 128 104  52
 ```
 
 **What it introduced:**
@@ -205,7 +205,7 @@ mean_gap <- function(x) mean(diff(sort(x)))
 c(start = mean_gap(result$agents$opinion[result$agents$tick == 0]),
   end   = mean_gap(result$agents$opinion[result$agents$tick == 100]))
 #>       start         end 
-#> 0.004968612 0.004968612
+#> 0.005006993 0.005006993
 ```
 
 **What it introduced:** `pair = "nearest"`. Note that this pairing is
@@ -316,7 +316,7 @@ result <- abm_run(voter, go, ticks = 200, seed = 8)
 round(c(start = mean(result$agents$opinion[result$agents$tick == 0]),
         end   = mean(result$agents$opinion[result$agents$tick == 200])), 2)
 #> start   end 
-#>  0.53  0.34
+#>  0.54  0.54
 ```
 
 **What it introduced:**
@@ -343,8 +343,8 @@ result <- abm_run(pgg, go, ticks = 20, seed = 9)
 
 table(result$agents$payoff[result$agents$tick == 20])
 #> 
-#>   0 0.5   1 1.5   2 
-#>   4  36  32  24   4
+#>   0 0.5   1 1.5 
+#>  20  28  24  28
 ```
 
 **What it introduced:** `size`, generalising pairs to groups. Rules
@@ -458,9 +458,9 @@ round(tail(result$model, 3), 2)
 #> # A tibble: 3 × 5
 #>    tick bank_deposits bank_loans bank_reserves reserve_ratio
 #>   <dbl>         <dbl>      <dbl>         <dbl>         <dbl>
-#> 1    98         3249.       327.         -1.75           0.1
-#> 2    99         3257.       327.         -0.92           0.1
-#> 3   100         3254.       327.         -1.26           0.1
+#> 1    98         3118        312.         -0.35           0.1
+#> 2    99         3127        312.          0.55           0.1
+#> 3   100         3154.       313.          2.65           0.1
 ```
 
 **What it introduced:**

@@ -306,9 +306,9 @@ abm_run(elfarol, farol_go, ticks = 5, seed = 1)$model
 #>    tick last_attendance
 #>   <int>           <dbl>
 #> 1     0              60
-#> 2     1              53
-#> 3     2              73
-#> 4     3              15
+#> 2     1              48
+#> 3     2              87
+#> 4     3               0
 #> 5     4             100
 #> 6     5               0
 ```
@@ -361,8 +361,8 @@ r <- abm_run(pgg, pgg_go, ticks = 10, seed = 1)
 
 table(r$agents$payoff[r$agents$tick == 10])
 #> 
-#>   0 0.5   1 1.5 
-#>   4  24  52  20
+#>   0 0.5   1 1.5   2 
+#>  16  16  20  44   4
 ```
 
 Grouping is also what makes randomness inside a rule behave: with a
@@ -596,7 +596,7 @@ r <- abm_run(ethno, ethno_go, ticks = 20, seed = 1)
 table(r$agents$tick)[c(1, 11, 21)]
 #> 
 #>   0  10  20 
-#> 100 105  74
+#> 100 110  80
 ```
 
 `cost` says what reproduction costs, as ordinary `column ~ expression`
@@ -783,15 +783,14 @@ identical(as.data.frame(a$agents), as.data.frame(b$agents))
 #> [1] TRUE
 ```
 
-There is a sharp edge here worth knowing about.
-[`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)‘s
-seed fixes the *run*, not the *model*. If your agents’ starting columns
-are random, they were drawn when
-[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
-was called, before
+That one seed covers the starting world too. If your agents’ starting
+columns are random,
 [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
-had a chance to set anything, so two experiments built the same way can
-start from different populations:
+draws them again from its own seed when the run starts, as NetLogo, Mesa
+and Agents.jl do, so two experiments built the same way start from the
+same population whatever the random state was when
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+ran:
 
 ``` r
 
@@ -801,21 +800,23 @@ noop_go <- abm_go(abm_rules(x ~ x))
 set.seed(1); one <- abm_run(random_pop(), noop_go, ticks = 1, seed = 5)
 set.seed(2); two <- abm_run(random_pop(), noop_go, ticks = 1, seed = 5)
 identical(one$agents$x, two$agents$x)
-#> [1] FALSE
+#> [1] TRUE
 ```
 
-Seed both, and the whole experiment reproduces:
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+has a `seed` of its own for when you want to pin the population: to
+compare runs on one population, with only the run’s draws changing, or
+to look at the exact world before running it. Without it, the world
+printed after
+[`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+is not the one the run starts from.
 
 ``` r
 
-experiment <- function() {
-  m <- abm_setup(agents = abm_agents(n = 50, x = ~runif(n)), seed = 4)
-  noop_go <- abm_go(abm_rules(x ~ x))
-  abm_run(m, noop_go, ticks = 1, seed = 5)
-}
-set.seed(1); one <- experiment()
-set.seed(2); two <- experiment()
-identical(one$agents$x, two$agents$x)
+m <- abm_setup(agents = abm_agents(n = 50, x = ~runif(n)), seed = 4)
+a <- abm_run(m, noop_go, ticks = 1, seed = 5)
+b <- abm_run(m, noop_go, ticks = 1, seed = 6)
+identical(a$agents$x[a$agents$tick == 0], b$agents$x[b$agents$tick == 0])
 #> [1] TRUE
 ```
 

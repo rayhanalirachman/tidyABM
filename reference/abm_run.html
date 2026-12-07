@@ -13,7 +13,7 @@ and records the whole population after every tick."><meta property="og:image" co
 
     <a class="navbar-brand me-2" href="../index.html">tidyABM</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.9.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.9.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -192,12 +192,15 @@ without touching the global random state.</p>
 fixed population and wrong for a growing one – a run that ends with fifty
 thousand agents has been keeping every one of them, every tick, since the
 start. <code>record</code> says how much to keep.</p>
-<p>It fixes the run, though, not the model. If the agents' starting columns
-were drawn at random, they were drawn when <code><a href="abm_setup.html">abm_setup()</a></code> was called, and
-this seed comes too late to affect them. Seed both for an experiment that
-reproduces end to end:</p>
+<p>It fixes the starting world too, as one seed covers setup and run in
+NetLogo, Mesa and Agents.jl: a world <code><a href="abm_setup.html">abm_setup()</a></code> drew at random, with no
+<code>seed</code> of its own, is drawn again from this seed when the run starts. The
+world printed after <code><a href="abm_setup.html">abm_setup()</a></code> is then not the one the run starts from.
+To pin the population, and look at it before running, give <code><a href="abm_setup.html">abm_setup()</a></code> a
+<code>seed</code> as well; runs then differ only in what they draw:</p>
 <p></p><div class="sourceCode r"><pre><code><span><span class="va">m</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_setup.html">abm_setup</a></span><span class="op">(</span>agents <span class="op">=</span> <span class="fu"><a href="../reference/abm_agents.html">abm_agents</a></span><span class="op">(</span>n <span class="op">=</span> <span class="fl">100</span>, x <span class="op">=</span> <span class="op">~</span><span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="va">n</span><span class="op">)</span><span class="op">)</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span>
 <span><span class="va">r</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">m</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">100</span>, seed <span class="op">=</span> <span class="fl">1</span><span class="op">)</span></span></code></pre><p></p></div>
+<p>A world changed by hand after <code><a href="abm_setup.html">abm_setup()</a></code> runs as it stands.</p>
     </div>
     <div class="section level2">
     <h2 id="many-runs">Many runs<a class="anchor" aria-label="anchor" href="#many-runs"></a></h2>
@@ -234,9 +237,11 @@ run starts from the same population except for what the parameters change,
 and replicates differ only in what the run draws. Without one, each run
 draws its own world, starting columns and random network included, from the
 run's seed, so <code>seed</code> here reproduces the worlds as well as the runs. A
-single run (no <code>params</code>, <code>reps = 1</code>) is handed the world as it was built, and
-so is a sweep under a setup seed of globals the setup never reads, since
-rebuilding it would give the same world. A world changed by hand after
+single run (no <code>params</code>, <code>reps = 1</code>) does the same when it has a <code>seed</code>; it
+is handed the world as it was built when it has none, when setup drew
+nothing at random, or under a setup seed, and so is a sweep under a setup
+seed of globals the setup never reads, since rebuilding it would give the
+same world. A world changed by hand after
 <code><a href="abm_setup.html">abm_setup()</a></code> (<code>m$globals$x &lt;- 1</code>) is an error where it would be rebuilt,
 since rebuilding it would lose the change.</p>
 <p><code>model</code> can also be a <em>function</em> that builds the world. It is called once

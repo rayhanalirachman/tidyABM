@@ -24,7 +24,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">tidyABM</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.9.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.9.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -121,7 +121,7 @@ unless it is crowded, and their decisions are what make it crowded.</p>
 <span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">elfarol</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, seed <span class="op">=</span> <span class="fl">2</span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">result</span><span class="op">$</span><span class="va">model</span><span class="op">$</span><span class="va">last_attendance</span></span>
-<span><span class="co">#&gt;  [1]  60  44  88   0 100   0 100   0 100   0 100   0 100   0 100   0 100   0 100</span></span>
+<span><span class="co">#&gt;  [1]  60  45  90   0 100   0 100   0 100   0 100   0 100   0 100   0 100   0 100</span></span>
 <span><span class="co">#&gt; [20]   0 100</span></span></code></pre></div>
 <p><strong>What it introduced:</strong> <code><a href="../reference/abm_global.html">abm_global()</a></code>, and
 the fact that matching is optional. This is the first model with no
@@ -194,7 +194,7 @@ die.</p>
 <span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">ethno</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">30</span>, seed <span class="op">=</span> <span class="fl">4</span><span class="op">)</span></span>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/integer.html" class="external-link">as.integer</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span><span class="op">)</span><span class="op">)</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">11</span>, <span class="fl">21</span>, <span class="fl">31</span><span class="op">)</span><span class="op">]</span></span>
-<span><span class="co">#&gt; [1] 100 103  70  18</span></span></code></pre></div>
+<span><span class="co">#&gt; [1] 100 128 104  52</span></span></code></pre></div>
 <p><strong>What it introduced:</strong> <code><a href="../reference/abm_birth.html">abm_birth()</a></code> and
 <code><a href="../reference/abm_death.html">abm_death()</a></code>, as two more flat steps in the sequence rather
 than a special population mechanism.</p>
@@ -257,7 +257,7 @@ their nearest neighbour is close enough.</p>
 <span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span>start <span class="op">=</span> <span class="fu">mean_gap</span><span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">opinion</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">0</span><span class="op">]</span><span class="op">)</span>,</span>
 <span>  end   <span class="op">=</span> <span class="fu">mean_gap</span><span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">opinion</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">100</span><span class="op">]</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt;       start         end </span></span>
-<span><span class="co">#&gt; 0.004968612 0.004968612</span></span></code></pre></div>
+<span><span class="co">#&gt; 0.005006993 0.005006993</span></span></code></pre></div>
 <p><strong>What it introduced:</strong> <code>pair = "nearest"</code>.
 Note that this pairing is <em>directional</em>, since your nearest
 neighbour need not have you as theirs, so each agent gets its own
@@ -360,7 +360,7 @@ population.</p>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span>start <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">opinion</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">0</span><span class="op">]</span><span class="op">)</span>,</span>
 <span>        end   <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">opinion</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">200</span><span class="op">]</span><span class="op">)</span><span class="op">)</span>, <span class="fl">2</span><span class="op">)</span></span>
 <span><span class="co">#&gt; start   end </span></span>
-<span><span class="co">#&gt;  0.53  0.34</span></span></code></pre></div>
+<span><span class="co">#&gt;  0.54  0.54</span></span></code></pre></div>
 <p><strong>What it introduced:</strong> <code><a href="../reference/abm_network.html">abm_network()</a></code> and
 <code>pair = "network"</code>. The network is a separate edge list
 stored alongside the agent tibble, not a list-column on it.</p>
@@ -384,8 +384,8 @@ in.</p>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">payoff</span><span class="op">[</span><span class="va">result</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">20</span><span class="op">]</span><span class="op">)</span></span>
 <span><span class="co">#&gt; </span></span>
-<span><span class="co">#&gt;   0 0.5   1 1.5   2 </span></span>
-<span><span class="co">#&gt;   4  36  32  24   4</span></span></code></pre></div>
+<span><span class="co">#&gt;   0 0.5   1 1.5 </span></span>
+<span><span class="co">#&gt;  20  28  24  28</span></span></code></pre></div>
 <p><strong>What it introduced:</strong> <code>size</code>, generalising
 pairs to groups. Rules reuse dplyr’s grouped-mutate semantics rather
 than adding group-aggregate functions of their own, so
@@ -493,9 +493,9 @@ it has, and whoever asks first gets it.</p>
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 3 × 5</span></span></span>
 <span><span class="co">#&gt;    tick bank_deposits bank_loans bank_reserves reserve_ratio</span></span>
 <span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>      <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>    98         <span style="text-decoration: underline;">3</span>249.       327.         -<span style="color: #BB0000;">1.75</span>           0.1</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>    99         <span style="text-decoration: underline;">3</span>257.       327.         -<span style="color: #BB0000;">0.92</span>           0.1</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>   100         <span style="text-decoration: underline;">3</span>254.       327.         -<span style="color: #BB0000;">1.26</span>           0.1</span></span></code></pre></div>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>    98         <span style="text-decoration: underline;">3</span>118        312.         -<span style="color: #BB0000;">0.35</span>           0.1</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>    99         <span style="text-decoration: underline;">3</span>127        312.          0.55           0.1</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>   100         <span style="text-decoration: underline;">3</span>154.       313.          2.65           0.1</span></span></code></pre></div>
 <p><strong>What it introduced:</strong> <code><a href="../reference/abm_sequential.html">abm_sequential()</a></code>.
 Every earlier model works fine with simultaneous updates, because a
 shared pool that is only ever <em>divided</em> (the public goods pot)

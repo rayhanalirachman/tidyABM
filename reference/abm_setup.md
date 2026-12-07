@@ -88,17 +88,18 @@ abm_setup(
 
 - seed:
 
-  Optional integer. Sets the random seed for setup only, so the starting
-  population is reproducible independently of the run. Note that this
-  and
+  Optional integer. Pins the starting population. It is not needed for
+  reproducibility: without it, a world drawn at random is drawn again
+  from
   [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)'s
-  `seed` do different jobs: this one fixes *who the agents are*,
-  [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)'s
-  fixes *what happens to them*. A model whose columns are drawn at
-  random needs both to be reproducible end to end. Every world
+  `seed` when the run starts, so that one seed reproduces a run end to
+  end. With it, the population is the same whatever the run's seed, and
+  every world
   [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
-  rebuilds for a sweep or replicates uses it too, so they all start from
-  the same population except for what the parameters change.
+  rebuilds for a sweep or replicates starts from it, so runs differ only
+  in what the parameters change and what the run draws. Use it to
+  compare runs on one population, or to look at the exact world before
+  running it.
 
 ## Value
 

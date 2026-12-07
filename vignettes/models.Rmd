@@ -429,3 +429,24 @@ worked out once, into `draw`, and the three rules that move money all refer to
 it. Writing the condition out three times would not work: the second rule
 brings `wallet` back to zero, and the third would then find nothing left to
 test.
+
+## How closely the models reproduce
+
+The full corpus, with a page per model, is in
+[`models/`](https://github.com/rayhanalirachman/tidyABM/blob/main/models/README.md).
+Several of its validations are quantitative rather than qualitative:
+
+- Hawks and Doves matches the analytic evolutionarily stable frequency `V/C` to
+  three decimals across a twelve-fold range of the cost parameter.
+- The information cascade matches `p² / (p² + (1-p)²)` at five values of the
+  signal accuracy.
+- Deffuant's cluster count matches `floor(1/(2d))` at six values of the threshold.
+- Watts's cascade window comes out at its closed-form boundaries on both ends.
+- The Minority Game reproduces the σ²/α curve, with its minimum at the reported
+  critical value.
+- The Naming Game's two scaling exponents land at 1.45 and 1.39, against a
+  reported 3/2.
+- Division of labour settles at δ/α to two decimals whatever the thresholds are.
+- The neutral model's variant counts land on the Ewens sampling formula across
+  two orders of magnitude in the innovation rate.
+- Deferred acceptance reproduces Pittel's `ln n` and `n / ln n` at n = 200.

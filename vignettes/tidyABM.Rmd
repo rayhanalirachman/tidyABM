@@ -638,7 +638,8 @@ economy2 <- abm_setup(agents  = abm_agents(n = 200, money = 100),
                       globals = list(step = 1))
 go2 <- abm_go(
   abm_match(pair = "random", role = list(giver = money >= step, receiver = TRUE)),
-  abm_rules(money ~ if_else(.role == "giver", money - step, money + step))
+  abm_rules(money ~ money - step, when = .role == "giver"),
+  abm_rules(money ~ money + step, when = .role == "receiver")
 )
 
 many <- abm_run(economy2, go2, ticks = 200, seed = 1, record = "final",
@@ -677,6 +678,59 @@ call (`abm_agents(n = N)` with `globals = list(N = 200)`). With
 the parameters change; without it each run draws its own starting columns and
 random network. You can also pass `until = ~expr` to `abm_run()` to stop early
 as soon as a population/global condition holds.
+
+## Good habits
+
+The examples on this page follow a few habits. They are what keep a model short,
+fast and reproducible:
+
+1. **Three statements.** Build the world, the tick and the run as three named
+   objects, so each can be printed, checked and reused.
+2. **No loose variables.** Every constant goes in `globals =`. Setup formulas and
+   every step can read it, `params =` can sweep it, and a rebuilt world follows
+   it.
+3. **Built-in steps over your own R functions.** Built-in steps run on the Rust
+   engine. A step that calls a user-defined R function stays on R
+   (`vignette("engines")`).
+4. **Conditions in `when =`.** `abm_rules(x ~ ..., when = cond)` reads as the
+   rule it is, where `if_else(cond, ..., x)` hides it.
+5. **One seed, in `abm_run()`.** It fixes the starting world too. Use
+   `abm_setup(seed =)` only to keep one population across different run seeds.
+6. **Sweeps through `params` and `reps`.** Don't loop over `abm_run()` yourself:
+   each run then rebuilds its world from the swept globals, and `cores` can
+   spread the runs out.
+7. **Keep only what you will analyse.** `record = "final"` or `"globals"` plus
+   `measures`; a model whose population grows needs this.
+
+All seven in one model, the Simple Economy again, with how unequal the start is
+as a global: 0 gives everyone \$100, and 1 draws starting money from an
+exponential.
+
+```{r}
+library(tidyABM)
+
+# 1. The world. Every constant is a global, so steps can read it and abm_run() can sweep it.
+economy <- abm_setup(
+  agents  = abm_agents(n = 500, money = ~round((1 - inequality) * 100 + inequality * rexp(n, 1 / 100))),
+  globals = list(inequality = 0)
+)
+
+# 2. The tick. Built-in steps only; conditions go in `when =`.
+go <- abm_go(
+  abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE)),
+  abm_rules(money ~ money - 1, when = .role == "giver"),
+  abm_rules(money ~ money + 1, when = .role == "receiver")
+)
+
+# 3. The run. One seed reproduces everything; keep only what you will analyse.
+result <- abm_run(economy, go, ticks = 1000, seed = 1,
+                  params   = list(inequality = c(0, 0.5, 1)), reps = 5,
+                  record   = "final",
+                  measures = list(spread = ~sd(money)))
+
+final <- subset(result$model, tick %in% c(0, 1000))
+aggregate(spread ~ inequality + tick, data = final, FUN = mean)
+```
 
 ## Where to go next
 

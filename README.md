@@ -56,54 +56,55 @@ function is a step inside `abm_go()`.
 
 ## A whole model
 
-Wilensky and Rand's *Simple Economy*: 500 agents, and every tick anyone with
-money gives $1 to someone else. Nobody is doing anything clever, and inequality
-shows up anyway. Here the global `inequality` sets how unequal the start is: 0
-gives everyone $100, and 1 draws starting money from an exponential, the
-distribution the model drifts towards. The run sweeps it, five runs per value.
+Wilensky and Rand's *Simple Economy*: 500 agents start with $100 each, and every
+tick anyone with money gives $1 to someone else. Nobody is doing anything
+clever, and inequality shows up anyway. The global `inequality` tracks it as the
+standard deviation of wealth.
 
 ``` r
 library(tidyABM)
 
-# 1. The world. Every constant is a global, so steps can read it and abm_run() can sweep it.
+# 1. The world: 500 agents with $100 each, and a global for inequality.
 economy <- abm_setup(
-  agents  = abm_agents(n = 500, money = ~round((1 - inequality) * 100 + inequality * rexp(n, 1 / 100))),
+  agents  = abm_agents(n = 500, money = 100),
   globals = list(inequality = 0)
 )
 
-# 2. The tick. Built-in steps only; conditions go in `when =`.
+# 2. The tick: givers pass $1 to receivers, then inequality is measured.
 go <- abm_go(
   abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE)),
   abm_rules(money ~ money - 1, when = .role == "giver"),
-  abm_rules(money ~ money + 1, when = .role == "receiver")
+  abm_rules(money ~ money + 1, when = .role == "receiver"),
+  abm_global(inequality ~ sd(money))
 )
 
-# 3. The run. One seed reproduces everything; keep only what you will analyse.
-result <- abm_run(economy, go, ticks = 1000, seed = 1,
-                  params   = list(inequality = c(0, 0.5, 1)), reps = 5,
-                  record   = "final",
-                  measures = list(spread = ~sd(money)))
+# 3. The run: one seed reproduces it.
+result <- abm_run(economy, go, ticks = 1000, seed = 1)
 
-final <- subset(result$model, tick %in% c(0, 1000))
-aggregate(spread ~ inequality + tick, data = final, FUN = mean)
-#>   inequality tick   spread
-#> 1        0.0    0  0.00000
-#> 2        0.5    0 48.62707
-#> 3        1.0    0 99.83488
-#> 4        0.0 1000 32.00963
-#> 5        0.5 1000 56.96286
-#> 6        1.0 1000 99.88224
+result$agents
+#> # A tibble: 500,500 x 4
+#>     tick   .id .group money
+#>    <int> <int> <chr>  <dbl>
+#>  1     0     1 agents   100
+#>  2     0     2 agents   100
+#>  3     0     3 agents   100
+#> # i 500,497 more rows
+
+result$model
+#> # A tibble: 1,001 x 2
+#>     tick inequality
+#>    <int>      <dbl>
+#>  1     0       0
+#>  2     1       1.00
+#>  3     2       1.40
+#> # i 998 more rows
 ```
 
-An equal start spreads out slowly, by about the square root of the number of
-ticks, while a start that is already exponential stays where it is: that is the
-model's resting state.
-
-A result holds two plain tibbles, so the analysis is ordinary dplyr and ggplot2:
-`result$agents` has one row per agent per recorded tick, and `result$model` one
-row per tick with every global and measure. Both start with `.run`, `.rep` and
-the swept parameter. The network and relations at the end of the run are read
-with `abm_edges()` and `abm_relations()`.
+A result holds two plain tibbles, so the analysis is ordinary dplyr and ggplot2.
+`result$agents` has one row per agent per tick, and `result$model` one row per
+tick with every global: here `inequality`, which climbs from 0 to about 32 by
+tick 1,000. The network and relations at the end of the run are read with
+`abm_edges()` and `abm_relations()`.
 
 ## Learn more
 

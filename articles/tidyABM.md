@@ -153,7 +153,7 @@ c(total_start = sum(start), total_end = sum(end))
 #>       50000       50000
 round(summary(end))
 #>    Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
-#>      32      86     100     100     114     164
+#>      24      84     101     100     114     158
 ```
 
 Money is conserved, because no rule creates or destroys any. The spike
@@ -596,7 +596,7 @@ r <- abm_run(ethno, ethno_go, ticks = 20, seed = 1)
 table(r$agents$tick)[c(1, 11, 21)]
 #> 
 #>   0  10  20 
-#> 100 110  80
+#> 100 114  82
 ```
 
 `cost` says what reproduction costs, as ordinary `column ~ expression`
@@ -730,11 +730,11 @@ subset(grazed$agents, tick == 10 & .group == "sheep", select = c(.id, .cell, ene
 #> # A tibble: 5 × 3
 #>     .id .cell energy
 #>   <int> <int>  <dbl>
-#> 1   101    41      8
-#> 2   102    53      2
-#> 3   103    23      4
-#> 4   104    46      6
-#> 5   105    90      6
+#> 1   101    94      0
+#> 2   102    32      6
+#> 3   103    11      2
+#> 4   104    58     10
+#> 5   105    40      6
 ```
 
 Three things there are worth naming. `cell_<col>` reads the patch each
@@ -883,16 +883,16 @@ many
 #> # A tibble: 600 × 7
 #>     .run  .rep  step  tick   .id .group money
 #>    <int> <int> <dbl> <int> <int> <chr>  <dbl>
-#>  1     1     1     1   200     1 agents   102
-#>  2     1     1     1   200     2 agents    78
-#>  3     1     1     1   200     3 agents    78
-#>  4     1     1     1   200     4 agents    94
-#>  5     1     1     1   200     5 agents    94
-#>  6     1     1     1   200     6 agents   110
-#>  7     1     1     1   200     7 agents    90
-#>  8     1     1     1   200     8 agents   108
-#>  9     1     1     1   200     9 agents    92
-#> 10     1     1     1   200    10 agents    86
+#>  1     1     1     1   200     1 agents   116
+#>  2     1     1     1   200     2 agents   100
+#>  3     1     1     1   200     3 agents    96
+#>  4     1     1     1   200     4 agents    90
+#>  5     1     1     1   200     5 agents   106
+#>  6     1     1     1   200     6 agents   116
+#>  7     1     1     1   200     7 agents    94
+#>  8     1     1     1   200     8 agents    80
+#>  9     1     1     1   200     9 agents   118
+#> 10     1     1     1   200    10 agents    96
 #> # ℹ 590 more rows
 #> 
 #> $model
@@ -929,9 +929,9 @@ swept <- abm_run(economy2, go2, ticks = 200, seed = 1,
 final <- subset(swept$model, tick == 200)
 aggregate(cbind(spread, broke) ~ step, data = final, FUN = mean)
 #>   step   spread broke
-#> 1    1 14.26208 0.000
-#> 2    5 61.70152 0.017
-#> 3   10 85.34154 0.055
+#> 1    1 13.73362 0.000
+#> 2    5 61.83542 0.014
+#> 3   10 84.80601 0.056
 ```
 
 Fifteen runs, and nothing kept but two numbers a tick. Writing those two
@@ -1034,13 +1034,13 @@ result$model
 #>  1     0       0   
 #>  2     1       1.00
 #>  3     2       1.40
-#>  4     3       1.76
-#>  5     4       2.01
-#>  6     5       2.25
-#>  7     6       2.45
-#>  8     7       2.63
-#>  9     8       2.83
-#> 10     9       3.08
+#>  4     3       1.65
+#>  5     4       1.94
+#>  6     5       2.16
+#>  7     6       2.46
+#>  8     7       2.64
+#>  9     8       2.86
+#> 10     9       3.01
 #> # ℹ 991 more rows
 ```
 

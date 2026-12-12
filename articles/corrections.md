@@ -230,8 +230,8 @@ mixed <- ethnocentrism(local = FALSE)
 
 shares(mixed, 400)
 #> type
-#>       egoist      traitor ethnocentric     altruist 
-#>        0.481        0.225        0.194        0.100
+#>       egoist ethnocentric      traitor     altruist 
+#>        0.379        0.253        0.223        0.144
 ```
 
 Egoists, at half the population. This is not a failure. It is Hammond
@@ -255,8 +255,8 @@ local <- ethnocentrism(local = TRUE)
 
 shares(local, 400)
 #> type
-#> ethnocentric     altruist       egoist      traitor 
-#>        0.399        0.317        0.173        0.111
+#>     altruist ethnocentric      traitor       egoist 
+#>        0.349        0.303        0.211        0.137
 ```
 
 Egoists collapse, from about half the population to about a sixth, and
@@ -277,7 +277,7 @@ edges <- abm_edges(local)
 final <- local$agents[local$agents$tick == 400, ]
 tags  <- setNames(final$tag, final$.id)
 mean(tags[as.character(edges$from)] == tags[as.character(edges$to)], na.rm = TRUE)
-#> [1] 0.8546423
+#> [1] 0.8817204
 ```
 
 Around 0.5 would mean neighbours are random with respect to tag. What

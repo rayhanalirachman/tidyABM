@@ -270,8 +270,8 @@ about who will cooperate, and the cheapest strategy wins:</p>
 <span></span>
 <span><span class="fu">shares</span><span class="op">(</span><span class="va">mixed</span>, <span class="fl">400</span><span class="op">)</span></span>
 <span><span class="co">#&gt; type</span></span>
-<span><span class="co">#&gt;       egoist      traitor ethnocentric     altruist </span></span>
-<span><span class="co">#&gt;        0.481        0.225        0.194        0.100</span></span></code></pre></div>
+<span><span class="co">#&gt;       egoist ethnocentric      traitor     altruist </span></span>
+<span><span class="co">#&gt;        0.379        0.253        0.223        0.144</span></span></code></pre></div>
 <p>Egoists, at half the population. This is not a failure. It is Hammond
 and Axelrod’s own control condition, and it is the point of their paper:
 ethnocentrism needs <em>local</em> structure. Offspring have to settle
@@ -291,8 +291,8 @@ between the two runs is the <code>attach</code> of the first birth.</p>
 <span></span>
 <span><span class="fu">shares</span><span class="op">(</span><span class="va">local</span>, <span class="fl">400</span><span class="op">)</span></span>
 <span><span class="co">#&gt; type</span></span>
-<span><span class="co">#&gt; ethnocentric     altruist       egoist      traitor </span></span>
-<span><span class="co">#&gt;        0.399        0.317        0.173        0.111</span></span></code></pre></div>
+<span><span class="co">#&gt;     altruist ethnocentric      traitor       egoist </span></span>
+<span><span class="co">#&gt;        0.349        0.303        0.211        0.137</span></span></code></pre></div>
 <p>Egoists collapse, from about half the population to about a sixth,
 and the two strategies that cooperate with their own kind take almost
 three quarters of it between them. That is the paper’s result and it
@@ -308,7 +308,7 @@ cost to refuse them saves little by doing so.</p>
 <span><span class="va">final</span> <span class="op">&lt;-</span> <span class="va">local</span><span class="op">$</span><span class="va">agents</span><span class="op">[</span><span class="va">local</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span> <span class="op">==</span> <span class="fl">400</span>, <span class="op">]</span></span>
 <span><span class="va">tags</span>  <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/stats/setNames.html" class="external-link">setNames</a></span><span class="op">(</span><span class="va">final</span><span class="op">$</span><span class="va">tag</span>, <span class="va">final</span><span class="op">$</span><span class="va">.id</span><span class="op">)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">tags</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/character.html" class="external-link">as.character</a></span><span class="op">(</span><span class="va">edges</span><span class="op">$</span><span class="va">from</span><span class="op">)</span><span class="op">]</span> <span class="op">==</span> <span class="va">tags</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/character.html" class="external-link">as.character</a></span><span class="op">(</span><span class="va">edges</span><span class="op">$</span><span class="va">to</span><span class="op">)</span><span class="op">]</span>, na.rm <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
-<span><span class="co">#&gt; [1] 0.8546423</span></span></code></pre></div>
+<span><span class="co">#&gt; [1] 0.8817204</span></span></code></pre></div>
 <p>Around 0.5 would mean neighbours are random with respect to tag. What
 you get is around 0.85: local reproduction has sorted the population
 into same-tag neighbourhoods, and that is the whole mechanism.</p>

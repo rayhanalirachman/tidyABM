@@ -27,7 +27,7 @@ result <- abm_run(economy, go, ticks = 500, seed = 1)
 
 round(quantile(result$agents$money[result$agents$tick == 500]))
 #>   0%  25%  50%  75% 100% 
-#>   32   86  100  114  164
+#>   24   84  101  114  158
 ```
 
 **What it introduced:** `role`. A transfer needs a direction, and the
@@ -133,7 +133,7 @@ go <- abm_go(
 result <- abm_run(ethno, go, ticks = 30, seed = 4)
 
 as.integer(table(result$agents$tick))[c(1, 11, 21, 31)]
-#> [1] 100 128 104  52
+#> [1] 100 128 103  43
 ```
 
 **What it introduced:**
@@ -258,7 +258,7 @@ round(c(trades = sum(!is.na(deals)),
         first  = deals[!is.na(deals)][1],
         last   = tail(deals[!is.na(deals)], 1)), 2)
 #> trades  first   last 
-#>   23.0   22.5   38.5
+#>     24     25     40
 ```
 
 ``` r
@@ -316,7 +316,7 @@ result <- abm_run(voter, go, ticks = 200, seed = 8)
 round(c(start = mean(result$agents$opinion[result$agents$tick == 0]),
         end   = mean(result$agents$opinion[result$agents$tick == 200])), 2)
 #> start   end 
-#>  0.54  0.54
+#>  0.54  1.00
 ```
 
 **What it introduced:**
@@ -458,9 +458,9 @@ round(tail(result$model, 3), 2)
 #> # A tibble: 3 × 5
 #>    tick bank_deposits bank_loans bank_reserves reserve_ratio
 #>   <dbl>         <dbl>      <dbl>         <dbl>         <dbl>
-#> 1    98         3118        312.         -0.35           0.1
-#> 2    99         3127        312.          0.55           0.1
-#> 3   100         3154.       313.          2.65           0.1
+#> 1    98         3116.       311.          0.16           0.1
+#> 2    99         3108.       312.         -0.78           0.1
+#> 3   100         3112.       312.         -0.34           0.1
 ```
 
 **What it introduced:**

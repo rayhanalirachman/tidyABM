@@ -198,7 +198,7 @@ anything has run.</p>
 <span><span class="co">#&gt;       50000       50000</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Round.html" class="external-link">round</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/summary.html" class="external-link">summary</a></span><span class="op">(</span><span class="va">end</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt;    Min. 1st Qu.  Median    Mean 3rd Qu.    Max. </span></span>
-<span><span class="co">#&gt;      32      86     100     100     114     164</span></span></code></pre></div>
+<span><span class="co">#&gt;      24      84     101     100     114     158</span></span></code></pre></div>
 <p>Money is conserved, because no rule creates or destroys any. The
 spike at $100 is gone, though, and a summary is a poor way to look at a
 distribution:</p>
@@ -560,7 +560,7 @@ steps that add or remove agents.</p>
 <span><span class="fu"><a href="https://rdrr.io/r/base/table.html" class="external-link">table</a></span><span class="op">(</span><span class="va">r</span><span class="op">$</span><span class="va">agents</span><span class="op">$</span><span class="va">tick</span><span class="op">)</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">11</span>, <span class="fl">21</span><span class="op">)</span><span class="op">]</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt;   0  10  20 </span></span>
-<span><span class="co">#&gt; 100 110  80</span></span></code></pre></div>
+<span><span class="co">#&gt; 100 114  82</span></span></code></pre></div>
 <p><code>cost</code> says what reproduction costs, as ordinary
 <code>column ~ expression</code> formulas applied to the parent and the
 newborn alike, so halving a resource splits it between them.</p>
@@ -677,11 +677,11 @@ updates <code>.cell</code> via <code><a href="../reference/abm_move.html">abm_mo
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 5 × 3</span></span></span>
 <span><span class="co">#&gt;     .id .cell energy</span></span>
 <span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>   101    41      8</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>   102    53      2</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>   103    23      4</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span>   104    46      6</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span>   105    90      6</span></span></code></pre></div>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>   101    94      0</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>   102    32      6</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>   103    11      2</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span>   104    58     10</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span>   105    40      6</span></span></code></pre></div>
 <p>Three things there are worth naming. <code>cell_&lt;col&gt;</code>
 reads the patch each mobile agent is standing on without a separate
 <code><a href="../reference/abm_neighbours.html">abm_neighbours()</a></code> lookup, and <code>when =</code> narrows
@@ -806,16 +806,16 @@ of the transfer a global and it becomes something to sweep:</p>
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 600 × 7</span></span></span>
 <span><span class="co">#&gt;     .run  .rep  step  tick   .id .group money</span></span>
 <span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>     1     1     1   200     1 agents   102</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>     1     1     1   200     2 agents    78</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>     1     1     1   200     3 agents    78</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     1     1     1   200     4 agents    94</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     1     1     1   200     5 agents    94</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     1     1     1   200     6 agents   110</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     1     1     1   200     7 agents    90</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     1     1     1   200     8 agents   108</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     1     1     1   200     9 agents    92</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     1     1     1   200    10 agents    86</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>     1     1     1   200     1 agents   116</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>     1     1     1   200     2 agents   100</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>     1     1     1   200     3 agents    96</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     1     1     1   200     4 agents    90</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     1     1     1   200     5 agents   106</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     1     1     1   200     6 agents   116</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     1     1     1   200     7 agents    94</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     1     1     1   200     8 agents    80</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     1     1     1   200     9 agents   118</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     1     1     1   200    10 agents    96</span></span>
 <span><span class="co">#&gt; <span style="color: #949494;"># ℹ 590 more rows</span></span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $model</span></span>
@@ -847,9 +847,9 @@ right-hand side is:</p>
 <span><span class="va">final</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/subset.html" class="external-link">subset</a></span><span class="op">(</span><span class="va">swept</span><span class="op">$</span><span class="va">model</span>, <span class="va">tick</span> <span class="op">==</span> <span class="fl">200</span><span class="op">)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/stats/aggregate.html" class="external-link">aggregate</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/cbind.html" class="external-link">cbind</a></span><span class="op">(</span><span class="va">spread</span>, <span class="va">broke</span><span class="op">)</span> <span class="op">~</span> <span class="va">step</span>, data <span class="op">=</span> <span class="va">final</span>, FUN <span class="op">=</span> <span class="va">mean</span><span class="op">)</span></span>
 <span><span class="co">#&gt;   step   spread broke</span></span>
-<span><span class="co">#&gt; 1    1 14.26208 0.000</span></span>
-<span><span class="co">#&gt; 2    5 61.70152 0.017</span></span>
-<span><span class="co">#&gt; 3   10 85.34154 0.055</span></span></code></pre></div>
+<span><span class="co">#&gt; 1    1 13.73362 0.000</span></span>
+<span><span class="co">#&gt; 2    5 61.83542 0.014</span></span>
+<span><span class="co">#&gt; 3   10 84.80601 0.056</span></span></code></pre></div>
 <p>Fifteen runs, and nothing kept but two numbers a tick. Writing those
 two summaries as <code><a href="../reference/abm_global.html">abm_global()</a></code> steps would have worked too,
 and would have been wrong in a way that is easy to miss: a global is
@@ -952,13 +952,13 @@ of wealth.</p>
 <span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>     0       0   </span></span>
 <span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>     1       1.00</span></span>
 <span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>     2       1.40</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     3       1.76</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     4       2.01</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     5       2.25</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     6       2.45</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     7       2.63</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     8       2.83</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     9       3.08</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>     3       1.65</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>     4       1.94</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>     5       2.16</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>     6       2.46</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>     7       2.64</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>     8       2.86</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>     9       3.01</span></span>
 <span><span class="co">#&gt; <span style="color: #949494;"># ℹ 991 more rows</span></span></span></code></pre></div>
 </div>
 <div class="section level2">

@@ -12,6 +12,26 @@
   both seeds were set. `abm_setup(seed =)` still pins the population.
   Breaking: a single seeded run of such a world gives different numbers
   than in 0.9.0.
+- Fixed: a run whose
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
+  is followed by a step R evaluates could crash R now and then (a match
+  table freed while still in use).
+- Fixed: `R CMD INSTALL` after
+  [`pkgload::load_all()`](https://pkgload.r-lib.org/reference/load_all.html)
+  installed the unoptimised debug build of the Rust engine.
+- Fixed: printing a step whose formula contains braces stopped with a
+  parse error, and a rule with an empty index, such as `m[[1]][, j]`,
+  could not be used in
+  [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md).
+- Faster: births that attach to the network, deaths that drop edges,
+  network matches,
+  [`any()`](https://rdrr.io/r/base/any.html)/[`all()`](https://rdrr.io/r/base/all.html)
+  and sums over neighbours, and
+  [`mean()`](https://rdrr.io/r/base/mean.html) of integer or logical
+  columns. Rules with `runif(1)` under a network match are evaluated for
+  all agents at once; under the default generator such a model gives
+  different numbers for the same seed (with `options(tidyABM.rng = "r")`
+  it does not).
 
 ## tidyABM 0.9.0
 

@@ -234,6 +234,10 @@ pub(super) fn exec_rules(
             target: SEXP,
             out_idx: usize,
         },
+        Raw {
+            target: SEXP,
+            col: H,
+        },
     }
     struct GroupCommit {
         k: usize,
@@ -286,7 +290,7 @@ pub(super) fn exec_rules(
                 return decline("ids that are not integers");
             };
             Some(match mv.agent {
-                Some((ai, am, placed, _)) if ai == ids => {
+                Some((ai, am, placed, _, _)) if !ai.is_empty() && same_ids(ai, ids) => {
                     all_placed = placed;
                     std::borrow::Cow::Borrowed(am)
                 }
@@ -299,10 +303,14 @@ pub(super) fn exec_rules(
         let placed_mask: Option<Vec<bool>> = if need_match_rows && placed_active && !all_placed {
             let mv = mv_opt.as_ref().expect("mv_opt");
             let mr = match_rows.as_ref().expect("match_rows");
-            let m: Vec<bool> = mr
-                .iter()
-                .map(|&r| r != NO_ROW && mv.gid[r as usize] != tidyabm_core::sample::NA_INT)
-                .collect();
+            let m: Vec<bool> = if cur_match.is_some() {
+                // native matches always emit non-NA group ids
+                mr.iter().map(|&r| r != NO_ROW).collect()
+            } else {
+                mr.iter()
+                    .map(|&r| r != NO_ROW && mv.gid[r as usize] != tidyabm_core::sample::NA_INT)
+                    .collect()
+            };
             if m.iter().all(|&b| b) {
                 None
             } else {
@@ -364,22 +372,27 @@ pub(super) fn exec_rules(
             } else {
                 let wins = if !plan.rules_rels.is_empty() && !wgp.mcols.is_empty() {
                     let cn_w = names_of(g)?;
-                    let mut wxs = Vec::with_capacity(wgp.cols.len() + wgp.globs.len());
+                    let mut wxs = Vec::with_capacity(wgp.cols.len());
                     for &c in &wgp.cols {
                         let Some(j) = find(cn_w, c) else {
                             return decline("a when column not found");
                         };
                         wxs.push(elt(g, j));
                     }
-                    if !read_globals(st, &wgp.globs, &mut wxs)? {
-                        return decline("a when global not found");
-                    }
-                    if !read_scope(&svals, &wgp.scope, &mut wxs)? {
-                        return decline("a when scope value not found");
-                    }
                     let Some(mut ins_w) = inputs(&wxs)? else {
                         return decline("when input not a bare vector");
                     };
+                    if !read_globals_vals(st, &wgp.globs, &mut ins_w)? {
+                        return decline("a when global not found");
+                    }
+                    let mut wsxs = Vec::with_capacity(wgp.scope.len());
+                    if !read_scope(&svals, &wgp.scope, &mut wsxs)? {
+                        return decline("a when scope value not found");
+                    }
+                    let Some(sv) = inputs(&wsxs)? else {
+                        return decline("when input not a bare vector");
+                    };
+                    ins_w.extend(sv);
                     let mnames: Vec<&[u8]> = wgp.mcols.iter().map(|&c| bytes(c)).collect();
                     match match_inputs_rel(
                         st,
@@ -457,22 +470,27 @@ pub(super) fn exec_rules(
             None
         };
         let cn = names_of(g)?;
-        let mut xs = Vec::with_capacity(gp.cols.len() + gp.globs.len());
+        let mut xs = Vec::with_capacity(gp.cols.len());
         for &c in &gp.cols {
             let Some(j) = find(cn, c) else {
                 return decline("a column not found");
             };
             xs.push(elt(g, j));
         }
-        if !read_globals(st, &gp.globs, &mut xs)? {
-            return decline("a global not found");
-        }
-        if !read_scope(&svals, &gp.scope, &mut xs)? {
-            return decline("a formula-environment value not found");
-        }
         let Some(mut ins) = inputs(&xs)? else {
             return decline("an input that is not a bare vector");
         };
+        if !read_globals_vals(st, &gp.globs, &mut ins)? {
+            return decline("a global not found");
+        }
+        let mut sxs = Vec::with_capacity(gp.scope.len());
+        if !read_scope(&svals, &gp.scope, &mut sxs)? {
+            return decline("a formula-environment value not found");
+        }
+        let Some(sv) = inputs(&sxs)? else {
+            return decline("an input that is not a bare vector");
+        };
+        ins.extend(sv);
         if !gp.mcols.is_empty() {
             let mnames: Vec<&[u8]> = gp.mcols.iter().map(|&c| bytes(c)).collect();
             match match_inputs_rel(
@@ -520,6 +538,7 @@ pub(super) fn exec_rules(
             return decline("a mixed step under a standing match");
         }
         let mut sparse: Vec<Option<tidyabm_core::fused::Sparse>> = Vec::new();
+        let mut raw_vals: Vec<Option<H>> = Vec::new();
         // the input a rule updates in place when it is `x ~ if_else(cond, new, x)` of a
         // private column no other rule of the step writes (only the changed rows are
         // built); the target is applied at the commit, after every rule has read it
@@ -592,8 +611,28 @@ pub(super) fn exec_rules(
                 // whole-vector evaluation, the draws laid out group-major and
                 // site-minor as the per-group evaluation would take them. A decline
                 // after the draws is final (R replays the step from the saved seed).
-                if let Some(d) = prog.runif_sites(k) {
+                let solo = single || csr_of().1.len() == n_eval;
+                if let Some(d) = prog.runif_sites(k, solo) {
                     if (nc..ni - nm).all(|j| ins[j].len() == 1) {
+                        // every group of one row in row order: the tape is the
+                        // sites, interleaved (and the only site, for d == 1)
+                        let ident = single || {
+                            let (order, sizes) = csr_of();
+                            sizes.len() == n_eval && order.iter().enumerate().all(|(i, &r)| i == r)
+                        };
+                        // Fast RNG: try gated `runif` directly without allocating a full tape.
+                        if ident && d == 1 {
+                            if let Some(t) = cond_target(pos)? {
+                                if let Some(sp) =
+                                    prog.try_eval_cond_gated_one(k, t, &ins, n_eval)?
+                                {
+                                    sparse.resize_with(vals.len(), || None);
+                                    sparse.push(Some(sp));
+                                    vals.push(Vals::Lgl(std::borrow::Cow::Owned(Vec::new())));
+                                    continue;
+                                }
+                            }
+                        }
                         let mut tape = vec![0.0; d * n_eval];
                         if d > 0 {
                             crate::rng::with_rng(|r| {
@@ -603,12 +642,6 @@ pub(super) fn exec_rules(
                                 )
                             })?;
                         }
-                        // every group of one row in row order: the tape is the
-                        // sites, interleaved (and the only site, for d == 1)
-                        let ident = single || {
-                            let (order, sizes) = csr_of();
-                            sizes.len() == n_eval && order.iter().enumerate().all(|(i, &r)| i == r)
-                        };
                         let sites = if ident && d == 1 {
                             vec![tape]
                         } else if ident {
@@ -751,13 +784,58 @@ pub(super) fn exec_rules(
                                 held.push(v);
                             }
                             None => {
-                                return decline("an R-evaluated rule gave another kind of value")
+                                // Bare list-column pass-through (e.g. `members ~ vector("list", n())`)
+                                // when writing the whole group unmasked.
+                                // SAFETY: reading type tag of protected SEXP `v`.
+                                let is_list = unsafe { rapi::TYPEOF(v.get()) } == VECSXP;
+                                if placed_mask.is_none()
+                                    && narrowed.is_none()
+                                    && is_list
+                                    && len(v.get()) == n
+                                    && all_bare(&[v.get()])?
+                                {
+                                    raw_vals.resize_with(vals.len(), || None);
+                                    raw_vals.push(Some(v));
+                                    vals.push(Vals::Lgl(std::borrow::Cow::Borrowed(&[])));
+                                } else {
+                                    return decline(
+                                        "an R-evaluated rule gave another kind of value",
+                                    );
+                                }
                             }
                         }
                     }
                     (vals, &gp.all_targets)
                 }
                 _ => {
+                    // Direct in-place fused write for a single-group, single-rule infallible
+                    // double update of a private bare `REALSXP` column (zero output alloc,
+                    // zero copy, zero `Sparse` branch mispredictions).
+                    let single_group = plan.groups.iter().filter(|e| e.part != 5).count() == 1;
+                    if single_group
+                        && gp.targets.len() == 1
+                        && narrowed.is_none()
+                        && plan.rules_rels.is_empty()
+                    {
+                        let t = gp.targets[0];
+                        if let Some(j) = find(cn, t) {
+                            let c = elt(g, j);
+                            // SAFETY: reading type tag of protected SEXP `c`.
+                            let is_real = unsafe { rapi::TYPEOF(c) } == rapi::REALSXP;
+                            if private_contains(c) && len(c) == n && is_real && st_all_bare(&[c])? {
+                                let target_in = find(&gp.cols, t);
+                                if prog.try_eval_into_dbl(
+                                    &mut ins,
+                                    target_in,
+                                    c,
+                                    placed_mask.as_deref(),
+                                    n,
+                                )? {
+                                    return Ok(Some(keep(st)?));
+                                }
+                            }
+                        }
+                    }
                     // `x ~ if_else(cond, new, x)` of a private column: only the rows it
                     // changes are built (no other rule of the step writes `x`)
                     let mut conds: Vec<Option<usize>> = Vec::new();
@@ -826,6 +904,7 @@ pub(super) fn exec_rules(
         let mut group_vals: Vec<Vals> = Vec::with_capacity(res.len());
         let mut group_sparse: Vec<Option<tidyabm_core::fused::Sparse>> =
             Vec::with_capacity(res.len());
+        let mut group_raw: Vec<Option<H>> = Vec::with_capacity(res.len());
         for (i, v) in res.into_iter().enumerate() {
             if let Some(sr) = plan.rules_rels.iter().find(|r| r.name == targets[i]) {
                 let rels_s = match &cur_rels {
@@ -852,6 +931,7 @@ pub(super) fn exec_rules(
                 group_targets.push(targets[i]);
                 group_vals.push(v);
                 group_sparse.push(sparse.get_mut(i).and_then(Option::take));
+                group_raw.push(raw_vals.get_mut(i).and_then(Option::take));
             }
         }
         let total_targets = group_vals.len();
@@ -860,6 +940,10 @@ pub(super) fn exec_rules(
         let mut out_len = 0usize;
         for (i, v) in group_vals.into_iter().enumerate() {
             let t = group_targets[i];
+            if let Some(col) = group_raw[i].take() {
+                writes.push(RuleWrite::Raw { target: t, col });
+                continue;
+            }
             if let Some(sp) = group_sparse[i].take() {
                 writes.push(RuleWrite::Sparse {
                     target: t,
@@ -1018,6 +1102,11 @@ pub(super) fn exec_rules(
                     private_insert_list(g2.get());
                     g = Some(g2);
                 }
+                RuleWrite::Raw { target, col } => {
+                    let g2 = set_named(base, *target, col.get())?;
+                    private_insert_list(g2.get());
+                    g = Some(g2);
+                }
             }
         }
         if let Some(g) = g {
@@ -1042,6 +1131,96 @@ pub(super) fn exec_rules(
         out_st = with_elt(out_st.get(), ri, cr.get(), unsafe { rapi::R_BlankString })?;
     }
     Ok(Some(out_st))
+}
+
+/// Zero-allocation scalar `until` evaluator: returns `Ok(Some(b))` when `plan`
+/// evaluates to a single logical value (`true` iff `1`, `NA` -> `false`), or
+/// `Ok(None)` to fall back to the R callback.
+pub(super) fn exec_global_bool(plan: &Plan, st: SEXP) -> savvy::Result<Option<bool>> {
+    let gp = plan.groups.first().ok_or_else(|| bad("no program"))?;
+    let gi = find_str(st, b"groups")?.ok_or_else(|| bad("no groups"))?;
+    let li = find_str(st, b"globals")?.ok_or_else(|| bad("no globals"))?;
+    let groups = elt(st, gi);
+    let gl = elt(st, li);
+    // SAFETY: reading a type tag.
+    if unsafe { rapi::TYPEOF(gl) } != VECSXP {
+        return decline("globals that are not a list");
+    }
+    let ng = len(groups);
+    let mut sizes = Vec::with_capacity(ng);
+    let mut n = 0;
+    for k in 0..ng {
+        match rows(elt(groups, k)) {
+            Some(r) => {
+                sizes.push(r);
+                n += r;
+            }
+            None => return decline("a group without columns"),
+        }
+    }
+    let mut ins: Vec<Vals> = Vec::with_capacity(gp.cols.len() + gp.globs.len() + gp.scope.len());
+    let mut xs = Vec::with_capacity(
+        (if ng == 1 { gp.cols.len() } else { 0 }) + gp.globs.len() + gp.scope.len(),
+    );
+    let n_cols = if ng == 1 {
+        let g = elt(groups, 0);
+        let gnms = names_of(g)?;
+        for &c in &gp.cols {
+            let Some(j) = find(gnms, c) else {
+                return decline("a column some group lacks");
+            };
+            xs.push(elt(g, j));
+        }
+        xs.len()
+    } else {
+        for &c in &gp.cols {
+            match stacked_pad(groups, c, &sizes)? {
+                Some(v) => ins.push(v),
+                None => return decline("a column of another kind"),
+            }
+        }
+        0
+    };
+    if !st_all_bare(&xs)? {
+        return decline("an input that is not a bare vector");
+    }
+    for &x in &xs[..n_cols] {
+        match expr::vals_of(x, false)? {
+            Some(v) => ins.push(v),
+            None => return decline("an input of an unsupported type"),
+        }
+    }
+    if !read_globals_vals(st, &gp.globs, &mut ins)? {
+        return decline("a global not found");
+    }
+    let Some(svals) = scope_values(plan)? else {
+        return decline("a formula-environment value that cannot be read");
+    };
+    let mut sxs = Vec::with_capacity(gp.scope.len());
+    if !read_scope(&svals, &gp.scope, &mut sxs)? {
+        return decline("a formula-environment value not found");
+    }
+    let Some(sv) = inputs(&sxs)? else {
+        return decline("a global or scope value of an unsupported type");
+    };
+    ins.extend(sv);
+    // SAFETY: the program is kept alive by the plan's descriptor.
+    let prog = unsafe { &*gp.prog };
+    let res = match prog.compute(ins, n, 1)? {
+        Ok(r) => r,
+        Err(d) => {
+            expr::note_decline(&d);
+            return Ok(None);
+        }
+    };
+    if res.len() == 1 {
+        if let Vals::Lgl(v) = &res[0] {
+            if v.len() == 1 {
+                return Ok(Some(v[0] == 1));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// `abm_global()` natively (also for one group): each
@@ -1091,15 +1270,6 @@ pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Re
         }
         0
     };
-    if !read_globals(st, &gp.globs, &mut xs)? {
-        return decline("a global not found");
-    }
-    let Some(svals) = scope_values(plan)? else {
-        return decline("a formula-environment value that cannot be read");
-    };
-    if !read_scope(&svals, &gp.scope, &mut xs)? {
-        return decline("a formula-environment value not found");
-    }
     if !st_all_bare(&xs)? {
         return decline("an input that is not a bare vector");
     }
@@ -1109,12 +1279,20 @@ pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Re
             None => return decline("an input of an unsupported type"),
         }
     }
-    for &x in &xs[n_cols..] {
-        match expr::vals_of(x, false)? {
-            Some(v) => ins.push(v),
-            None => return decline("a global or scope value of an unsupported type"),
-        }
+    if !read_globals_vals(st, &gp.globs, &mut ins)? {
+        return decline("a global not found");
     }
+    let Some(svals) = scope_values(plan)? else {
+        return decline("a formula-environment value that cannot be read");
+    };
+    let mut sxs = Vec::with_capacity(gp.scope.len());
+    if !read_scope(&svals, &gp.scope, &mut sxs)? {
+        return decline("a formula-environment value not found");
+    }
+    let Some(sv) = inputs(&sxs)? else {
+        return decline("a global or scope value of an unsupported type");
+    };
+    ins.extend(sv);
     // SAFETY: the program is kept alive by the plan's descriptor.
     let prog = unsafe { &*gp.prog };
     let res = match prog.compute(ins, n, 1)? {

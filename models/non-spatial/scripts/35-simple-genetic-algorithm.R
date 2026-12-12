@@ -6,50 +6,49 @@ library(rlang)
 # single-point crossover and per-bit mutation. The chromosome is one list
 # column, a bit vector per agent.
 
-ga <- function(L = 20, N = 100, mutation = 0.03, crossover = 0.7,
-               generations = 100, seed = 1) {
-  pop <- abm_setup(
-    agents  = abm_agents(n = N, genome = ~lapply(seq_len(n), function(i)
-                                            sample(0:1, L, replace = TRUE))),
-    globals = list(mut = mutation, xover = crossover, L = L),
-    seed    = seed
+# tournament of three: the fittest of three random draws becomes a parent
+tournament <- function(out) {
+  list(
+    abm_rules(t1 ~ sample(n(), n(), replace = TRUE),
+              t2 ~ sample(n(), n(), replace = TRUE),
+              t3 ~ sample(n(), n(), replace = TRUE)),
+    abm_rules(new_formula(sym(out), expr(
+      if_else(fitness[t1] >= fitness[t2] & fitness[t1] >= fitness[t3], t1,
+              if_else(fitness[t2] >= fitness[t3], t2, t3)))))
   )
-
-  fitness_rule <- abm_rules(fitness ~ vapply(genome, sum, numeric(1)))
-
-  # tournament of three: the fittest of three random draws becomes a parent
-  tournament <- function(out) {
-    list(
-      abm_rules(t1 ~ sample(n(), n(), replace = TRUE),
-                t2 ~ sample(n(), n(), replace = TRUE),
-                t3 ~ sample(n(), n(), replace = TRUE)),
-      abm_rules(new_formula(sym(out), expr(
-        if_else(fitness[t1] >= fitness[t2] & fitness[t1] >= fitness[t3], t1,
-                if_else(fitness[t2] >= fitness[t3], t2, t3)))))
-    )
-  }
-
-  go <- abm_go(
-    fitness_rule,
-    tournament("p1"), tournament("p2"),
-    abm_rules(cross  ~ sample(L, n(), replace = TRUE),
-              sexual ~ runif(n()) < xover),
-    # single-point crossover: the first `cross` bits from one parent, the rest
-    # from the other. genome[p1] and genome[p2] are the parents' genomes, so
-    # the whole generation is bred in one rule and reads the *old* one.
-    abm_rules(genome ~ Map(
-      function(g1, g2, s, k) if (!s) g1 else c(g1[seq_len(k)], g2[-seq_len(k)]),
-      genome[p1], genome[p2], sexual, cross)),
-    abm_rules(genome ~ lapply(genome, function(g)
-      if_else(runif(L) < mut, 1L - g, g))),
-    fitness_rule)
-
-  abm_run(pop, go, ticks = generations, seed = seed)
 }
 
-r <- ga()
-best <- tapply(r$agents$fitness, r$agents$tick, max)
-mean_fit <- tapply(r$agents$fitness, r$agents$tick, mean)
+pop <- abm_setup(
+  agents  = abm_agents(n = 100, genome = ~lapply(seq_len(n), function(i)
+                                           sample(0:1, L, replace = TRUE)),
+                       fitness = 0),
+  globals = list(mut = 0.03, xover = 0.7, L = 20)
+)
+
+go <- abm_go(
+  abm_rules(fitness ~ vapply(genome, sum, numeric(1))),
+  tournament("p1"), tournament("p2"),
+  abm_rules(cross  ~ sample(L, n(), replace = TRUE),
+            sexual ~ runif(n()) < xover),
+  # single-point crossover: the first `cross` bits from one parent, the rest
+  # from the other. genome[p1] and genome[p2] are the parents' genomes, so
+  # the whole generation is bred in one rule and reads the *old* one.
+  abm_rules(genome ~ Map(
+    function(g1, g2, s, k) if (!s) g1 else c(g1[seq_len(k)], g2[-seq_len(k)]),
+    genome[p1], genome[p2], sexual, cross)),
+  abm_rules(genome ~ lapply(genome, function(g)
+    if_else(runif(L) < mut, 1L - g, g))),
+  abm_rules(fitness ~ vapply(genome, sum, numeric(1))))
+
+result <- abm_run(pop, go, ticks = 100, seed = 1,
+                  params   = list(mut = c(0.01, 0.03, 0.1, 0.3)),
+                  measures = list(best     = ~max(fitness),
+                                  mean_fit = ~mean(fitness)),
+                  record   = "globals")
+
+m03 <- result$model[result$model$mut == 0.03, ]
+best <- setNames(m03$best, m03$tick)
+mean_fit <- setNames(m03$mean_fit, m03$tick)
 cat("best fitness by generation :", best[c(6, 11, 21, 51, 101)], "of 20\n")
 cat("mean fitness by generation :", round(mean_fit[c(6, 11, 21, 51, 101)], 1), "\n")
 cat("first generation at the optimum:",
@@ -58,10 +57,9 @@ cat("optimum held from then on     :",
     all(best[which(best == 20)[1]:length(best)] == 20), "\n")
 
 for (mu in c(0.01, 0.03, 0.1, 0.3)) {
-  rr <- ga(mutation = mu)
-  fin <- rr$agents[rr$agents$tick == max(rr$agents$tick), ]
+  fin <- result$model[result$model$mut == mu & result$model$tick == 100, ]
   cat(sprintf("mutation %.2f  best %2d  mean %.1f\n",
-              mu, max(fin$fitness), mean(fin$fitness)))
+              mu, as.integer(fin$best), fin$mean_fit))
 }
 
 # --- figure ---------------------------------------------------------------

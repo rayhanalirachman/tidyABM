@@ -2,37 +2,37 @@ library(tidyABM)
 library(dplyr)
 
 # 28. Deffuant et al. (2000) bounded confidence -----------------------------
-deffuant <- function(d, mu = 0.5, n = 1000, ticks = 600, seed = 1) {
-  pop <- abm_setup(
-    agents  = abm_agents(n = n, opinion = ~runif(n)),
-    globals = list(d = d, mu = mu),
-    seed    = 42
-  )
-  go <- abm_go(
-    abm_match(pair = "random"),
+pop <- abm_setup(
+  agents  = abm_agents(n = 1000, opinion = ~runif(n)),
+  globals = list(d = 0.2, mu = 0.5),
+  seed    = 42
+)
+
+go <- abm_go(
+  abm_match(pair = "random",
     abm_rules(opinion ~ if_else(abs(opinion - partner_opinion) < d,
                                 opinion + mu * (partner_opinion - opinion),
-                                opinion))
-  )
-  abm_run(pop, go, ticks = ticks, seed = seed)
+                                opinion)))
+)
+
+n_clusters <- function(x, tol = 0.01) {
+  sum(diff(sort(x)) > tol) + 1L
 }
 
-n_clusters <- function(res, tol = 0.01) {
-  x <- sort(res$opinion[res$tick == max(res$tick)])
-  sum(diff(x) > tol) + 1L
-}
+result <- abm_run(pop, go, ticks = 600, seed = 1,
+                  params = list(d = c(0.5, 0.3, 0.2, 0.15, 0.1)),
+                  record = "final")
 
 sweep <- do.call(rbind, lapply(c(0.5, 0.3, 0.2, 0.15, 0.1), function(d) {
-  r <- deffuant(d)
-  k <- n_clusters(r$agents)
+  x <- result$agents$opinion[result$agents$d == d]
+  k <- n_clusters(x)
   cat(sprintf("d = %-5.2f  clusters = %d   predicted floor(1/(2d)) = %d\n",
               d, k, floor(1 / (2 * d))))
   data.frame(d = d, clusters = k, predicted = floor(1 / (2 * d)))
 }))
 
 # where the mass actually sits
-r <- deffuant(0.2)
-x <- r$agents$opinion[r$agents$tick == max(r$agents$tick)]
+x <- result$agents$opinion[result$agents$d == 0.2]
 print(round(sort(unique(round(x, 3))), 3))
 
 # --- figure ---------------------------------------------------------------

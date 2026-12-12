@@ -19,47 +19,37 @@
 
 library(tidyABM)
 
-hotelling <- function(n_shops = 2, n_buyers = 400, ticks = 300, step = 1,
-                      seed = 1) {
-  m <- abm_setup(
-    agents = list(
-      shops  = abm_agents(n = n_shops, x = ~runif(n, 10, 90),
-                          x_old = 0, step = step, customers = 0, base = 0),
-      buyers = abm_agents(n = n_buyers, x = ~seq(0, 100, length.out = n))
-    ),
-    seed = seed
-  )
+beach <- abm_setup(
+  agents = list(
+    shops  = abm_agents(n = n_shops, x = ~runif(n, 10, 90),
+                        x_old = 0, customers = 0, base = 0),
+    buyers = abm_agents(n = 400, x = ~seq(0, 100, length.out = n))
+  ),
+  globals = list(n_shops = 2, step = 1)
+)
 
-  # every buyer walks to the nearest shop and the shop counts who turned up
-  count_buyers <- list(
-    abm_rules(customers ~ 0),
-    abm_match(
-      pair = "nearest", coords = x,
-      eligible = .group == "buyers", among = .group == "shops",
-      abm_tell(customers ~ 1, to = .partner, when = .group == "buyers",
-               .resolve = "sum")
-    )
+# every buyer walks to the nearest shop and the shop counts who turned up
+count_buyers <- function() list(
+  abm_rules(customers ~ 0),
+  abm_match(
+    pair = "nearest", coords = x,
+    eligible = .group == "buyers", among = .group == "shops",
+    abm_tell(customers ~ 1, to = .partner, when = .group == "buyers",
+             .resolve = "sum")
   )
+)
 
-  # A shop compares a step against what it is getting *now*, not against the
-  # best it ever got. The difference matters: once a rival moves in next door
-  # your old takings are unreachable, and a shop that kept comparing against
-  # them would never move again.
-  go <- abm_go(
-    count_buyers,
-    abm_rules(base ~ customers, x_old ~ x),
-    abm_rules(x ~ pmin(100, pmax(0, x + sample(c(-1, 1), n(), TRUE) * step))),
-    count_buyers,
-    abm_rules(x ~ if_else(customers > base, x, x_old))
-  )
-
-  r <- abm_run(m, go, ticks = ticks, seed = seed)
-  f <- r$agents[r$agents$tick == ticks, ]
-  shops <- sort(f$x[f$.group == "shops"])
-  buyers <- f$x[f$.group == "buyers"]
-  list(shops = shops,
-       walk = mean(vapply(buyers, function(b) min(abs(b - shops)), numeric(1))))
-}
+# A shop compares a step against what it is getting *now*, not against the
+# best it ever got. The difference matters: once a rival moves in next door
+# your old takings are unreachable, and a shop that kept comparing against
+# them would never move again.
+go <- abm_go(
+  count_buyers(),
+  abm_rules(base ~ customers, x_old ~ x),
+  abm_rules(x ~ pmin(100, pmax(0, x + sample(c(-1, 1), n(), TRUE) * step))),
+  count_buyers(),
+  abm_rules(x ~ if_else(customers > base, x, x_old))
+)
 
 # how far buyers would walk if the shops were placed to suit them
 optimal_walk <- function(n_shops, n_buyers = 400) {
@@ -69,10 +59,19 @@ optimal_walk <- function(n_shops, n_buyers = 400) {
 }
 
 if (sys.nframe() == 0L) {
+  res <- abm_run(beach, go, ticks = 300, seed = 1,
+                 params = list(n_shops = c(2, 3, 5)), reps = 5,
+                 record = "final")$agents
   cat(sprintf("%7s  %-28s %10s %10s\n",
               "shops", "where they end up", "mean walk", "best walk"))
   sweep <- do.call(rbind, lapply(c(2, 3, 5), function(k) {
-    out <- lapply(1:5, function(s) hotelling(n_shops = k, seed = s))
+    sub <- res[res$n_shops == k, ]
+    out <- lapply(split(sub, sub$.rep), function(f) {
+      shops <- sort(f$x[f$.group == "shops"])
+      buyers <- f$x[f$.group == "buyers"]
+      list(shops = shops,
+           walk = mean(vapply(buyers, function(b) min(abs(b - shops)), numeric(1))))
+    })
     pos <- rowMeans(vapply(out, function(o) o$shops, numeric(k)))
     walk <- mean(vapply(out, function(o) o$walk, numeric(1)))
     cat(sprintf("%7d  %-28s %10.1f %10.1f\n", k,

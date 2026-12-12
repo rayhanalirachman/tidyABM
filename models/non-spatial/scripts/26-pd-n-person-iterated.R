@@ -1,25 +1,28 @@
 # 26. PD N-Person Iterated  (NetLogo Social Science, PD N-Person Iterated)
 #
-# Per-opponent memory is a set per agent, the `.id`s of everyone who has
-# defected on me, held in one list column and read with `.partner`.
+# Per-opponent memory is a directed `abm_relation()`, `grudge`: a row
+# `(me -> them)` exists when `them` defected on `me`. `.grudge` tests it inside
+# a match, and `abm_link()` / `abm_unlink()` update it directly.
 #
 # Reported: the three matchups, and in particular tit-for-tat's crossover
 # against defect, which is the model's signature curve.
 library(tidyABM)
 
-pdn_run <- function(strategies, ticks = 400, seed = 5) {
-  pop <- abm_setup(agents = abm_agents(
-    n = length(strategies), strategy = strategies, score = 0, games = 0,
-    defect_now = FALSE, grudges = ~vector("list", n)))
+pdn_setup <- function(strategies) {
+  abm_setup(
+    agents    = abm_agents(n = length(strategies), strategy = strategies,
+                           score = 0, games = 0, defect_now = FALSE),
+    relations = list(grudge = abm_relation(data.frame(from = integer(), to = integer())))
+  )
+}
 
-  go <- abm_go(
-    abm_match(pair = "random"),
-    abm_rules(remembered ~ mapply(function(g, p) p %in% g, grudges, .partner)),
+go <- abm_go(
+  abm_match(pair = "random",
     abm_rules(defect_now ~ case_when(
       strategy == "defect"    ~ TRUE,
       strategy == "cooperate" ~ FALSE,
       strategy == "random"    ~ runif(n()) < 0.5,
-      TRUE                    ~ remembered)),
+      TRUE                    ~ .grudge)),
     abm_rules(payoff ~ case_when(
       !defect_now & !partner_defect_now ~ 3,
       !defect_now &  partner_defect_now ~ 0,
@@ -27,14 +30,11 @@ pdn_run <- function(strategies, ticks = 400, seed = 5) {
       TRUE                              ~ 1)),
     abm_rules(score ~ score + payoff, games ~ games + 1),
     # unforgiving latches a grudge; tit-for-tat also forgives
-    abm_rules(grudges ~ Map(function(g, p, d, s) {
-      if (s == "unforgiving")      if (d) union(g, p) else g
-      else if (s == "tit-for-tat") if (d) union(g, p) else setdiff(g, p)
-      else g
-    }, grudges, .partner, partner_defect_now, strategy))
-  )
-  abm_run(pop, go, ticks = ticks, seed = seed)
-}
+    abm_link(via = "grudge", to = .partner,
+             when = strategy %in% c("unforgiving", "tit-for-tat") & partner_defect_now),
+    abm_unlink(via = "grudge", to = .partner,
+               when = strategy == "tit-for-tat" & !partner_defect_now))
+)
 
 half <- function(a, b) rep(c(a, b), each = 12)
 
@@ -46,24 +46,31 @@ avg <- function(r, strat, t) {
 
 cat("N = 24, T=5 R=3 P=1 S=0, 400 ticks; average payoff = score / games\n\n")
 
-cd <- pdn_run(half("cooperate", "defect"))
+cd <- abm_run(pdn_setup(half("cooperate", "defect")), go, ticks = 400, seed = 5,
+              record = "final")
 cat(sprintf("cooperate vs defect      defect %.2f, cooperate %.2f\n",
             avg(cd$agents, "defect", 400), avg(cd$agents, "cooperate", 400)))
 
-tc <- pdn_run(half("tit-for-tat", "cooperate"))
+tc <- abm_run(pdn_setup(half("tit-for-tat", "cooperate")), go, ticks = 400, seed = 5,
+              record = "final")
 cat(sprintf("tit-for-tat vs cooperate TFT %.2f, cooperate %.2f\n",
             avg(tc$agents, "tit-for-tat", 400), avg(tc$agents, "cooperate", 400)))
 
-td <- pdn_run(half("tit-for-tat", "defect"))
+td <- abm_run(pdn_setup(half("tit-for-tat", "defect")), go, ticks = 400, seed = 5,
+              record = "globals",
+              measures = list(
+                defect = ~sum(score[strategy == "defect"]) / sum(games[strategy == "defect"]),
+                tft    = ~sum(score[strategy == "tit-for-tat"]) / sum(games[strategy == "tit-for-tat"])))
 cat("tit-for-tat vs defect\n")
 cat(sprintf("  %-8s %8s %8s\n", "tick", "defect", "TFT"))
 for (t in c(5, 20, 100, 400)) {
-  cat(sprintf("  %-8d %8.2f %8.2f\n", t, avg(td$agents, "defect", t),
-              avg(td$agents, "tit-for-tat", t)))
+  r <- td$model[td$model$tick == t, ]
+  cat(sprintf("  %-8d %8.2f %8.2f\n", t, r$defect, r$tft))
 }
 
-all6 <- pdn_run(rep(c("random", "cooperate", "defect", "tit-for-tat",
-                      "unforgiving", "unknown"), each = 4))
+all6 <- abm_run(pdn_setup(rep(c("random", "cooperate", "defect", "tit-for-tat",
+                                "unforgiving", "unknown"), each = 4)),
+                go, ticks = 400, seed = 5, record = "final")
 cat("\nall six strategies together, tick 400\n")
 for (s in c("unforgiving", "tit-for-tat", "defect", "unknown", "random",
             "cooperate")) {
@@ -83,10 +90,10 @@ library(ggplot2)
 .file <- grep("^--file=", commandArgs(), value = TRUE)
 source(file.path(dirname(sub("^--file=", "", c(.file, "x")[1])), "../../fig_file.R"))
 
-ticks <- sort(unique(td$agents$tick)); ticks <- ticks[ticks > 0]
-d <- do.call(rbind, lapply(c("defect", "tit-for-tat"), function(s)
-  data.frame(strategy = s, tick = ticks,
-             payoff = vapply(ticks, function(t) avg(td$agents, s, t), numeric(1)))))
+m_td <- td$model[td$model$tick > 0, ]
+d <- rbind(
+  data.frame(strategy = "defect",      tick = m_td$tick, payoff = m_td$defect),
+  data.frame(strategy = "tit-for-tat", tick = m_td$tick, payoff = m_td$tft))
 
 p <- ggplot(d, aes(tick, payoff, colour = strategy)) +
   geom_line(linewidth = 0.7) +

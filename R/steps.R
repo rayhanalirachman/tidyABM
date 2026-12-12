@@ -506,6 +506,13 @@ rule_labels <- function(x) {
   }, character(1))
 }
 
+# Rule labels as cli markup. A rule may hold braces of its own, so each label is
+# doubled up before cli reads it.
+rule_bullets <- function(x) {
+  labs <- gsub("([{}])", "\\1\\1", rule_labels(x))
+  paste0("{.code ", labs, "}")
+}
+
 #' @export
 print.abm_rules <- function(x, ...) print_rule_step(x, "abm_rules")
 
@@ -528,8 +535,7 @@ print_rule_step <- function(x, cls) {
     cli::format_inline(" {.emph (within {deparse1(rlang::quo_get_expr(x$within))})}")
   } else ""
   cli::cli_text("{.cls {cls}} {length(x$rules)} rule{?s}{scope}")
-  labs <- rule_labels(x)
-  bits <- paste0("{.code ", labs, "}")
+  bits <- rule_bullets(x)
   if (!is.null(x$when)) {
     bits <- c(bits, "when = {.code {deparse1(rlang::quo_get_expr(x$when))}}")
   }

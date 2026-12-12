@@ -27,33 +27,33 @@ best_strategy_of <- function(strategies, history, memory) {
                                history, memory))]]
 }
 
-farol <- function(n_strat = 10, setup_seed = 1, ticks = 300, memory = 5) {
-  m <- abm_setup(
-    agents = abm_agents(
-      n = 100,
-      # each strategy is a baseline plus one random weight per week of lag
-      strategies = ~replicate(n, replicate(
-        n_strat, runif(memory + 1, -1, 1), simplify = FALSE), simplify = FALSE),
-      best       = ~lapply(strategies, function(s) s[[1]]),  # replaced at tick 1
-      prediction = 0,
-      attend     = FALSE),
-    globals = list(history = list(sample(0:99, memory * 2, replace = TRUE)),
-                   attendance = 0, memory = memory, threshold = 60),
-    seed = setup_seed)
+farol <- abm_setup(
+  agents = abm_agents(
+    n = 100,
+    # each strategy is a baseline plus one random weight per week of lag
+    strategies = ~replicate(n, replicate(
+      n_strat, runif(memory + 1, -1, 1), simplify = FALSE), simplify = FALSE),
+    best       = ~lapply(strategies, function(s) s[[1]]),  # replaced at tick 1
+    prediction = 0,
+    attend     = FALSE),
+  globals = list(n_strat = 10,
+                 history = list(sample(0:99, 10, replace = TRUE)),
+                 attendance = 0, memory = 5, threshold = 60))
 
-  go <- abm_go(
-    # update-strategies runs first, so the placeholder never decides anything
-    abm_rules(best ~ lapply(strategies, best_strategy_of, history[[1]], memory)),
-    abm_rules(prediction ~ vapply(best, predict_attendance, numeric(1),
-                                  history[[1]][1:memory])),
-    abm_rules(attend ~ prediction <= threshold),
-    abm_global(attendance ~ sum(attend),
-               history    ~ list(c(attendance, head(history[[1]], -1)))))
+go <- abm_go(
+  # update-strategies runs first, so the placeholder never decides anything
+  abm_rules(best ~ lapply(strategies, best_strategy_of, history[[1]], memory)),
+  abm_rules(prediction ~ vapply(best, predict_attendance, numeric(1),
+                                history[[1]][1:memory])),
+  abm_rules(attend ~ prediction <= threshold),
+  abm_global(attendance ~ sum(attend),
+             history    ~ list(c(attendance, head(history[[1]], -1)))))
 
-  abm_run(m, go, ticks = ticks, record = "globals")
-}
+result <- abm_run(farol, go, ticks = 300, seed = 1,
+                  params = list(n_strat = c(1, 3, 10)), reps = 4,
+                  record = "globals")
 
-g <- farol(10)$model
+g <- result$model[result$model$n_strat == 10 & result$model$.rep == 1, ]
 tail200 <- g$attendance[g$tick > 100]
 
 cat("100 agents, 10 predictors each, memory 5, capacity 60, 300 ticks\n\n")
@@ -65,14 +65,14 @@ cat(sprintf("autocorrelation at lags 1..6: %s\n",
             paste(sprintf("%+.2f", ac), collapse = " ")))
 cat("no exact period, though the correlation at lag 6 comes close to one\n\n")
 
-# `abm_setup(seed =)` fixes the predictors the agents are born with and the
-# starting history; nothing in the tick draws a random number.
+# Each replicate draws fresh predictors from the run's seed; nothing in the
+# tick draws a random number.
 cat("Predictors per agent, across four population draws\n\n")
 cat(sprintf("%-10s %8s %8s %8s %8s\n", "predictors", "draw 1", "draw 2",
             "draw 3", "draw 4"))
 for (ns in c(1, 3, 10)) {
   levels_seen <- vapply(1:4, function(s) {
-    gg <- farol(ns, setup_seed = s)$model
+    gg <- result$model[result$model$n_strat == ns & result$model$.rep == s, ]
     length(unique(gg$attendance[gg$tick > 100]))
   }, integer(1))
   cat(sprintf("%-10d %8d %8d %8d %8d\n", ns, levels_seen[1], levels_seen[2],

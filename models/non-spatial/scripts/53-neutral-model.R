@@ -2,20 +2,17 @@
 #     (Bentley, Hahn & Shennan 2004, Proc. R. Soc. B 271: 1443-1450)
 library(tidyABM)
 
-neutral <- function(n = 500, mu = 0.01, ticks = 2000, seed = 1) {
-  m <- abm_setup(
-    agents  = abm_agents(n = n, variant = ~seq_len(n)),
-    globals = list(coined = n),
-    seed    = seed
-  )
-  go <- abm_go(
-    abm_rules(copied   ~ sample(variant, n(), replace = TRUE),
-              innovate ~ runif(n()) < mu),
-    abm_rules(variant ~ if_else(innovate, coined + cumsum(innovate), copied)),
-    abm_global(coined ~ coined + sum(innovate))
-  )
-  abm_run(m, go, ticks = ticks, seed = seed)
-}
+neutral_world <- abm_setup(
+  agents  = abm_agents(n = N, variant = ~seq_len(n)),
+  globals = list(N = 500, mu = 0.01, coined = 500)
+)
+
+go <- abm_go(
+  abm_rules(copied   ~ sample(variant, n(), replace = TRUE),
+            innovate ~ runif(n()) < mu),
+  abm_rules(variant ~ if_else(innovate, coined + cumsum(innovate), copied)),
+  abm_global(coined ~ coined + sum(innovate))
+)
 
 # Ewens: expected number of distinct variants in a sample of n,
 # E[k] = sum_{i=0}^{n-1} theta / (theta + i), with theta = 2*n*mu
@@ -34,19 +31,31 @@ ccdf_slope <- function(r) {
 }
 
 if (sys.nframe() == 0L) {
+  mus <- c(0.001, 0.005, 0.01, 0.05)
+  res500 <- abm_run(neutral_world, go, ticks = 3000, seed = 1,
+                    params   = list(mu = mus),
+                    measures = list(k = ~length(unique(variant))),
+                    record   = 5)
+  res2000 <- abm_run(neutral_world, go, ticks = 3000, seed = 1,
+                     params   = list(N = 2000, mu = 0.0025, coined = 2000),
+                     measures = list(k = ~length(unique(variant))),
+                     record   = 5)
   cat(sprintf("%6s %8s %10s %10s %10s\n", "N", "mu", "variants", "Ewens",
               "ccdf slope"))
-  sweep <- do.call(rbind, lapply(
-    list(c(500, 0.001), c(500, 0.005), c(500, 0.01), c(500, 0.05),
-         c(2000, 0.0025)), function(par) {
-      n <- par[1]; mu <- par[2]
-      r <- neutral(n = n, mu = mu, ticks = 3000, seed = 1)
-      late <- r$agents[r$agents$tick > 2000, ]
-      k <- mean(tapply(late$variant, late$tick, function(v) length(unique(v))))
-      cat(sprintf("%6d %8.4f %10.1f %10.1f %10.2f\n", n, mu, k,
-                  ewens_k(n, mu), ccdf_slope(r$agents)))
-      data.frame(n = n, mu = mu, observed = k, ewens = ewens_k(n, mu))
-    }))
+  show_row <- function(n, mu, m, a) {
+    k <- mean(m$k[m$tick > 2000])
+    cat(sprintf("%6d %8.4f %10.1f %10.1f %10.2f\n", n, mu, k,
+                ewens_k(n, mu), ccdf_slope(a)))
+    data.frame(n = n, mu = mu, observed = k, ewens = ewens_k(n, mu))
+  }
+  sweep <- rbind(
+    do.call(rbind, lapply(seq_along(mus), function(i) {
+      show_row(500, mus[i],
+               res500$model[res500$model$.run == i, ],
+               res500$agents[res500$agents$.run == i, ])
+    })),
+    show_row(2000, 0.0025, res2000$model, res2000$agents)
+  )
 
   # --- figure -------------------------------------------------------------
   # Parameter sweep: the standing variant count against Ewens's sampling

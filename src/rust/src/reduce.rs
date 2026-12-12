@@ -131,6 +131,18 @@ pub fn seg_agg(
     is_mean: bool,
 ) {
     assert_eq!(seg_agent.len(), seg_end.len());
+    if !is_mean && !na_rm {
+        let mut a = 0;
+        for (&dst, &b) in seg_agent.iter().zip(seg_end) {
+            let mut s = 0.0f64;
+            for &e in &x[a..b] {
+                s += e;
+            }
+            out[dst] = s;
+            a = b;
+        }
+        return;
+    }
     let empty = if is_mean { mean(&[]) } else { 0.0 };
     let mut a = 0;
     for (&dst, &b) in seg_agent.iter().zip(seg_end) {

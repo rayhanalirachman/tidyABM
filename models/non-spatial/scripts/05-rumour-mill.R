@@ -8,21 +8,22 @@ rumour <- abm_setup(agents = abm_agents(
   n = 200, state = ~c("spreader", rep("ignorant", n - 1))))
 
 go <- abm_go(
-  abm_match(pair = "random"),
-  abm_rules(state ~ case_when(
-    state == "ignorant" & partner_state == "spreader" ~ "spreader",
-    state == "spreader" & partner_state == "spreader" ~ "stifler",
-    state == "spreader" & partner_state == "stifler"  ~ "stifler",
-    TRUE ~ state))
+  abm_match(pair = "random",
+    abm_rules(state ~ case_when(
+      state == "ignorant" & partner_state == "spreader" ~ "spreader",
+      state == "spreader" & partner_state == "spreader" ~ "stifler",
+      state == "spreader" & partner_state == "stifler"  ~ "stifler",
+      TRUE ~ state)))
 )
 
-result <- abm_run(rumour, go, ticks = 100, seed = 5)
+result <- abm_run(rumour, go, ticks = 100, seed = 5, record = "globals",
+                  measures = list(ignorant = ~sum(state == "ignorant"),
+                                  spreader = ~sum(state == "spreader"),
+                                  stifler  = ~sum(state == "stifler")))
 
 states <- c("ignorant", "spreader", "stifler")
 series <- do.call(rbind, lapply(states, function(s)
-  data.frame(state = s,
-             tick  = sort(unique(result$agents$tick)),
-             n     = as.numeric(tapply(result$agents$state == s, result$agents$tick, sum)))))
+  data.frame(state = s, tick = result$model$tick, n = result$model[[s]])))
 
 cat("200 agents, one spreader, 100 ticks\n\n")
 cat(sprintf("%-6s %10s %10s %10s\n", "tick", "ignorant", "spreader", "stifler"))

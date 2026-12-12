@@ -43,6 +43,9 @@ $(STATLIB):
 	    export RUSTFLAGS="$(RUSTFLAGS) -Zdefault-visibility=hidden" && \
 	    cargo +nightly build $(CARGO_BUILD_ARGS) --target $(TARGET) -Zbuild-std=panic_abort,std; \
 	  fi
+	# cargo keeps the old timestamp of a cached library, and make then skips the relink:
+	# R CMD INSTALL after load_all() shipped the debug build
+	touch $(STATLIB)
 
 clean_intermediate: $(SHLIB)
 	rm -f $(STATLIB)

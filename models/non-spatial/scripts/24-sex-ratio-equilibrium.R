@@ -10,41 +10,39 @@
 # scarce each male fathers more children.
 library(tidyABM)
 
-fisher_run <- function(p_male, ticks = 1200, seed = 2) {
-  pop <- abm_setup(
-    agents  = abm_agents(
-      n   = 1000,
-      sex = ~sample(c("male", "female"), n, replace = TRUE,
-                    prob = c(p_male, 1 - p_male)),
-      mcc = ~pmin(0.95, pmax(0.05, rnorm(n, p_male, 0.08))),
-      age = ~sample(0:longevity, n, replace = TRUE)),
-    globals = list(longevity = 8, maturity = 2, mating = 0.6, cap = 1500))
+pop <- abm_setup(
+  agents  = abm_agents(
+    n   = 1000,
+    sex = ~sample(c("male", "female"), n, replace = TRUE,
+                  prob = c(p_male, 1 - p_male)),
+    mcc = ~pmin(0.95, pmax(0.05, rnorm(n, p_male, 0.08))),
+    age = ~sample(0:longevity, n, replace = TRUE)),
+  globals = list(p_male = 0.5, longevity = 8, maturity = 2, mating = 0.6, cap = 1500))
 
-  go <- abm_go(
-    abm_rules(age ~ age + 1),
-    abm_death(when = age > longevity),
-    abm_death(when = runif(n()) < pmax(0, (n() - cap) / n())),
-    abm_match(pair = "opposite_group", sides = sex, eligible = age >= maturity),
+go <- abm_go(
+  abm_rules(age ~ age + 1),
+  abm_death(when = age > longevity),
+  abm_death(when = runif(n()) < pmax(0, (n() - cap) / n())),
+  abm_match(pair = "opposite_group", sides = sex, eligible = age >= maturity,
     abm_birth(
       when = sex == "female" & !is.na(.partner) & runif(n()) < mating,
       inherit = list(
         age ~ 0,
         mcc ~ pmin(0.95, pmax(0.05, (mcc + partner_mcc) / 2 + rnorm(n(), 0, 0.05))),
-        sex ~ if_else(runif(n()) < (mcc + partner_mcc) / 2, "male", "female")))
-  )
-  abm_run(pop, go, ticks = ticks, seed = seed)
-}
+        sex ~ if_else(runif(n()) < (mcc + partner_mcc) / 2, "male", "female"))))
+)
 
-series <- function(r, lab) data.frame(
-  start = lab,
-  tick  = sort(unique(r$tick)),
-  male  = as.numeric(tapply(r$sex == "male", r$tick, mean)),
-  mcc   = as.numeric(tapply(r$mcc, r$tick, mean)))
+result <- abm_run(pop, go, ticks = 1200, seed = 2,
+                  params   = list(p_male = c(0.25, 0.75)),
+                  measures = list(male = ~mean(sex == "male"),
+                                  mcc  = ~mean(mcc)),
+                  record   = "globals")
 
 cat("1000 agents, longevity 8, maturity 2, cap 1500, 1200 ticks\n\n")
 runs <- list()
 for (p0 in c(0.25, 0.75)) {
-  s <- series(fisher_run(p0)$agents, sprintf("%.0f%% male", 100 * p0))
+  s <- result$model[result$model$p_male == p0, c("tick", "male", "mcc")]
+  s$start <- sprintf("%.0f%% male", 100 * p0)
   runs[[length(runs) + 1]] <- s
   cat(sprintf("starting at %.0f%% male\n", 100 * p0))
   cat(sprintf("%-6s %10s %10s\n", "tick", "male", "mean mcc"))

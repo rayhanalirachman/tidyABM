@@ -24,7 +24,7 @@ use match_step::exec_match;
 use move_step::exec_move;
 use neighbours::{exec_cross, exec_nb, exec_nb1, exec_nb_view, exec_nbw};
 use population::{exec_birth, exec_death};
-use rules::{exec_by, exec_global, exec_global_by, exec_rules};
+use rules::{exec_by, exec_global, exec_global_bool, exec_global_by, exec_rules};
 use seq::exec_seq;
 use tell_link::{exec_draw, exec_link, exec_pairs, exec_tell};
 
@@ -735,6 +735,9 @@ impl SymGuard {
 impl Drop for SymGuard {
     fn drop(&mut self) {
         ACTIVE_SYMS.set(self.0);
+        if self.0.is_null() {
+            match_step::clear_net_csr_cache();
+        }
     }
 }
 
@@ -1345,10 +1348,8 @@ struct Plan {
     attach: Option<(u8, usize)>,
     /// `abm_move()` (kind 10)
     mv: Option<MovePlan>,
-    /// `abm_tell()` (kind 11): `when` given, `.resolve` (0 last, 1 first,
-    /// 2 sum, 3 mean, 4 error, 5 collect, 6 min, 7 max, 8 add), `to = "neighbours"`,
-    /// `.order` given, and edge field name (`edges` / `space_edges`)
-    tell: Option<(bool, u8, bool, bool, SEXP)>,
+    /// `abm_tell()` (kind 11)
+    tell: Option<TellPlan>,
     /// `abm_sequential()` (kind 12): `.order` given, plus any relation reads/writes
     seq: Option<SeqPlan>,
     /// the cross-product `within` (kind 14)
@@ -1462,6 +1463,19 @@ struct MatchPlan {
     two_group: Option<TwoGroupMatch>,
 }
 
+/// An `abm_tell()` step (kind 11).
+pub(super) struct TellPlan {
+    pub when: bool,
+    pub resolve: u8,
+    pub to_nb: bool,
+    pub has_order: bool,
+    pub efield: SEXP,
+    /// Optional list-column name (`CHARSXP`) for list-valued `to =`
+    pub to_list_col: Option<SEXP>,
+    /// Whether `to = lapply(<col>, unlist)` flattens nested lists
+    pub to_unlist: bool,
+}
+
 /// An `abm_link()` / `abm_unlink()` step on the network or a relation (kind 18).
 struct LinkPlan {
     drop: bool,
@@ -1477,6 +1491,8 @@ struct CrossPlan {
     /// per rule: 0 `n()`, 1 `sum`, 2 `mean`, 3 `any`, 4 `all`, 5 other formula
     fns: Vec<u8>,
     narm: Vec<bool>,
+    /// per rule: optional finite double constant added to the aggregate output
+    post_add: Vec<Option<f64>>,
     /// per rule: candidate-only aggregate (`n()`, or no `own_`/`.dist`/`n()`)
     cand_only: Vec<bool>,
     /// whether any rule expression reads `.dist`
@@ -2193,7 +2209,23 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
                 .ok_or_else(|| bad("tell efield"))?,
             None => rapi_nil(),
         };
-        Some((when, res, to_nb, has_order, efield))
+        let to_list_col = match find_str(x, b"to_list_col")? {
+            Some(i) => chars(elt(x, i))?
+                .first()
+                .copied()
+                .filter(|&c| !bytes(c).is_empty()),
+            None => None,
+        };
+        let to_unlist = flag(b"to_unlist")?;
+        Some(TellPlan {
+            when,
+            resolve: res,
+            to_nb,
+            has_order,
+            efield,
+            to_list_col,
+            to_unlist,
+        })
     } else {
         None
     };
@@ -2262,6 +2294,16 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
         let narm = (0..len(v))
             .map(|i| unsafe { *rapi::LOGICAL_RO(v).add(i) } == 1)
             .collect();
+        let post_add = match find_str(x, b"post_add")? {
+            Some(i) => match store::numbers_of::<f64>(elt(x, i), rapi::REALSXP)? {
+                Some(v) if v.len() == fns.len() => v
+                    .iter()
+                    .map(|&d| if d.is_finite() { Some(d) } else { None })
+                    .collect(),
+                _ => vec![None; fns.len()],
+            },
+            None => vec![None; fns.len()],
+        };
         let dims = match find_str(x, b"dims")? {
             Some(i) => store::numbers_of::<f64>(elt(x, i), rapi::REALSXP)?
                 .unwrap_or(&[])
@@ -2316,6 +2358,7 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
         Some(CrossPlan {
             fns,
             narm,
+            post_add,
             cand_only,
             rules_need_dist: flag(b"rules_need_dist")?,
             fused_ops,
@@ -2637,6 +2680,112 @@ fn inputs<'a>(xs: &[SEXP]) -> savvy::Result<Option<Vec<Vals<'a>>>> {
     Ok(Some(out))
 }
 
+/// Does `x` have no attributes other than optional `names`?
+fn bare_except_names(x: SEXP) -> savvy::Result<bool> {
+    // SAFETY: reading type tag of protected SEXP `x`.
+    let t = unsafe { rapi::TYPEOF(x) };
+    // SAFETY: main thread; `x` is kept by the caller; the two new vectors are
+    // protected while compared.
+    let same = unsafe {
+        rapi::protect_value(0, move || {
+            let a = rapi::Rf_protect(rapi::Rf_allocVector(t, 0));
+            rapi::SHALLOW_DUPLICATE_ATTRIB(a, x);
+            rapi::Rf_setAttrib(a, rapi::R_NamesSymbol, rapi::R_NilValue);
+            let b = rapi::Rf_protect(rapi::Rf_allocVector(t, 0));
+            let same = rapi::R_compute_identical(a, b, 16);
+            rapi::Rf_unprotect(2);
+            same
+        })
+    }?;
+    Ok(same != 0)
+}
+
+/// Like [`read_globals`] + [`inputs`], plus resolves synthetic `<global>\x1f<key>`
+/// entries (compiled from `g[["key"]]`) directly from named atomic globals without
+/// allocating an R scalar. Returns `Ok(false)` when a global/key is missing or
+/// unsupported.
+fn read_globals_vals<'a>(st: SEXP, globs: &[SEXP], out: &mut Vec<Vals<'a>>) -> savvy::Result<bool> {
+    if globs.is_empty() {
+        return Ok(true);
+    }
+    let li = find_str(st, b"globals")?;
+    let gl = li.map(|i| elt(st, i));
+    let names = match gl {
+        Some(g) => names_of(g)?,
+        None => &[],
+    };
+    let mut tick_val: Option<SEXP> = None;
+    for &g in globs {
+        let b = bytes(g);
+        if b == b".tick" {
+            let tv = match tick_val {
+                Some(v) => v,
+                None => {
+                    let Some(ti) = find_str(st, b"tick")? else {
+                        return Ok(false);
+                    };
+                    let v = elt(st, ti);
+                    tick_val = Some(v);
+                    v
+                }
+            };
+            if !st_all_bare(&[tv])? {
+                return Ok(false);
+            }
+            let Some(v) = expr::vals_of(tv, false)? else {
+                return Ok(false);
+            };
+            out.push(v);
+            continue;
+        }
+        let Some(gl_s) = gl else {
+            return Ok(false);
+        };
+        if let Some(sep) = b.iter().position(|&c| c == 0x1f) {
+            let gname = &b[..sep];
+            let key = &b[sep + 1..];
+            let Some(j) = names.iter().position(|&nm| bytes(nm) == gname) else {
+                return Ok(false);
+            };
+            let v = elt(gl_s, j);
+            // SAFETY: reading type tag of protected global SEXP `v`.
+            let t = unsafe { rapi::TYPEOF(v) };
+            if !is_atomic_sexp(t) || !bare_except_names(v)? {
+                return Ok(false);
+            }
+            let vnames = names_of(v)?;
+            if vnames.len() != len(v) {
+                return Ok(false);
+            }
+            // SAFETY: reading R_NaString static.
+            let na_str = unsafe { rapi::R_NaString };
+            let Some(idx) = vnames
+                .iter()
+                .position(|&nm| nm != na_str && bytes(nm) == key)
+            else {
+                return Ok(false);
+            };
+            let Some(vv) = expr::vals_of(v, false)? else {
+                return Ok(false);
+            };
+            out.push(tidyabm_core::expr::take(&vv, &[idx]));
+            continue;
+        }
+        let Some(j) = find(names, g) else {
+            return Ok(false);
+        };
+        let v = elt(gl_s, j);
+        if !st_all_bare(&[v])? {
+            return Ok(false);
+        }
+        let Some(vv) = expr::vals_of(v, false)? else {
+            return Ok(false);
+        };
+        out.push(vv);
+    }
+    Ok(true)
+}
+
 /// The globals a plan reads, appended to `ins`; `false` when one is missing.
 /// `.tick` reads `state$tick`.
 fn read_globals(st: SEXP, globs: &[SEXP], ins: &mut Vec<SEXP>) -> savvy::Result<bool> {
@@ -2754,24 +2903,7 @@ fn call_rule(f: SEXP, g: SEXP, gl: SEXP, i: i32, multi: i32) -> savvy::Result<H>
 fn r_value<'a>(x: SEXP, n: usize) -> savvy::Result<Option<Vals<'a>>> {
     // SAFETY: reading a type tag.
     let t = unsafe { rapi::TYPEOF(x) };
-    if !matches!(t, rapi::LGLSXP | INTSXP | rapi::REALSXP | STRSXP) || !(len(x) == n || len(x) == 1)
-    {
-        return Ok(None);
-    }
-    // SAFETY: main thread; `x` is kept by the caller; the two new vectors are
-    // protected while compared.
-    let bare = unsafe {
-        rapi::protect_value(0, move || {
-            let a = rapi::Rf_protect(rapi::Rf_allocVector(t, 0));
-            rapi::SHALLOW_DUPLICATE_ATTRIB(a, x);
-            rapi::Rf_setAttrib(a, rapi::R_NamesSymbol, rapi::R_NilValue);
-            let b = rapi::Rf_protect(rapi::Rf_allocVector(t, 0));
-            let same = rapi::R_compute_identical(a, b, 16);
-            rapi::Rf_unprotect(2);
-            same
-        })
-    }?;
-    if bare == 0 {
+    if !is_atomic_sexp(t) || !(len(x) == n || len(x) == 1) || !bare_except_names(x)? {
         return Ok(None);
     }
     expr::vals_of(x, false)
@@ -2809,9 +2941,6 @@ fn cell_col_for_cells(
         return Ok(None);
     };
     let wired = elt(groups, wi);
-    let Some(wn) = rows(wired) else {
-        return Ok(None);
-    };
     let Some(ci) = find_str(wired, col)? else {
         return Ok(None);
     };
@@ -2828,41 +2957,19 @@ fn cell_col_for_cells(
     let Some(wids) = store::numbers_of::<i32>(elt(wired, widi), INTSXP)? else {
         return Ok(None);
     };
-    let dense = wids.len() == wn && wids.iter().enumerate().all(|(i, &id)| id == (i as i32 + 1));
-    let widx = if dense {
-        None
-    } else {
-        Some(IdIndex::new(wids))
-    };
-    let rows_c: Vec<Option<usize>> = cells
-        .iter()
-        .map(|&c| {
-            if c == NA_INT {
-                None
-            } else if let Some(ref ix) = widx {
-                ix.get(c)
-            } else if c >= 1 && (c as usize) <= wn {
-                Some(c as usize - 1)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let rows_c = IdIndex::new(wids).rows_of(cells);
     // SAFETY: reading statics of R's.
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
+    fn gather<T: Copy>(x: &[T], rows: &[u32], na: T) -> Vec<T> {
+        rows.iter()
+            .map(|&r| if r == NO_ROW { na } else { x[r as usize] })
+            .collect()
+    }
     Ok(Some(match &wval {
-        Vals::Dbl(x) => Vals::Dbl(Cow::Owned(
-            rows_c.iter().map(|r| r.map_or(na_real, |r| x[r])).collect(),
-        )),
-        Vals::Int(x) => Vals::Int(Cow::Owned(
-            rows_c.iter().map(|r| r.map_or(NA_INT, |r| x[r])).collect(),
-        )),
-        Vals::Lgl(x) => Vals::Lgl(Cow::Owned(
-            rows_c.iter().map(|r| r.map_or(NA_INT, |r| x[r])).collect(),
-        )),
-        Vals::Str(x) => Vals::Str(Cow::Owned(
-            rows_c.iter().map(|r| r.map_or(na_str, |r| x[r])).collect(),
-        )),
+        Vals::Dbl(x) => Vals::Dbl(Cow::Owned(gather(x, &rows_c, na_real))),
+        Vals::Int(x) => Vals::Int(Cow::Owned(gather(x, &rows_c, NA_INT))),
+        Vals::Lgl(x) => Vals::Lgl(Cow::Owned(gather(x, &rows_c, NA_INT))),
+        Vals::Str(x) => Vals::Str(Cow::Owned(gather(x, &rows_c, na_str))),
     }))
 }
 
@@ -2878,19 +2985,37 @@ pub(super) struct NativeMatch {
     pub size: i32,
     /// built on first use: models that read only `agent_mrow` never pay for it
     pub index: std::cell::OnceCell<IdIndex>,
-    /// the population the match ran on (consecutive ids only, else empty) ...
+    /// the population the match ran on (empty when `agent_id_keep` borrows the
+    /// immutable single-group `.id` SEXP directly) ...
     pub agent_ids: Vec<i32>,
+    /// Kept single-group `.id` SEXP (removed from `PrivateSexps` so it is immutable)
+    /// with its `(ptr, len)` slice metadata; avoids copying `ids` and `memcmp`ing them.
+    pub agent_id_keep: Option<(H, *const i32, usize)>,
     /// ... and each of its agents' first match row (`NO_ROW` if unmatched)
     pub agent_mrow: Vec<u32>,
     /// each agent's partner's row among the agents (`NO_ROW` if none); empty unless
     /// the pairing wrote it
     pub agent_prow: Vec<u32>,
+    /// each agent's `.role` `CHARSXP` as `usize` in agent order; empty unless recorded
+    pub agent_role: Vec<usize>,
     /// every agent has a match row with a group id
     pub agent_placed: bool,
+    /// Per-side `(kept_id_sexp, matched_row_indices)` recorded by `exec_two_group_match`
+    /// so `partner_active_mask` runs in `O(|matched|)` without building `IdIndex::Open`.
+    pub two_group_matched: Option<[(H, Vec<u32>); 2]>,
     pub r_obj: Option<H>,
 }
 
 impl NativeMatch {
+    #[inline]
+    pub(super) fn agent_ids_slice(&self) -> &[i32] {
+        if let Some((_, ptr, len)) = self.agent_id_keep {
+            // SAFETY: `H` keeps the non-ALTREP `INTSXP` alive and `private_remove`
+            // prevents in-place mutation for the lifetime of `self`.
+            return unsafe { std::slice::from_raw_parts(ptr, len) };
+        }
+        &self.agent_ids
+    }
     fn r_object(&mut self) -> savvy::Result<SEXP> {
         if let Some(ref h) = self.r_obj {
             return Ok(h.get());
@@ -2949,7 +3074,13 @@ impl MatchIndex<'_> {
     }
 }
 
-pub(super) type AgentRows<'a> = (&'a [i32], &'a [u32], bool, &'a [u32]);
+pub(super) type AgentRows<'a> = (&'a [i32], &'a [u32], bool, &'a [u32], &'a [usize]);
+
+/// Fast equality check for `.id` slices: O(1) when borrowing the same immutable SEXP.
+#[inline]
+pub(super) fn same_ids(a: &[i32], b: &[i32]) -> bool {
+    (a.len() == b.len() && a.as_ptr() == b.as_ptr()) || a == b
+}
 
 /// Borrowed view over a standing match (`&NativeMatch` or R's `state$match`).
 pub(super) struct MatchView<'a> {
@@ -2960,9 +3091,11 @@ pub(super) struct MatchView<'a> {
     pub cost: Option<&'a [f64]>,
     pub size: i32,
     pub index: MatchIndex<'a>,
-    /// `(agent ids, first match row of each, all placed, partner's agent row)` when the
-    /// match recorded them (the last is empty when the pairing did not write it)
+    /// `(agent ids, first match row of each, all placed, partner's agent row, agent roles)`
+    /// when the match recorded them (the last two are empty unless the pairing wrote them)
     pub agent: Option<AgentRows<'a>>,
+    /// Per-side `(id_sexp, matched_rows)` from `exec_two_group_match` for O(|matched|) masks.
+    pub two_group_matched: Option<[(SEXP, &'a [u32]); 2]>,
 }
 
 /// Read the standing match from `cur_match` if present, else from `st$match`.
@@ -2982,11 +3115,16 @@ pub(super) fn read_match_view<'a>(
             size: nm.size,
             index: MatchIndex::Lazy(&nm.index, &nm.id),
             agent: Some((
-                &nm.agent_ids,
+                nm.agent_ids_slice(),
                 &nm.agent_mrow,
                 nm.agent_placed,
                 &nm.agent_prow,
+                &nm.agent_role,
             )),
+            two_group_matched: nm
+                .two_group_matched
+                .as_ref()
+                .map(|t| [(t[0].0.get(), &t[0].1[..]), (t[1].0.get(), &t[1].1[..])]),
         })));
     }
     let Some(mi) = find_str(st, b"match")? else {
@@ -3049,6 +3187,7 @@ pub(super) fn read_match_view<'a>(
         size,
         index: MatchIndex::Owned(IdIndex::new(mid)),
         agent: None,
+        two_group_matched: None,
     })))
 }
 
@@ -3075,7 +3214,8 @@ pub(super) fn partner_active_mask(
     let Some(ii) = find_str(g, b".id")? else {
         return Ok(None);
     };
-    let Some(ids) = store::numbers_of::<i32>(elt(g, ii), INTSXP)? else {
+    let id_sexp = elt(g, ii);
+    let Some(ids) = store::numbers_of::<i32>(id_sexp, INTSXP)? else {
         return Ok(None);
     };
     if ids.len() != n {
@@ -3083,6 +3223,20 @@ pub(super) fn partner_active_mask(
     }
     let mut comb = vec![false; n];
     let mut hits = 0usize;
+    if cur_match_is_some {
+        if let Some(tg) = mv.two_group_matched {
+            if let Some((_, rows)) = tg.iter().find(|(s, _)| *s == id_sexp) {
+                for &r in *rows {
+                    let idx = r as usize;
+                    if !comb[idx] {
+                        comb[idx] = true;
+                        hits += 1;
+                    }
+                }
+                return Ok(Some((comb, hits)));
+            }
+        }
+    }
     let id0 = ids[0];
     let contiguous = id0 != NA_INT
         && i64::from(id0) + (n as i64 - 1) <= i64::from(i32::MAX)
@@ -3105,7 +3259,9 @@ pub(super) fn partner_active_mask(
         }
     } else {
         let rows: std::borrow::Cow<[u32]> = match mv.agent {
-            Some((ai, am, _, _)) if ai == ids => std::borrow::Cow::Borrowed(am),
+            Some((ai, am, _, _, _)) if !ai.is_empty() && same_ids(ai, ids) => {
+                std::borrow::Cow::Borrowed(am)
+            }
             _ => std::borrow::Cow::Owned(mv.index.rows_of(ids)),
         };
         for (c, &r) in comb.iter_mut().zip(rows.iter()) {
@@ -3250,10 +3406,13 @@ fn match_inputs_with_cells(
         None
     };
     let match_data = if let Some(mv) = mv {
+        let agent_hit = mv
+            .agent
+            .is_some_and(|a| !a.0.is_empty() && same_ids(a.0, gids));
         let idx: Cow<'_, [u32]> = match match_rows {
             Some(mr) => Cow::Borrowed(mr),
             None => match mv.agent {
-                Some((ai, am, _, _)) if ai == gids => Cow::Borrowed(am),
+                Some((_, am, _, _, _)) if agent_hit => Cow::Borrowed(am),
                 _ => Cow::Owned(mv.index.rows_of(gids)),
             },
         };
@@ -3275,7 +3434,7 @@ fn match_inputs_with_cells(
         } else {
             None
         };
-        Some((mv, idx, partner))
+        Some((mv, idx, partner, agent_hit))
     } else {
         None
     };
@@ -3296,7 +3455,7 @@ fn match_inputs_with_cells(
             out.push(v);
             continue;
         }
-        let (mv, ref idx, ref partner_opt) =
+        let (mv, ref idx, ref partner_opt, agent_hit) =
             *match_data.as_ref().ok_or_else(|| bad("match data"))?;
         if let Some(sr) = rels.iter().find(|r| bytes(r.name) == b) {
             if mv.size != 2 {
@@ -3395,19 +3554,41 @@ fn match_inputs_with_cells(
                     })
                     .collect(),
             )),
-            b".role" => Vals::Str(Cow::Owned(if mv.role.is_empty() {
-                vec![na_str; gids.len()]
-            } else {
-                idx.iter()
-                    .map(|&r| {
-                        if r == NO_ROW {
-                            na_str
-                        } else {
-                            mv.role[r as usize] as usize
-                        }
-                    })
-                    .collect()
-            })),
+            b".role" => {
+                if let Some((_, _, _, _, ar)) = mv.agent.filter(|_| agent_hit) {
+                    if !ar.is_empty() {
+                        Vals::Str(Cow::Owned(ar.to_vec()))
+                    } else if mv.role.is_empty() {
+                        Vals::Str(Cow::Owned(vec![na_str; gids.len()]))
+                    } else {
+                        Vals::Str(Cow::Owned(
+                            idx.iter()
+                                .map(|&r| {
+                                    if r == NO_ROW {
+                                        na_str
+                                    } else {
+                                        mv.role[r as usize] as usize
+                                    }
+                                })
+                                .collect(),
+                        ))
+                    }
+                } else {
+                    Vals::Str(Cow::Owned(if mv.role.is_empty() {
+                        vec![na_str; gids.len()]
+                    } else {
+                        idx.iter()
+                            .map(|&r| {
+                                if r == NO_ROW {
+                                    na_str
+                                } else {
+                                    mv.role[r as usize] as usize
+                                }
+                            })
+                            .collect()
+                    }))
+                }
+            }
             b".cost" => Vals::Dbl(Cow::Owned(
                 idx.iter()
                     .map(|&r| match (r, mv.cost) {
@@ -3424,18 +3605,22 @@ fn match_inputs_with_cells(
                     return Ok(None);
                 }
                 if stack.is_none() {
-                    let sizes: Vec<usize> = (0..len(groups))
-                        .map(|k| rows(elt(groups, k)).unwrap_or(0))
-                        .collect();
-                    let Some(Vals::Int(all)) = stacked_col_named(groups, b".id", &sizes)? else {
-                        return Ok(None);
-                    };
-                    // the pairing already wrote each agent's partner row when the stack is
-                    // the population it matched
-                    let same = mv
-                        .agent
-                        .is_some_and(|a| a.0 == gids && !a.3.is_empty() && a.0 == &all[..]);
-                    stack = Some((sizes, (!same).then(|| IdIndex::new(&all))));
+                    let ng = len(groups);
+                    let sizes: Vec<usize> =
+                        (0..ng).map(|k| rows(elt(groups, k)).unwrap_or(0)).collect();
+                    // fast path: single group whose `.id` already matched `mv.agent`
+                    if ng == 1 && agent_hit && mv.agent.is_some_and(|a| !a.3.is_empty()) {
+                        stack = Some((sizes, None));
+                    } else {
+                        let Some(Vals::Int(all)) = stacked_col_named(groups, b".id", &sizes)?
+                        else {
+                            return Ok(None);
+                        };
+                        let same = mv
+                            .agent
+                            .is_some_and(|a| agent_hit && !a.3.is_empty() && same_ids(a.0, &all));
+                        stack = Some((sizes, (!same).then(|| IdIndex::new(&all))));
+                    }
                 }
                 let (sizes, at) = stack.as_ref().ok_or_else(|| bad("stack"))?;
                 let Some(v) = stacked_col_named(groups, c, sizes)? else {
@@ -3576,7 +3761,7 @@ fn stacked_pad<'a>(groups: SEXP, name: SEXP, sizes: &[usize]) -> savvy::Result<O
     for (k, p) in parts.iter().enumerate() {
         let v: Vals<'a> = match p {
             Some(x) => match expr::vals_of(*x, false)? {
-                Some(v) => expr::owned(v),
+                Some(v) => v,
                 None => return Ok(None),
             },
             None => match t {
@@ -4213,15 +4398,67 @@ fn rs_stack_ticks(pieces: Sexp, ticks: IntegerSexp) -> savvy::Result<Sexp> {
     })
 }
 
+/// Check whether a `VECSXP` column is bare (`Some(false)`) or carries only
+/// `class = "AsIs"` (`Some(true)`), returning `None` for any other attributes.
+fn vec_bare_or_asis(x: SEXP) -> savvy::Result<Option<bool>> {
+    // SAFETY: main thread; `x` is protected by caller; temporary empty vectors are
+    // protected while compared inside `protect_value`.
+    let code = unsafe {
+        rapi::protect_value(-1, move || {
+            let a = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, 0));
+            rapi::SHALLOW_DUPLICATE_ATTRIB(a, x);
+            let b = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, 0));
+            if rapi::R_compute_identical(a, b, 16) != 0 {
+                rapi::Rf_unprotect(2);
+                return 0;
+            }
+            let cl_sym = rapi::Rf_install(c"class".as_ptr());
+            let cl = rapi::Rf_getAttrib(a, cl_sym);
+            let is_asis = rapi::TYPEOF(cl) == STRSXP
+                && rapi::Rf_xlength(cl) == 1
+                && same_bytes(rapi::STRING_ELT(cl, 0), b"AsIs");
+            if is_asis {
+                rapi::Rf_setAttrib(a, cl_sym, rapi::R_NilValue);
+                let ok = rapi::R_compute_identical(a, b, 16) != 0;
+                rapi::Rf_unprotect(2);
+                return if ok { 1 } else { -1 };
+            }
+            rapi::Rf_unprotect(2);
+            -1
+        })
+    }?;
+    Ok(match code {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    })
+}
+
+/// Widen numeric types across ticks (`LGLSXP < INTSXP < REALSXP`), returning `None`
+/// for incompatible types.
+fn common_stack_type(a: rapi::SexpType, b: rapi::SexpType) -> Option<rapi::SexpType> {
+    if a == b {
+        return Some(a);
+    }
+    match (a, b) {
+        (rapi::LGLSXP, INTSXP) | (INTSXP, rapi::LGLSXP) => Some(INTSXP),
+        (rapi::LGLSXP | INTSXP, rapi::REALSXP) | (rapi::REALSXP, rapi::LGLSXP | INTSXP) => {
+            Some(rapi::REALSXP)
+        }
+        _ => None,
+    }
+}
+
 fn stack_ticks(pieces: SEXP, ticks: &[i32]) -> savvy::Result<Option<H>> {
     use tidyabm_core::sample::NA_INT;
     // SAFETY: reading a type tag.
     if unsafe { rapi::TYPEOF(pieces) } != VECSXP || len(pieces) != ticks.len() {
         return Ok(None);
     }
-    // pass 1: the columns (first appearance), their types, the row count
+    // pass 1: the columns (first appearance), their common widened types, the row count
     let mut names: Vec<SEXP> = Vec::new();
     let mut types: Vec<rapi::SexpType> = Vec::new();
+    let mut is_asis: Vec<bool> = Vec::new();
     let mut total = 0usize;
     for p in 0..len(pieces) {
         let gs = elt(pieces, p);
@@ -4233,26 +4470,50 @@ fn stack_ticks(pieces: SEXP, ticks: &[i32]) -> savvy::Result<Option<H>> {
             let g = elt(gs, k);
             let Some(r) = rows(g) else { return Ok(None) };
             total += r;
-            let cols: Vec<SEXP> = (0..len(g)).map(|j| elt(g, j)).collect();
-            if !st_all_bare(&cols)? {
+            let n_cols = len(g);
+            let mut atomic_cols = Vec::with_capacity(n_cols);
+            let mut vec_flags: Vec<(usize, bool)> = Vec::new();
+            for j in 0..n_cols {
+                let col = elt(g, j);
+                // SAFETY: reading a type tag.
+                let t = unsafe { rapi::TYPEOF(col) };
+                if len(col) != r {
+                    return Ok(None);
+                }
+                match t {
+                    rapi::LGLSXP | INTSXP | rapi::REALSXP | STRSXP => atomic_cols.push(col),
+                    VECSXP => {
+                        let Some(asis) = vec_bare_or_asis(col)? else {
+                            return Ok(None);
+                        };
+                        vec_flags.push((j, asis));
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            if !st_all_bare(&atomic_cols)? {
                 return Ok(None);
             }
             for (j, &nm) in names_of(g)?.iter().enumerate() {
+                let col = elt(g, j);
                 // SAFETY: reading a type tag.
-                let t = unsafe { rapi::TYPEOF(cols[j]) };
-                if !matches!(t, rapi::LGLSXP | INTSXP | rapi::REALSXP | STRSXP) || len(cols[j]) != r
-                {
-                    return Ok(None);
-                }
+                let t = unsafe { rapi::TYPEOF(col) };
+                let asis = t == VECSXP && vec_flags.iter().any(|&(idx, flag)| idx == j && flag);
                 match find(&names, nm) {
-                    Some(c) if types[c] != t => return Ok(None),
-                    Some(_) => {}
+                    Some(c) => {
+                        let Some(w) = common_stack_type(types[c], t) else {
+                            return Ok(None);
+                        };
+                        types[c] = w;
+                        is_asis[c] |= asis;
+                    }
                     None => {
                         if !bytes(nm).is_ascii() || bytes(nm) == b"tick" {
                             return Ok(None);
                         }
                         names.push(nm);
                         types.push(t);
+                        is_asis.push(asis);
                     }
                 }
             }
@@ -4297,11 +4558,19 @@ fn stack_ticks(pieces: SEXP, ticks: &[i32]) -> savvy::Result<Option<H>> {
         }
     }
     for (slot, &c) in order.iter().enumerate() {
-        let (nm, t) = (names[c], types[c]);
+        let (nm, t, asis) = (names[c], types[c], is_asis[c]);
         // SAFETY: main thread; stored into `out` before anything else allocates.
         let x = unsafe {
             rapi::protect_value(rapi::R_NilValue, move || {
-                rapi::Rf_allocVector(t, total as isize)
+                let v = rapi::Rf_protect(rapi::Rf_allocVector(t, total as isize));
+                if asis {
+                    let cl = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 1));
+                    rapi::SET_STRING_ELT(cl, 0, rapi::Rf_mkChar(c"AsIs".as_ptr()));
+                    rapi::Rf_setAttrib(v, rapi::Rf_install(c"class".as_ptr()), cl);
+                    rapi::Rf_unprotect(1);
+                }
+                rapi::Rf_unprotect(1);
+                v
             })
         }?;
         out.set_value(slot + 1, Sexp(x))?;
@@ -4315,43 +4584,60 @@ fn stack_ticks(pieces: SEXP, ticks: &[i32]) -> savvy::Result<Option<H>> {
                 let r = rows(g).unwrap_or(0);
                 let src = find(names_of(g)?, nm).map(|j| elt(g, j));
                 // SAFETY (all arms): `x` has `total` elements of type `t`, `src`
-                // (when present) `r` of the same type; `at + r <= total`.
+                // (when present) has `r` elements of a type widening to `t`; `at + r <= total`.
                 unsafe {
                     match t {
                         rapi::REALSXP => {
                             let d = rapi::DATAPTR_OR_NULL(x) as *mut f64;
-                            match src.and_then(|s| {
-                                store::numbers_of::<f64>(s, rapi::REALSXP).ok().flatten()
-                            }) {
-                                Some(v) => std::ptr::copy_nonoverlapping(v.as_ptr(), d.add(at), r),
+                            match src {
+                                Some(s) => match rapi::TYPEOF(s) {
+                                    rapi::REALSXP => {
+                                        let Some(v) = store::numbers_of::<f64>(s, rapi::REALSXP)?
+                                        else {
+                                            return Err(bad("unreadable real column"));
+                                        };
+                                        std::ptr::copy_nonoverlapping(v.as_ptr(), d.add(at), r);
+                                    }
+                                    INTSXP | rapi::LGLSXP => {
+                                        let Some(v) = store::numbers_of::<i32>(s, rapi::TYPEOF(s))?
+                                        else {
+                                            return Err(bad("unreadable int/lgl column"));
+                                        };
+                                        for (i, &val) in v.iter().enumerate() {
+                                            *d.add(at + i) = if val == NA_INT {
+                                                na_real
+                                            } else {
+                                                f64::from(val)
+                                            };
+                                        }
+                                    }
+                                    _ => return Err(bad("unexpected widened column type")),
+                                },
                                 None => (0..r).for_each(|i| *d.add(at + i) = na_real),
                             }
                         }
                         rapi::LGLSXP | INTSXP => {
                             let d = rapi::DATAPTR_OR_NULL(x) as *mut i32;
-                            let v =
-                                match src {
-                                    Some(s) if t == INTSXP => {
-                                        store::numbers_of::<i32>(s, INTSXP).ok().flatten()
-                                    }
-                                    Some(s) => {
-                                        expr::vals_of(s, false).ok().flatten().and_then(|v| match v
-                                        {
-                                            Vals::Lgl(l) => match l {
-                                                std::borrow::Cow::Borrowed(b) => Some(b),
-                                                std::borrow::Cow::Owned(_) => None,
-                                            },
-                                            _ => None,
-                                        })
-                                    }
-                                    None => None,
-                                };
-                            match v {
-                                Some(v) => std::ptr::copy_nonoverlapping(v.as_ptr(), d.add(at), r),
-                                None if src.is_none() => {
-                                    (0..r).for_each(|i| *d.add(at + i) = NA_INT)
+                            match src {
+                                Some(s) => {
+                                    let stp = rapi::TYPEOF(s);
+                                    let Some(v) = store::numbers_of::<i32>(s, stp)? else {
+                                        return Err(bad("unreadable int/lgl column"));
+                                    };
+                                    std::ptr::copy_nonoverlapping(v.as_ptr(), d.add(at), r);
                                 }
-                                None => return Err(bad("unreadable logical column")),
+                                None => (0..r).for_each(|i| *d.add(at + i) = NA_INT),
+                            }
+                        }
+                        VECSXP => {
+                            if let Some(s) = src {
+                                for i in 0..r {
+                                    rapi::SET_VECTOR_ELT(
+                                        x,
+                                        (at + i) as isize,
+                                        rapi::VECTOR_ELT(s, i as isize),
+                                    );
+                                }
                             }
                         }
                         _ => match src {
@@ -4471,17 +4757,16 @@ impl RunLoop {
     /// Materialize `self.cur_match` into `st$match` before an R callback runs.
     fn materialize_match(&mut self, st: SEXP, clear_cur: bool) -> savvy::Result<Option<H>> {
         private_clear();
-        let m_sexp = if clear_cur {
-            let Some(mut nm) = self.cur_match.take() else {
-                return Ok(None);
-            };
-            nm.r_object()?
+        // `nm` must outlive set_named(): it keeps the match table from R's collector
+        let mut taken = if clear_cur {
+            self.cur_match.take()
         } else {
-            let Some(ref mut nm) = self.cur_match else {
-                return Ok(None);
-            };
-            nm.r_object()?
+            None
         };
+        let Some(nm) = taken.as_mut().or(self.cur_match.as_mut()) else {
+            return Ok(None);
+        };
+        let m_sexp = nm.r_object()?;
         let key = cached_char(|s| s.match_ch.get(), c"match")?;
         Ok(Some(set_named(st, key.get(), m_sexp)?))
     }
@@ -4722,11 +5007,6 @@ impl RunLoop {
         schema_dirty: &mut bool,
     ) -> savvy::Result<bool> {
         let st = cur_st.get();
-        let one_true = |x: SEXP| -> Option<bool> {
-            // SAFETY: reading a type tag, then a logical of length 1.
-            (unsafe { rapi::TYPEOF(x) } == rapi::LGLSXP && len(x) == 1)
-                .then(|| unsafe { *rapi::LOGICAL_RO(x) } == 1)
-        };
         if *schema_dirty {
             if fill_schema_key(st, &mut self.key_buf)? {
                 self.base_key_len = self.key_buf.len();
@@ -4773,13 +5053,8 @@ impl RunLoop {
                 }
             }
             if let Slot::Ready(_, plan) = &self.slots[i][0] {
-                if let Some(v) = exec_global(plan, st, true)? {
-                    if len(v.get()) == 1 {
-                        // (`NA` is not met: `isTRUE()`)
-                        if let Some(b) = one_true(elt(v.get(), 0)) {
-                            return Ok(b);
-                        }
-                    }
+                if let Some(b) = exec_global_bool(plan, st)? {
+                    return Ok(b);
                 }
             }
         }
@@ -4791,7 +5066,11 @@ impl RunLoop {
             *ctx_st = cur_st.get();
         }
         let r = call_r(&self.until, &[i as i32 + 1])?;
-        Ok(one_true(r.get()) == Some(true))
+        let rx = r.get();
+        // SAFETY: reading a type tag, then a logical of length 1.
+        Ok(unsafe { rapi::TYPEOF(rx) } == rapi::LGLSXP
+            && len(rx) == 1
+            && unsafe { *rapi::LOGICAL_RO(rx) } == 1)
     }
 
     fn native_now(&self, i: usize) -> bool {

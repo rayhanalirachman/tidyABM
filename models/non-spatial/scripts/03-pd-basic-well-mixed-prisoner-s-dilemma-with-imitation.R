@@ -9,20 +9,20 @@ pd <- abm_setup(agents = abm_agents(
   payoff = 0))
 
 go <- abm_go(
-  abm_match(pair = "random"),
-  abm_rules(payoff ~ case_when(
-    strategy == "cooperate" & partner_strategy == "cooperate" ~ 3,
-    strategy == "defect"    & partner_strategy == "defect"    ~ 1,
-    strategy == "defect"    & partner_strategy == "cooperate" ~ 5,
-    strategy == "cooperate" & partner_strategy == "defect"    ~ 0)),
-  abm_match(pair = "random"),
-  abm_rules(strategy ~ if_else(partner_payoff > payoff, partner_strategy, strategy))
+  abm_match(pair = "random",
+    abm_rules(payoff ~ case_when(
+      strategy == "cooperate" & partner_strategy == "cooperate" ~ 3,
+      strategy == "defect"    & partner_strategy == "defect"    ~ 1,
+      strategy == "defect"    & partner_strategy == "cooperate" ~ 5,
+      strategy == "cooperate" & partner_strategy == "defect"    ~ 0))),
+  abm_match(pair = "random",
+    abm_rules(strategy ~ if_else(partner_payoff > payoff, partner_strategy, strategy)))
 )
 
-result <- abm_run(pd, go, ticks = 100, seed = 3)
+result <- abm_run(pd, go, ticks = 100, seed = 3, record = "globals",
+                  measures = list(coop = ~mean(strategy == "cooperate")))
 
-coop <- tapply(result$agents$strategy == "cooperate", result$agents$tick, mean)
-series <- data.frame(tick = as.integer(names(coop)), coop = as.numeric(coop))
+series <- result$model[, c("tick", "coop")]
 
 cat("100 agents, well mixed, T=5 R=3 P=1 S=0, 100 ticks\n\n")
 cat(sprintf("%-6s %s\n", "tick", "cooperating"))

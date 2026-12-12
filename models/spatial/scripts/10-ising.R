@@ -26,23 +26,23 @@ sweep <- function(side) list(
 )
 go <- abm_go(sweep(TRUE), sweep(FALSE))
 
-# one run per temperature; the last frame is kept for the figure
-run_one <- function(temp, w = 50, ticks = 400, seed = 1) {
-  m <- abm_setup(
-    agents  = abm_agents(spin  = ~rep(1L, n),   # ordered start
-                         black = ~(.x + .y) %% 2 == 0),
-    space   = abm_space(type = "grid", dims = c(w, w),
-                        diagonals = FALSE, torus = TRUE),
-    globals = list(temp = temp), seed = seed)
-  abm_run(m, go, ticks = ticks, seed = seed, record = "final", progress = FALSE,
-          measures = list(mag = ~abs(mean(spin))))
-}
+ising <- abm_setup(
+  agents  = abm_agents(spin  = ~rep(1L, n),   # ordered start
+                       black = ~(.x + .y) %% 2 == 0),
+  space   = abm_space(type = "grid", dims = c(50, 50),
+                      diagonals = FALSE, torus = TRUE),
+  globals = list(temp = 2.27), seed = 1)
 
 cat("50x50 torus, von Neumann, checkerboard Metropolis, 400 sweeps\n")
 cat("T_c = 2 / log(1 + sqrt(2)) =", round(2 / log(1 + sqrt(2)), 4), "\n\n")
+res <- abm_run(ising, go, ticks = 400,
+               params = list(temp = c(1.0, 1.5, 2.0, 2.27, 2.6, 3.5)),
+               seed = 1, record = "final", progress = FALSE,
+               measures = list(mag = ~abs(mean(spin))))
 temps <- c(1.0, 1.5, 2.0, 2.27, 2.6, 3.5)
-runs <- lapply(temps, run_one)
-tails <- lapply(runs, function(r) tail(r$model$mag, 100))   # the equilibrated tail
+tails <- lapply(temps, function(t) {
+  tail(res$model$mag[res$model$temp == t], 100)  # the equilibrated tail
+})
 tab <- data.frame(
   temp = temps,
   magnetisation = round(vapply(tails, mean, numeric(1)), 4),
@@ -88,8 +88,8 @@ ggsave(fig_file("10-ising.png"), p, width = 7, height = 4.5, dpi = 150, bg = "wh
 
 show <- c(1.5, 2.27, 3.5)
 frames <- do.call(rbind, lapply(show, function(t) {
-  r <- runs[[match(t, temps)]]$agents
-  cbind(r[r$tick == 400, ],
+  r <- res$agents[res$agents$temp == t & res$agents$tick == 400, ]
+  cbind(r,
         temperature = sprintf("T = %.2f  (|m| = %.2f)", t,
                               tab$magnetisation[tab$temp == t]))
 }))

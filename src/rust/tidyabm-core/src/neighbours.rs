@@ -19,16 +19,12 @@ pub fn nb_fold(mean: bool, x: &[f64], cols: &[&[i32]], cnt: &[i32], na: f64) -> 
     if cnt.len() != n || cols.iter().any(|c| c.len() != n) {
         return None;
     }
-    // c(x, 0)[k], with `k` 1-based and `n + 1` the zero pad
-    let at = |k: i32| -> Option<f64> {
-        let k = usize::try_from(k).ok()?;
-        match k {
-            0 => None,
-            _ if k <= n => Some(x[k - 1]),
-            _ if k == n + 1 => Some(0.0),
-            _ => None,
-        }
-    };
+    // c(x, 0)[k], with `k` 1-based and `n + 1` the zero pad: `k = 0` is turned
+    // down by the wrap, a negative `k` by its size
+    let mut pad = Vec::with_capacity(n + 1);
+    pad.extend_from_slice(x);
+    pad.push(0.0);
+    let at = |k: i32| -> Option<f64> { pad.get((k as usize).wrapping_sub(1)).copied() };
     let mut s = vec![0.0f64; n];
     for col in cols {
         for (si, &k) in s.iter_mut().zip(col.iter()) {
@@ -89,6 +85,29 @@ pub fn nb_fold_int(
     if cnt.len() != n || cols.iter().any(|c| c.len() != n) {
         return None;
     }
+    let top = x.iter().fold(0u32, |m, v| m.max(v.unsigned_abs()));
+    // no `NA` and no sum that can leave the integer range: nothing to check inside
+    if u64::from(top) * cols.len() as u64 <= i32::MAX as u64 {
+        let mut pad = Vec::with_capacity(n + 1);
+        pad.extend_from_slice(x);
+        pad.push(0);
+        let mut t = vec![0i32; n];
+        let at = |k: i32| pad.get((k as usize).wrapping_sub(1)).copied();
+        // four columns a pass (a von Neumann grid in one, a Moore grid in two)
+        let mut four = cols.chunks_exact(4);
+        for c in &mut four {
+            let (a, b, c, d) = (&c[0][..n], &c[1][..n], &c[2][..n], &c[3][..n]);
+            for (i, ti) in t.iter_mut().enumerate() {
+                *ti += at(a[i])? + at(b[i])? + at(c[i])? + at(d[i])?;
+            }
+        }
+        for col in four.remainder() {
+            for (ti, &k) in t.iter_mut().zip(col.iter()) {
+                *ti += at(k)?;
+            }
+        }
+        return Some(fold_out(mean, t.into_iter().map(i64::from), cnt, na));
+    }
     let mut s = vec![0i64; n];
     for col in cols {
         for (si, &k) in s.iter_mut().zip(col.iter()) {
@@ -109,18 +128,26 @@ pub fn nb_fold_int(
             }
         }
     }
+    Some(fold_out(mean, s.into_iter(), cnt, na))
+}
+
+fn fold_out(
+    mean: bool,
+    s: impl Iterator<Item = i64>,
+    cnt: &[i32],
+    na: f64,
+) -> Result<Vec<i32>, Vec<f64>> {
+    use crate::sample::NA_INT;
     if !mean {
-        return Some(Ok(s
-            .iter()
+        return Ok(s
             .zip(cnt)
-            .map(|(&v, &c)| if c == 0 { NA_INT } else { v as i32 })
-            .collect()));
+            .map(|(v, &c)| if c == 0 { NA_INT } else { v as i32 })
+            .collect());
     }
-    Some(Err(s
-        .iter()
+    Err(s
         .zip(cnt)
-        .map(|(&v, &c)| if c == 0 { na } else { v as f64 / f64::from(c) })
-        .collect()))
+        .map(|(v, &c)| if c == 0 { na } else { v as f64 / f64::from(c) })
+        .collect())
 }
 
 #[cfg(test)]
@@ -140,6 +167,21 @@ mod tests {
         };
         assert_eq!((m[0], m[1], m[2].to_bits()), (0.5, 1.0, na().to_bits()));
         assert!(nb_fold_int(false, &[1, crate::sample::NA_INT, 1], &cols, &cnt, na()).is_none());
+        // the checked path: exact at the limit, declined past it
+        let big = [1, i32::MAX - 1, 1];
+        let s = nb_fold_int(false, &big, &cols, &cnt, na()).unwrap();
+        assert_eq!(s, Ok(vec![i32::MAX, 1, crate::sample::NA_INT]));
+        assert!(nb_fold_int(false, &[1, i32::MAX, 1], &cols, &cnt, na()).is_none());
+        // five columns: one pass of four, one left over
+        let five: [&[i32]; 5] = [&c1, &c2, &c1, &c2, &c1];
+        let s = nb_fold_int(false, &[1, 0, 1], &five, &[5, 3, 0], na()).unwrap();
+        assert_eq!(s, Ok(vec![2, 3, crate::sample::NA_INT]));
+        for bad in [0, -1, 5] {
+            let c = [bad, 1, 4];
+            let cols: [&[i32]; 1] = [&c];
+            assert!(nb_fold_int(false, &[1, 0, 1], &cols, &cnt, na()).is_none());
+            assert!(nb_fold(false, &[1.0, 0.0, 1.0], &cols, &cnt, na()).is_none());
+        }
     }
 
     fn na() -> f64 {

@@ -13,48 +13,46 @@ best <- function(S, k, theta, grid = seq(0, 1, by = 0.05), A = 1, B = 1) {
   list(e = grid[j], u = u[cbind(seq_along(j), j)])
 }
 
-firms <- function(n = 500, ticks = 400, degree = 4, active = 0.1, seed = 1) {
-  m <- abm_setup(
-    agents  = abm_agents(n = n, theta = ~runif(n), effort = 0.2,
-                         firm = ~seq_len(n), E = 0, sz = 1,
-                         u_stay = 0, u_move = 0, u_solo = 0),
-    network = abm_network(type = "random", degree = degree),
-    seed    = seed
-  )
-  go <- abm_go(
-    # the one aggregate this model is made of: what my firm produces, and how
-    # many of us there are to share it
-    abm_rules(E ~ sum(effort), sz ~ n(), .by = firm),
-    abm_match(pair = "network", eligible = runif(n()) < active),
-    abm_rules(
-      u_stay ~ best(E - effort, sz,                theta)$u,
-      u_solo ~ best(0,          1,                 theta)$u,
-      u_move ~ if_else(is.na(.partner), -Inf,
-                       best(partner_E, partner_sz + 1, theta)$u),
-      .scope = "population"),
-    abm_rules(
-      firm ~ case_when(is.na(.partner)                     ~ firm,
-                       u_move >= u_stay & u_move >= u_solo ~ partner_firm,
-                       u_solo >= u_stay                    ~ .id,
-                       TRUE                                ~ firm),
-      .scope = "population"),
-    abm_rules(E2 ~ sum(effort) - effort, sz2 ~ n(), .by = firm),
-    abm_rules(effort ~ if_else(is.na(.partner), effort, best(E2, sz2, theta)$e),
-              .scope = "population")
-  )
-  abm_run(m, go, ticks = ticks, seed = seed,
-          measures = list(n_firms = ~length(unique(firm)),
-                          biggest = ~max(table(firm)),
-                          mean_sz = ~n() / length(unique(firm))))
-}
+firms_world <- abm_setup(
+  agents  = abm_agents(n = 500, theta = ~runif(n), effort = 0.2,
+                       firm = ~seq_len(n), E = 0, sz = 1, paired = FALSE,
+                       p_E = 0, p_sz = 1, p_firm = ~seq_len(n),
+                       u_stay = 0, u_move = 0, u_solo = 0),
+  network = abm_network(type = "regular", degree = 4),
+  globals = list(active = 0.1)
+)
+
+go <- abm_go(
+  # the one aggregate this model is made of: what my firm produces, and how
+  # many of us there are to share it
+  abm_rules(E ~ sum(effort), sz ~ n(), .by = firm),
+  abm_rules(paired ~ FALSE),
+  abm_match(pair = "network", eligible = runif(n()) < active,
+    abm_rules(paired ~ !is.na(.partner),
+              p_E    ~ partner_E,
+              p_sz   ~ partner_sz,
+              p_firm ~ partner_firm)),
+  abm_rules(
+    u_stay ~ best(E - effort, sz,       theta)$u,
+    u_solo ~ best(0,          1,        theta)$u,
+    u_move ~ best(p_E,        p_sz + 1, theta)$u,
+    when = paired),
+  abm_rules(
+    firm ~ case_when(u_move >= u_stay & u_move >= u_solo ~ p_firm,
+                     u_solo >= u_stay                    ~ .id,
+                     TRUE                                ~ firm),
+    when = paired),
+  abm_rules(E2 ~ sum(effort) - effort, sz2 ~ n(), .by = firm),
+  abm_rules(effort ~ best(E2, sz2, theta)$e, when = paired)
+)
 
 if (sys.nframe() == 0L) {
   cat("N = 500 agents, degree-4 friendship network, 400 periods, 5 seeds\n\n")
   cat(sprintf("%8s %8s %10s %10s %12s\n", "firms", "mean size", "biggest",
               "effort", "ccdf slope"))
-  out <- vapply(1:5, function(s) {
-    r <- firms(seed = s)
-    f <- r$agents[r$agents$tick == max(r$agents$tick), ]
+  res <- abm_run(firms_world, go, ticks = 400, seed = 1, reps = 5,
+                 record = "final")$agents
+  out <- vapply(split(res, res$.rep), function(f) {
     sz <- sort(as.numeric(table(f$firm)), decreasing = TRUE)
     cd <- data.frame(x = log(sz), y = log(seq_along(sz) / length(sz)))
     cd <- cd[sz > 1, ]
@@ -65,7 +63,7 @@ if (sys.nframe() == 0L) {
   cat(sprintf("%8.0f %8.2f %10.0f %10.3f %12.2f\n", o[1], o[2], o[3], o[4], o[5]))
 
   cat("\nturnover: the biggest firm at 5 snapshots of one run\n")
-  r <- firms(seed = 1)
+  r <- abm_run(firms_world, go, ticks = 400, seed = 1, record = 80)
   r_fig <- r
   for (t in seq(80, 400, by = 80)) {
     f <- r$agents[r$agents$tick == t, ]

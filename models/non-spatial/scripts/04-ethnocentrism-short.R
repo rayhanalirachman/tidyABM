@@ -12,22 +12,22 @@ ethno <- abm_setup(agents = abm_agents(
   resource = 10))
 
 go <- abm_go(
-  abm_match(pair = "random"),
-  abm_rules(resource ~ case_when(
-    strategy == "cooperate" & partner_strategy == "cooperate" ~ resource + 2,
-    strategy == "defect"    & partner_strategy == "cooperate" ~ resource + 4,
-    strategy == "cooperate" & partner_strategy == "defect"    ~ resource - 1,
-    TRUE ~ resource) - 1),
+  abm_match(pair = "random",
+    abm_rules(resource ~ case_when(
+      strategy == "cooperate" & partner_strategy == "cooperate" ~ resource + 2,
+      strategy == "defect"    & partner_strategy == "cooperate" ~ resource + 4,
+      strategy == "cooperate" & partner_strategy == "defect"    ~ resource - 1,
+      TRUE ~ resource) - 1)),
   abm_birth(when = resource > 20, cost = resource ~ resource / 2),
   abm_death(when = resource <= 0)
 )
 
-result <- abm_run(ethno, go, ticks = 30, seed = 4)
+result <- abm_run(ethno, go, ticks = 30, seed = 4, record = "globals",
+                  measures = list(n    = ~n(),
+                                  coop = ~mean(strategy == "cooperate"),
+                                  red  = ~mean(tag == "red")))
 
-series <- do.call(rbind, lapply(split(result$agents, result$agents$tick), function(d)
-  data.frame(tick = d$tick[1], n = nrow(d),
-             coop = mean(d$strategy == "cooperate"),
-             red  = mean(d$tag == "red"))))
+series <- result$model[, c("tick", "n", "coop", "red")]
 
 cat("100 agents, two tags, unconditional strategies, 30 ticks\n\n")
 cat(sprintf("%-6s %6s %12s %8s\n", "tick", "n", "cooperating", "red"))

@@ -38,30 +38,31 @@ choose_task <- function(...) {
   }, integer(1))
 }
 
-dol <- function(n = 100, castes = c(500, 500), n_tasks = 2, delta = 1,
-                alpha = 3, p = 0.2, ticks = 2000, seed = 1) {
+dol_setup <- function(castes = c(500, 500), n = 100, n_tasks = 2,
+                      delta = 1, alpha = 3, p = 0.2) {
   j <- seq_len(n_tasks)
-  sym_th <- lapply(j, function(k) rlang::sym(paste0("theta_", k)))
-  sym_f  <- lapply(j, function(k) rlang::sym(paste0("fire_", k)))
-
-  m <- abm_setup(
+  abm_setup(
     agents = do.call(abm_agents, c(
       list(n = n, task = 0L),
       stats::setNames(lapply(j, function(k) {
         rlang::new_formula(NULL, rlang::expr(sample(!!castes, n, replace = TRUE)))
       }), paste0("theta_", j)))),
-    globals = list(s = stats::setNames(rep(0, n_tasks), j)),
-    seed = seed
+    globals = list(s = stats::setNames(rep(0, n_tasks), j),
+                   j = j, delta = delta, alpha = alpha, p = p)
   )
+}
 
+dol_steps <- function(n_tasks = 2) {
+  j <- seq_len(n_tasks)
+  sym_th <- lapply(j, function(k) rlang::sym(paste0("theta_", k)))
+  sym_f  <- lapply(j, function(k) rlang::sym(paste0("fire_", k)))
   fire <- lapply(j, function(k) {
     key <- as.character(k)
     rlang::new_formula(sym_f[[k]], rlang::expr(
       task == 0L & runif(n()) < s[[!!key]]^2 /
         (s[[!!key]]^2 + (!!sym_th[[k]])^2)))
   })
-
-  go <- abm_go(
+  list(
     abm_rules(task ~ 0L, when = task > 0L & runif(n()) < p),
     do.call(abm_rules, fire),
     abm_rules(rlang::new_formula(rlang::sym("task"), rlang::expr(
@@ -70,8 +71,9 @@ dol <- function(n = 100, castes = c(500, 500), n_tasks = 2, delta = 1,
     abm_global(s ~ max(0, s + delta - alpha * sum(task == .key) / n()),
                .by = j)
   )
-  abm_run(m, go, ticks = ticks, seed = seed)
 }
+
+go <- abm_go(dol_steps(2))
 
 if (sys.nframe() == 0L) {
   cat("delta = 1, alpha = 3, p = 0.2, N = 100, 2 tasks, 2000 ticks\n")
@@ -87,27 +89,28 @@ if (sys.nframe() == 0L) {
 
   cat(sprintf("%-24s %9s %9s %9s\n", "thresholds", "task 1", "task 2", "s_1"))
   for (cs in list(c(500, 500), c(50, 5000))) {
-    out <- lapply(1:5, function(s) {
-      r <- dol(castes = cs, seed = s)
-      late <- r$agents[r$agents$tick > 1500, ]
-      g <- r$model; g <- g[g$tick > 1500, ]
-      c(mean(late$task == 1), mean(late$task == 2),
-        mean(vapply(g$s, function(v) v[["1"]], numeric(1))))
-    })
-    o <- rowMeans(vapply(out, identity, numeric(3)))
+    res <- abm_run(dol_setup(castes = cs), go, ticks = 2000, seed = 1, reps = 5,
+                   measures = list(t1 = ~mean(task == 1L),
+                                   t2 = ~mean(task == 2L)),
+                   record   = "globals")$model
+    late <- res[res$tick > 1500, ]
+    o <- c(mean(late$t1), mean(late$t2),
+           mean(vapply(late$s, function(v) v[["1"]], numeric(1))))
     cat(sprintf("%-24s %9.3f %9.3f %9.0f\n",
                 paste(cs, collapse = " / "), o[1], o[2], o[3]))
   }
 
   cat("\nwho does the work, two castes (theta = 50 or 5000 per task)\n")
   cat(sprintf("%-14s %10s %10s\n", "theta on task", "1", "2"))
-  r <- dol(castes = c(50, 5000), seed = 2)
-  late <- r$agents[r$agents$tick > 1500, ]
-  for (th in c(50, 5000)) {
-    cat(sprintf("%-14d %10.3f %10.3f\n", th,
-                mean(late$task[late$theta_1 == th] == 1),
-                mean(late$task[late$theta_2 == th] == 2)))
-  }
+  r <- abm_run(dol_setup(castes = c(50, 5000)), go, ticks = 2000, seed = 2,
+               measures = list(t1_lo = ~mean(task[theta_1 == 50] == 1L),
+                               t2_lo = ~mean(task[theta_2 == 50] == 2L),
+                               t1_hi = ~mean(task[theta_1 == 5000] == 1L),
+                               t2_hi = ~mean(task[theta_2 == 5000] == 2L)),
+               record   = "globals")$model
+  late <- r[r$tick > 1500, ]
+  cat(sprintf("%-14d %10.3f %10.3f\n", 50L,   mean(late$t1_lo), mean(late$t2_lo)))
+  cat(sprintf("%-14d %10.3f %10.3f\n", 5000L, mean(late$t1_hi), mean(late$t2_hi)))
 
   # --- figure -------------------------------------------------------------
   # Time series: the fraction of the colony on each task, against the
@@ -117,11 +120,12 @@ if (sys.nframe() == 0L) {
   .file <- grep("^--file=", commandArgs(), value = TRUE)
   source(file.path(dirname(sub("^--file=", "", c(.file, "x")[1])), "../../fig_file.R"))
 
-  r_fig <- dol(castes = c(500, 500), seed = 1)
-  d <- do.call(rbind, lapply(1:2, function(k) data.frame(
-    task = paste("task", k),
-    tick = sort(unique(r_fig$agents$tick)),
-    share = as.numeric(tapply(r_fig$agents$task == k, r_fig$agents$tick, mean)))))
+  r_fig <- abm_run(dol_setup(castes = c(500, 500)), go, ticks = 2000, seed = 1,
+                   measures = list(t1 = ~mean(task == 1L),
+                                   t2 = ~mean(task == 2L)),
+                   record   = "globals")$model
+  d <- rbind(data.frame(task = "task 1", tick = r_fig$tick, share = r_fig$t1),
+             data.frame(task = "task 2", tick = r_fig$tick, share = r_fig$t2))
 
   fig <- ggplot(d, aes(tick, share, colour = task)) +
     geom_hline(yintercept = 1 / 3, linetype = "dashed", colour = "grey50") +

@@ -9,13 +9,14 @@ library(tidyABM)
 ring_edges <- function(n = 300) do.call(rbind, lapply(1:2, function(d)
   data.frame(from = 1:n, to = ((1:n + d - 1) %% n) + 1)))
 
-sw <- abm_setup(agents = abm_agents(n = 300, rewiring = FALSE),
-                network = abm_network(type = "manual", edges = ring_edges()))
+sw <- abm_setup(agents  = abm_agents(n = 300, rewiring = FALSE),
+                network = abm_network(type = "manual", edges = ring_edges()),
+                globals = list(p = 0.01))
 
-go <- function(p) abm_go(
+go <- abm_go(
   abm_rules(rewiring ~ runif(n()) < p),
-  abm_match(pair = "network", eligible = rewiring), abm_unlink(),
-  abm_match(pair = "one_of",  eligible = rewiring), abm_link()
+  abm_match(pair = "network", eligible = rewiring, abm_unlink()),
+  abm_match(pair = "one_of",  eligible = rewiring, abm_link())
 )
 
 # --- graph measures, base R -----------------------------------------------
@@ -66,7 +67,8 @@ cat("300 nodes, ring lattice of degree 4, 20 ticks of rewiring\n\n")
 cat(sprintf("%-22s %8s %12s %14s\n", "", "edges", "clustering", "path length"))
 rows <- c(list(report(ring_edges(), "ring lattice")),
           lapply(c(0.001, 0.005, 0.02, 0.05), function(p) {
-            r <- abm_run(sw, go(p), ticks = 20, seed = 2)
+            sw_p <- sw; sw_p$globals$p <- p
+            r <- abm_run(sw_p, go, ticks = 20, seed = 2, record = "final")
             report(abm_edges(r), sprintf("p = %.3f", p))
           }))
 sweep <- do.call(rbind, rows)

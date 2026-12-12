@@ -12,10 +12,10 @@ bankres <- abm_setup(
                  reserve_ratio = 0.1))
 
 go <- abm_go(
-  abm_match(pair = "random", role = list(giver = TRUE, receiver = TRUE)),
-  abm_rules(gift ~ sample(c(0, 2, 5), 1)),
-  abm_rules(wallet ~ if_else(.role == "giver", wallet - gift,
-                             wallet + partner_gift)),
+  abm_match(pair = "random", role = list(giver = TRUE, receiver = TRUE),
+    abm_rules(gift ~ sample(c(0, 2, 5), 1)),
+    abm_rules(wallet ~ if_else(.role == "giver", wallet - gift,
+                               wallet + partner_gift))),
   abm_rules(
     savings ~ if_else(wallet > 0, savings + wallet,
                       savings - pmin(savings, abs(wallet))),
@@ -31,7 +31,7 @@ go <- abm_go(
   abm_global(bank_reserves ~ bank_deposits * reserve_ratio - bank_loans)
 )
 
-result <- abm_run(bankres, go, ticks = 100, seed = 13)
+result <- abm_run(bankres, go, ticks = 100, seed = 13, record = "globals")
 g <- result$model
 
 cat("100 agents, reserve ratio 0.1, 100 ticks\n\n")

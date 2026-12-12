@@ -9,16 +9,18 @@
 # give each differing feature a random key and copy the one with the highest.
 library(tidyABM)
 
-axelrod_run <- function(q, n = 400, ticks = 400, seed = 3) {
-  cols <- setNames(lapply(1:5, function(i)
-    rlang::new_formula(NULL, rlang::expr(sample(1:!!q, n, replace = TRUE)))),
-    paste0("f", 1:5))
+pop <- abm_setup(
+  agents  = abm_agents(n = 400,
+                       f1 = ~sample(1:q, n, replace = TRUE),
+                       f2 = ~sample(1:q, n, replace = TRUE),
+                       f3 = ~sample(1:q, n, replace = TRUE),
+                       f4 = ~sample(1:q, n, replace = TRUE),
+                       f5 = ~sample(1:q, n, replace = TRUE)),
+  network = abm_network(type = "regular", degree = 4),
+  globals = list(q = 5))
 
-  pop <- abm_setup(agents  = do.call(abm_agents, c(list(n = n), cols)),
-                   network = abm_network(type = "random", degree = 4))
-
-  go <- abm_go(
-    abm_match(pair = "network"),
+go <- abm_go(
+  abm_match(pair = "network",
     abm_rules(similarity ~ ((f1 == partner_f1) + (f2 == partner_f2) +
                             (f3 == partner_f3) + (f4 == partner_f4) +
                             (f5 == partner_f5)) / 5),
@@ -34,21 +36,19 @@ axelrod_run <- function(q, n = 400, ticks = 400, seed = 3) {
               f2 ~ if_else(interact & k2 == best, partner_f2, f2),
               f3 ~ if_else(interact & k3 == best, partner_f3, f3),
               f4 ~ if_else(interact & k4 == best, partner_f4, f4),
-              f5 ~ if_else(interact & k5 == best, partner_f5, f5))
-  )
-  abm_run(pop, go, ticks = ticks, seed = seed)
-}
+              f5 ~ if_else(interact & k5 == best, partner_f5, f5)))
+)
 
-cultures <- function(r, t) {
-  d <- r[r$tick == t, c("f1", "f2", "f3", "f4", "f5")]
-  length(unique(do.call(paste, c(d, sep = "-"))))
-}
+result <- abm_run(pop, go, ticks = 400, seed = 3,
+                  params   = list(q = c(2, 5, 10)),
+                  measures = list(cultures = ~length(unique(paste(f1, f2, f3, f4, f5, sep = "-")))),
+                  record   = "globals")
 
 cat("400 agents, 4-regular network, 5 features, 400 ticks\n\n")
 cat(sprintf("%-6s %12s %12s\n", "q", "at tick 0", "at tick 400"))
 sweep <- do.call(rbind, lapply(c(2, 5, 10), function(q) {
-  r <- axelrod_run(q)
-  row <- data.frame(q = q, start = cultures(r$agents, 0), end = cultures(r$agents, 400))
+  m <- result$model[result$model$q == q, ]
+  row <- data.frame(q = q, start = m$cultures[m$tick == 0], end = m$cultures[m$tick == 400])
   cat(sprintf("%-6d %12d %12d\n", row$q, row$start, row$end))
   row
 }))

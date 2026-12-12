@@ -15,7 +15,7 @@ go <- abm_go(
   abm_global(last_attendance ~ sum(go_today))
 )
 
-result <- abm_run(elfarol, go, ticks = 20, seed = 2)
+result <- abm_run(elfarol, go, ticks = 20, seed = 2, record = "globals")
 g <- result$model
 
 cat("100 agents, capacity 60, thresholds ~ U(40, 80), 20 ticks\n\n")

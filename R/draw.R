@@ -194,8 +194,7 @@ attach_edge_columns <- function(view, edges, nb) {
 #' @export
 print.abm_draw <- function(x, ...) {
   cli::cli_text("{.cls abm_draw} {length(x$rules)} value{?s} per {x$each}")
-  labs <- rule_labels(x)
-  cli::cli_bullets(stats::setNames(paste0("{.code ", labs, "}"),
-                                   rep("*", length(labs))))
+  bits <- rule_bullets(x)
+  cli::cli_bullets(stats::setNames(bits, rep("*", length(bits))))
   invisible(x)
 }

@@ -102,3 +102,21 @@ test_that("abm_rules would NOT have produced that (the reason abm_sequential exi
                ticks = 1, seed = 6)
   expect_equal(sum(r$agents$got[r$agents$tick == 1]), 20)
 })
+
+test_that("a step prints when its formula contains braces", {
+  withr::local_options(cli.num_colors = 1L, cli.unicode = FALSE)
+  shown <- function(x) paste(cli::cli_fmt(print(x)), collapse = " ")
+  g <- abm_global(k ~ { y <- 1; y + k })
+  expect_match(shown(g), "k ~ { y <- 1 y + k }", fixed = TRUE)
+  expect_match(shown(abm_rules(x ~ { x + 1 }, when = { x > 0 })), "x + 1", fixed = TRUE)
+  expect_match(shown(abm_draw(w ~ { 2 })), "w ~ { 2 }", fixed = TRUE)
+})
+
+test_that("a rule can leave an index empty", {
+  m <- abm_setup(agents = abm_agents(n = 3, v = 0),
+                 globals = list(m = list(matrix(1:6, 3)), j = 2, total = 0))
+  r <- abm_run(m, abm_go(abm_rules(v ~ m[[1]][, j], .scope = "population"),
+                         abm_global(total ~ sum(m[[1]][1, ]))), ticks = 1, seed = 1)
+  expect_equal(r$agents$v[r$agents$tick == 1], 4:6)
+  expect_equal(r$model$total[[2]], 5)
+})

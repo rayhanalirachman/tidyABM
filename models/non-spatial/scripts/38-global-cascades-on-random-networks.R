@@ -16,20 +16,16 @@
 
 library(tidyABM)
 
-cascade_run <- function(z, phi = 0.18, n = 2000, seed = 1, ticks = 60) {
-  m <- abm_setup(
-    agents  = abm_agents(n = n, on = ~seq_len(n) == 1L, share = 0),
-    network = abm_network(type = "poisson", degree = z),
-    seed    = seed
-  )
-  go <- abm_go(
-    abm_neighbours(share ~ mean(on)),
-    abm_rules(on ~ on | coalesce(share, 0) >= phi)
-  )
-  g <- abm_run(m, go, ticks = ticks, seed = seed,
-               measures = list(active = ~mean(on)))$model
-  g$active[nrow(g)]
-}
+cascade <- abm_setup(
+  agents  = abm_agents(n = 2000, on = ~seq_len(n) == 1L, share = 0),
+  network = abm_network(type = "poisson", degree = z),
+  globals = list(z = 3, phi = 0.18)
+)
+
+go <- abm_go(
+  abm_neighbours(share ~ mean(on)),
+  abm_rules(on ~ on | coalesce(share, 0) >= phi)
+)
 
 # the analytic boundaries, for comparison
 cascade_window <- function(phi) {
@@ -47,9 +43,15 @@ if (sys.nframe() == 0L) {
               phi, win[["lower"]], win[["upper"]]))
 
   zs <- c(0.5, 1.5, 3, 5, 6.5, 9)
+  res <- abm_run(cascade, go, ticks = 60, seed = 1,
+                 params   = list(z = zs), reps = 40,
+                 measures = list(active = ~mean(on)),
+                 record   = "globals")$model
+  fin <- res[res$tick == 60, ]
+
   cat(sprintf("%5s  %9s  %s\n", "z", "P(cascade)", "in window?"))
   sweep <- do.call(rbind, lapply(zs, function(z) {
-    finals <- vapply(1:40, function(s) cascade_run(z, phi, seed = s), numeric(1))
+    finals <- fin$active[fin$z == z]
     row <- data.frame(z = z, p_cascade = mean(finals > 0.2))
     cat(sprintf("%5.1f  %9.2f  %s\n", z, row$p_cascade,
                 if (z > win[["lower"]] && z < win[["upper"]]) "yes" else "no"))

@@ -59,51 +59,46 @@ opportunity <- function(metanorms) {
   ))
 }
 
-axelrod <- function(metanorms, n = 20, generations = 100, seed = 1) {
-  pop <- abm_setup(
-    agents  = abm_agents(n = n,
-                         boldness     = ~sample(0:7, n, replace = TRUE),
-                         vengefulness = ~sample(0:7, n, replace = TRUE),
-                         payoff = 0),
-    network = abm_network(type = "complete"),
-    globals = list(n_def = 0, mu_p = 0, sd_p = 0,
-                   T_ = 3, H_ = -1, P_ = -9, E_ = -2),
-    seed    = seed
-  )
-  go <- abm_go(
-    rep(opportunity(metanorms), 4),
-    # One generation of selection. Axelrod replicates a player twice if it
-    # scored a standard deviation above the mean and not at all if it scored one
-    # below; here that is written as a fixed-size resample. The index is drawn
-    # *once*, in its own step, so that both traits of a surviving genome travel
-    # together.
-    abm_global(mu_p ~ mean(payoff), sd_p ~ stats::sd(payoff)),
-    abm_rules(offspring ~ case_when(payoff > mu_p + sd_p ~ 2,
-                                    payoff < mu_p - sd_p ~ 0,
-                                    TRUE                 ~ 1)),
-    abm_rules(pick ~ sample(n(), n(), replace = TRUE, prob = offspring + 1e-9)),
-    abm_rules(boldness ~ boldness[pick], vengefulness ~ vengefulness[pick]),
-    abm_rules(boldness ~ mutate3(boldness), vengefulness ~ mutate3(vengefulness)),
-    abm_rules(payoff ~ 0))
-  abm_run(pop, go, ticks = generations, seed = seed)
-}
+pop <- abm_setup(
+  agents  = abm_agents(n = 20,
+                       boldness     = ~sample(0:7, n, replace = TRUE),
+                       vengefulness = ~sample(0:7, n, replace = TRUE),
+                       payoff = 0),
+  network = abm_network(type = "complete"),
+  globals = list(n_def = 0, mu_p = 0, sd_p = 0,
+                 T_ = 3, H_ = -1, P_ = -9, E_ = -2)
+)
 
-report <- function(label, res) {
-  last <- res[res$tick >= max(res$tick) - 9, ]
-  cat(sprintf("%-10s  boldness %.2f   vengefulness %.2f   n(final) = %d\n",
-              label, mean(last$boldness), mean(last$vengefulness),
-              sum(res$tick == max(res$tick))))
-}
+norms_steps <- function(metanorms) list(
+  rep(opportunity(metanorms), 4),
+  # One generation of selection. Axelrod replicates a player twice if it
+  # scored a standard deviation above the mean and not at all if it scored one
+  # below; here that is written as a fixed-size resample. The index is drawn
+  # *once*, in its own step, so that both traits of a surviving genome travel
+  # together.
+  abm_global(mu_p ~ mean(payoff), sd_p ~ stats::sd(payoff)),
+  abm_rules(offspring ~ case_when(payoff > mu_p + sd_p ~ 2,
+                                  payoff < mu_p - sd_p ~ 0,
+                                  TRUE                 ~ 1)),
+  abm_rules(pick ~ sample(n(), n(), replace = TRUE, prob = offspring + 1e-9)),
+  abm_rules(boldness ~ boldness[pick], vengefulness ~ vengefulness[pick]),
+  abm_rules(boldness ~ mutate3(boldness), vengefulness ~ mutate3(vengefulness)),
+  abm_rules(payoff ~ 0))
 
-sweep <- function(metanorms, seeds = 1:20) {
-  vapply(seeds, function(s) {
-    r <- axelrod(metanorms, seed = s)
-    last <- r$agents[r$agents$tick >= max(r$agents$tick) - 9, ]
-    c(boldness = mean(last$boldness), vengefulness = mean(last$vengefulness))
+go_norms <- abm_go(norms_steps(FALSE))
+go_meta  <- abm_go(norms_steps(TRUE))
+
+run_game <- function(go) {
+  r <- abm_run(pop, go, ticks = 100, seed = 1, reps = 20, record = "globals",
+               measures = list(boldness     = ~mean(boldness),
+                               vengefulness = ~mean(vengefulness)))
+  late <- r$model[r$model$tick >= 91, ]
+  vapply(split(late, late$.rep), function(d) {
+    c(boldness = mean(d$boldness), vengefulness = mean(d$vengefulness))
   }, numeric(2))
 }
 
-n_res <- sweep(FALSE); m_res <- sweep(TRUE)
+n_res <- run_game(go_norms); m_res <- run_game(go_meta)
 cat(sprintf("norms      mean boldness %.2f  vengefulness %.2f  norm collapsed in %d/20\n",
             mean(n_res["boldness", ]), mean(n_res["vengefulness", ]),
             sum(n_res["vengefulness", ] < 1)))

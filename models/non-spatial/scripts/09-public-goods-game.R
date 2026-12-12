@@ -12,18 +12,22 @@ pgg <- abm_setup(agents = abm_agents(
   n = 100, contribution = ~sample(c(0, 1), n, replace = TRUE), payoff = 0))
 
 go <- abm_go(
-  abm_match(pair = "random", size = 4),
-  abm_rules(payoff ~ sum(contribution) * 2 / 4)
+  abm_match(pair = "random", size = 4,
+            abm_rules(payoff ~ sum(contribution) * 2 / 4))
 )
 
-result <- abm_run(pgg, go, ticks = 20, seed = 9)
+result <- abm_run(pgg, go, ticks = 20, seed = 9, record = "globals",
+                  measures = list(
+                    gross_0 = ~mean(payoff[contribution == 0]),
+                    gross_1 = ~mean(payoff[contribution == 1]),
+                    net_0   = ~mean((payoff - contribution)[contribution == 0]),
+                    net_1   = ~mean((payoff - contribution)[contribution == 1])))
 
-r <- result$agents[result$agents$tick > 0, ]
-r$net <- r$payoff - r$contribution
+r <- result$model[result$model$tick > 0, ]
 by_type <- data.frame(
   contribution = c(0, 1),
-  gross = as.numeric(tapply(r$payoff, r$contribution, mean)),
-  net   = as.numeric(tapply(r$net,    r$contribution, mean)))
+  gross = c(mean(r$gross_0), mean(r$gross_1)),
+  net   = c(mean(r$net_0),   mean(r$net_1)))
 
 cat("100 agents, groups of 4, pot doubled and split, 20 ticks\n\n")
 cat(sprintf("%-14s %8s %8s\n", "contribution", "gross", "net"))

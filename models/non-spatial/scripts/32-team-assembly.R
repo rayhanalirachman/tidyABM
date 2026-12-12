@@ -6,37 +6,32 @@ library(tidyABM)
 # from the past collaborators of someone already on the team. Everyone on the
 # finished team is linked to everyone else.
 
-team_assembly <- function(p, q, m = 5, ticks = 300, downtime = 30, seed = 1) {
-  pop <- abm_setup(
-    agents  = abm_agents(n = m, collabs = 0, idle = 0, on_team = FALSE),
-    network = abm_network(type = "empty"),
-    globals = list(p = p, q = q, u_type = 0, u_q = 0),
-    seed    = seed
-  )
+pop <- abm_setup(
+  agents  = abm_agents(n = 5, collabs = 0, idle = 0, on_team = FALSE),
+  network = abm_network(type = "empty"),
+  globals = list(p = 0.5, q = 0.5, downtime = 30, u_type = 0, u_q = 0)
+)
 
-  go <- abm_go(
-    abm_birth(n = m, inherit = list(collabs ~ 0, idle ~ 0, on_team ~ FALSE)),
-    abm_rules(on_team ~ FALSE, idle ~ idle + 1),
-    # one member joins the team, m times over
-    rep(list(
-      abm_global(u_type ~ runif(1), u_q ~ runif(1)),
-      abm_neighbours(near_team ~ any(on_team)),
-      abm_rules(score ~ (!on_team) * case_when(
-        u_type <  p & u_q < q & collabs > 0 & coalesce(near_team, FALSE) ~ 3,
-        u_type <  p & collabs > 0                                       ~ 2,
-        u_type >= p & collabs == 0                                      ~ 2,
-        collabs == 0                                                    ~ 1,
-        TRUE                                                            ~ 0)),
-      abm_rules(score   ~ score + runif(n())),
-      abm_rules(on_team ~ on_team | (score > 1 & rank(-score, ties.method = "first") == 1))
-    ), m),
-    abm_match(pair = "random", size = m, eligible = on_team),
+go <- abm_go(
+  abm_birth(n = 5, inherit = list(collabs ~ 0, idle ~ 0, on_team ~ FALSE)),
+  abm_rules(on_team ~ FALSE, idle ~ idle + 1),
+  # one member joins the team, 5 times over
+  rep(list(
+    abm_global(u_type ~ runif(1), u_q ~ runif(1)),
+    abm_neighbours(near_team ~ any(on_team)),
+    abm_rules(score ~ (!on_team) * case_when(
+      u_type <  p & u_q < q & collabs > 0 & coalesce(near_team, FALSE) ~ 3,
+      u_type <  p & collabs > 0                                       ~ 2,
+      u_type >= p & collabs == 0                                      ~ 2,
+      collabs == 0                                                    ~ 1,
+      TRUE                                                            ~ 0)),
+    abm_rules(score   ~ score + runif(n())),
+    abm_rules(on_team ~ on_team | (score > 1 & rank(-score, ties.method = "first") == 1))
+  ), 5L),
+  abm_match(pair = "random", size = 5, eligible = on_team,
     abm_link(),
-    abm_rules(collabs ~ collabs + 1, idle ~ 0),
-    abm_death(when = collabs == 0 & idle > downtime))
-
-  abm_run(pop, go, ticks = ticks, seed = seed)
-}
+    abm_rules(collabs ~ collabs + 1, idle ~ 0)),
+  abm_death(when = collabs == 0 & idle > downtime))
 
 giant_share <- function(res) {
   e <- abm_edges(res)
@@ -50,7 +45,8 @@ giant_share <- function(res) {
 
 sweep <- do.call(rbind, lapply(
   list(c(.2, .5), c(.5, .5), c(.8, .5), c(.95, .5), c(.5, .95)), function(par) {
-    r <- team_assembly(par[1], par[2])
+    m <- pop; m$globals$p <- par[1]; m$globals$q <- par[2]
+    r <- abm_run(m, go, ticks = 300, seed = 1, record = "final")
     g <- giant_share(r)
     cat(sprintf("p = %.2f  q = %.2f   giant component = %.2f of the collaborators\n",
                 par[1], par[2], g))

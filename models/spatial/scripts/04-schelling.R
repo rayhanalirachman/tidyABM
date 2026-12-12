@@ -9,41 +9,41 @@
 
 library(tidyABM)
 
-schelling <- function(tol, w = 51, vacancy = 0.10, minority = 0.30, seed = 6) {
-  n_cells <- w * w; n_occ <- round(n_cells * (1 - vacancy))
-  abm_setup(
-    agents = abm_agents(
-      occ  = ~sample(c(rep(TRUE, n_occ), rep(FALSE, n - n_occ))),
-      type = ~if_else(occ, sample(c("A", "B"), n, TRUE, c(1 - minority, minority)),
-                      NA_character_),
-      same = NA_real_, unhappy = FALSE),
-    space = abm_space(type = "grid", dims = c(w, w),
-                      diagonals = TRUE, torus = TRUE),
-    globals = list(tol = tol), seed = seed)
-}
+schelling <- abm_setup(
+  agents = abm_agents(
+    occ  = ~sample(c(rep(TRUE, round(n * (1 - vacancy))),
+                     rep(FALSE, n - round(n * (1 - vacancy))))),
+    type = ~if_else(occ, sample(c("A", "B"), n, TRUE, c(1 - minority, minority)),
+                    NA_character_),
+    same = NA_real_, unhappy = FALSE),
+  space = abm_space(type = "grid", dims = c(w, w),
+                    diagonals = TRUE, torus = TRUE),
+  globals = list(tol = 0.30, w = 51, vacancy = 0.10, minority = 0.30),
+  seed = 6)
 
 go <- abm_go(
   abm_neighbours(same ~ mean(type == own_type, na.rm = TRUE)),
   abm_rules(unhappy ~ occ & !is.na(same) & same < tol),
-  abm_match(pair = "opposite_group", sides = occ, eligible = unhappy | !occ),
-  abm_rules(
-    type ~ if_else(!occ & !is.na(partner_type), partner_type,
-                   if_else(unhappy, NA_character_, type)),
-    occ  ~ case_when(!occ & !is.na(partner_type) ~ TRUE,
-                     unhappy ~ FALSE, TRUE ~ occ)))
-
-run_one <- function(tol, ticks = 100, seed = 6) {
-  g <- abm_run(schelling(tol, seed = seed), go, ticks = ticks,
-               seed = seed, record = "globals", progress = FALSE,
-               measures = list(seg       = ~mean(same, na.rm = TRUE),
-                               unhappy_n = ~sum(unhappy, na.rm = TRUE)))$model
-  c(start = g$seg[2], end = g$seg[nrow(g)], unhappy = g$unhappy_n[nrow(g)])
-}
+  abm_match(
+    pair = "opposite_group", sides = occ, eligible = unhappy | !occ,
+    abm_rules(
+      type ~ if_else(!occ, partner_type, NA_character_),
+      occ  ~ !occ)))
 
 cat("51x51 torus, 10% vacant, 30% minority, 100 ticks\n\n")
+sweep <- abm_run(schelling, go, ticks = 100,
+                 params = list(tol = c(0.20, 0.30, 0.40, 0.50, 0.60)),
+                 seed = 6, record = "globals", progress = FALSE,
+                 measures = list(seg       = ~mean(same, na.rm = TRUE),
+                                 unhappy_n = ~sum(unhappy, na.rm = TRUE)))
 tols <- c(0.20, 0.30, 0.40, 0.50, 0.60)
-tab <- as.data.frame(t(vapply(tols, run_one, numeric(3))))
-tab <- cbind(tolerance = tols, round(tab, 3))
+tab <- do.call(rbind, lapply(tols, function(tl) {
+  g <- sweep$model[sweep$model$tol == tl, ]
+  data.frame(tolerance = tl,
+             start   = round(g$seg[g$tick == 1], 3),
+             end     = round(g$seg[nrow(g)], 3),
+             unhappy = round(g$unhappy_n[nrow(g)], 3))
+}))
 print(tab, row.names = FALSE)
 cat("\n  `start` is the same-type share after one tick, `end` after 100.\n")
 cat("  A randomly mixed 70/30 population already sits at 0.7^2 + 0.3^2 = 0.58,\n")
@@ -88,7 +88,7 @@ print(p)
 ggsave(fig_file("04-schelling.png"), p, width = 7, height = 4.5, dpi = 150,
        bg = "white")
 
-frames <- abm_run(schelling(0.30), go, ticks = 100, seed = 6, progress = FALSE)
+frames <- abm_run(schelling, go, ticks = 100, seed = 6, progress = FALSE)
 p2 <- abm_plot_lattice(frames, fill = type, tick = c(0, 2, 5, 20, 100)) +
   scale_fill_manual(values = c(A = pal[1], B = pal[2]), name = NULL,
                     na.translate = FALSE) +

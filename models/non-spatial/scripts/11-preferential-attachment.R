@@ -12,7 +12,7 @@ pa <- abm_setup(
 
 go <- abm_go(abm_birth(n = 1, attach = "random_edge"))
 
-result <- abm_run(pa, go, ticks = 300, seed = 11)
+result <- abm_run(pa, go, ticks = 300, seed = 11, record = "final")
 
 e <- abm_edges(result)
 deg <- table(factor(c(e$from, e$to), levels = sort(unique(result$agents$.id))))

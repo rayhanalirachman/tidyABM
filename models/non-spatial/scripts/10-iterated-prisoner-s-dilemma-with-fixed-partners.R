@@ -7,24 +7,23 @@ library(tidyABM)
 
 ipd <- abm_setup(
   agents  = abm_agents(n = 100, move = "cooperate", payoff = 0),
-  network = abm_network(type = "random", degree = 1))
+  network = abm_network(type = "regular", degree = 1))
 
 go <- abm_go(
-  abm_match(pair = "network"),
-  abm_rules(payoff ~ case_when(
-    move == "cooperate" & partner_move == "cooperate" ~ 3,
-    move == "defect"    & partner_move == "defect"    ~ 1,
-    move == "defect"    & partner_move == "cooperate" ~ 5,
-    move == "cooperate" & partner_move == "defect"    ~ 0)),
-  abm_rules(move ~ partner_move)
+  abm_match(pair = "network",
+    abm_rules(payoff ~ case_when(
+      move == "cooperate" & partner_move == "cooperate" ~ 3,
+      move == "defect"    & partner_move == "defect"    ~ 1,
+      move == "defect"    & partner_move == "cooperate" ~ 5,
+      move == "cooperate" & partner_move == "defect"    ~ 0)),
+    abm_rules(move ~ partner_move))
 )
 
-result <- abm_run(ipd, go, ticks = 50, seed = 10)
+result <- abm_run(ipd, go, ticks = 50, seed = 10, record = "globals",
+                  measures = list(coop = ~mean(move == "cooperate"),
+                                  pay  = ~mean(payoff)))
 
-series <- data.frame(
-  tick = sort(unique(result$agents$tick)),
-  coop = as.numeric(tapply(result$agents$move == "cooperate", result$agents$tick, mean)),
-  pay  = as.numeric(tapply(result$agents$payoff, result$agents$tick, mean)))
+series <- result$model[, c("tick", "coop", "pay")]
 
 cat("100 agents in fixed pairs, copy-your-partner, 50 ticks\n\n")
 cat(sprintf("%-6s %13s %12s\n", "tick", "cooperating", "mean payoff"))

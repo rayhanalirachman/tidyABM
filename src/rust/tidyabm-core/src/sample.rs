@@ -57,7 +57,8 @@ pub fn sample_int(
 ) -> Result<Vec<i32>, String> {
     check_sample(n, size, replace)?;
     let dn = n as f64;
-    if replace {
+    // (one value is the same draw either way: no need to list the population)
+    if replace || size < 2 {
         return Ok((0..size).map(|_| src.unif_index(dn) as i32 + 1).collect());
     }
     if dn > 1e7 && size as f64 <= dn / 2.0 {

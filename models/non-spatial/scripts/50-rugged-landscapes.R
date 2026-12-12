@@ -19,27 +19,29 @@ fitness <- function(x, nk) {
 }
 fit1 <- function(v, nk) fitness(matrix(v, nrow = 1), nk)
 
+go <- abm_go(
+  abm_rules(
+    trial ~ lapply(form, function(v) {
+      if (runif(1) < jump) as.integer(runif(N) < 0.5)
+      else { i <- sample(N, 1); v[i] <- 1L - v[i]; v }
+    })),
+  abm_rules(
+    form ~ Map(function(a, b) if (fit1(b, nk) > fit1(a, nk)) b else a,
+               form, trial))
+)
+
 landscape_search <- function(n_firms = 100, N = 10, K = 0, ticks = 200,
                              jump = 0, seed = 1) {
   nk <- make_nk(N = N, K = K, seed = seed)
   m <- abm_setup(
-    agents = abm_agents(
+    agents  = abm_agents(
       n = n_firms,
       form = ~lapply(seq_len(n), function(i) as.integer(runif(N) < 0.5))),
-    seed = seed
+    globals = list(N = N, jump = jump, nk = nk),
+    seed    = seed
   )
-  go <- abm_go(
-    abm_rules(
-      trial ~ lapply(form, function(v) {
-        if (runif(1) < jump) as.integer(runif(N) < 0.5)
-        else { i <- sample(N, 1); v[i] <- 1L - v[i]; v }
-      })),
-    abm_rules(
-      form ~ Map(function(a, b) if (fit1(b, nk) > fit1(a, nk)) b else a,
-                 form, trial))
-  )
-  r <- abm_run(m, go, ticks = ticks, seed = seed)
-  f <- r$agents[r$agents$tick == ticks, ]
+  r <- abm_run(m, go, ticks = ticks, seed = seed, record = "final")
+  f <- r$agents
   list(fit   = mean(vapply(f$form, fit1, numeric(1), nk = nk)),
        forms = length(unique(vapply(f$form, paste, character(1), collapse = ""))))
 }

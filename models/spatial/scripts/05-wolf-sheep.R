@@ -15,60 +15,58 @@
 
 library(tidyABM)
 
-run_one <- function(wolf_gain, w = 40, ticks = 400, seed = 1, record = "globals") {
-  world <- abm_setup(
-    agents = list(
-      patches = abm_agents(grass     = ~sample(c(TRUE, FALSE), n, TRUE),
-                           countdown = ~sample.int(30, n, TRUE)),
-      sheep   = abm_agents(n = 120, energy = ~runif(n, 4, 8)),
-      wolves  = abm_agents(n = 40,  energy = ~runif(n, 4, 8))),
-    space = abm_space(type = "grid", dims = c(w, w), on = "patches",
-                      diagonals = TRUE, torus = TRUE),
-    globals = list(regrow = 30, sheep_gain = 4, wolf_gain = wolf_gain,
-                   sheep_repro = 0.04, wolf_repro = 0.05),
-    seed = seed)
+world <- abm_setup(
+  agents = list(
+    patches = abm_agents(grass     = ~sample(c(TRUE, FALSE), n, TRUE),
+                         countdown = ~sample.int(30, n, TRUE)),
+    sheep   = abm_agents(n = 120, energy = ~runif(n, 4, 8)),
+    wolves  = abm_agents(n = 40,  energy = ~runif(n, 4, 8))),
+  space = abm_space(type = "grid", dims = c(40, 40), on = "patches",
+                    diagonals = TRUE, torus = TRUE),
+  globals = list(regrow = 30, sheep_gain = 4, wolf_gain = 20,
+                 sheep_repro = 0.04, wolf_repro = 0.05),
+  seed = 1)
 
-  go <- abm_go(
-    abm_move(to = "random_neighbour", who = c("sheep", "wolves")),
-    abm_rules(energy ~ energy - 1),
+go <- abm_go(
+  abm_move(to = "random_neighbour", who = c("sheep", "wolves")),
+  abm_rules(energy ~ energy - 1),
 
-    # sheep eat the grass on their cell
-    abm_rules(energy ~ energy + sheep_gain, when = .group == "sheep" & cell_grass),
-    abm_tell(grass ~ FALSE, countdown ~ regrow, to = .cell,
-             when = .group == "sheep" & cell_grass),
+  # sheep eat the grass on their cell
+  abm_rules(energy ~ energy + sheep_gain, when = .group == "sheep" & cell_grass),
+  abm_tell(grass ~ FALSE, countdown ~ regrow, to = .cell,
+           when = .group == "sheep" & cell_grass),
 
-    # wolves eat a sheep sharing their cell: one prey per predator, per cell
-    abm_match(
-      pair = "opposite_group", sides = .group, .by = .cell,
-      eligible = .group %in% c("wolves", "sheep"),
-      abm_rules(energy ~ energy + wolf_gain, when = .group == "wolves"),
-      abm_death(when = .group == "sheep" & !is.na(.partner))
-    ),
-    abm_death(when = .group %in% c("sheep", "wolves") & energy < 0),
+  # wolves eat a sheep sharing their cell: one prey per predator, per cell
+  abm_match(
+    pair = "opposite_group", sides = .group, .by = .cell,
+    eligible = .group %in% c("wolves", "sheep"),
+    abm_rules(energy ~ energy + wolf_gain, when = .group == "wolves"),
+    abm_death(when = .group == "sheep" & !is.na(.partner))
+  ),
+  abm_death(when = .group %in% c("sheep", "wolves") & energy < 0),
 
-    abm_birth(when = .group == "sheep"  & runif(n()) < sheep_repro,
-              cost = energy ~ energy / 2),
-    abm_birth(when = .group == "wolves" & runif(n()) < wolf_repro,
-              cost = energy ~ energy / 2),
+  abm_birth(when = .group == "sheep"  & runif(n()) < sheep_repro,
+            cost = energy ~ energy / 2),
+  abm_birth(when = .group == "wolves" & runif(n()) < wolf_repro,
+            cost = energy ~ energy / 2),
 
-    abm_rules(grass     ~ grass | countdown == 0,
-              countdown ~ case_when(grass          ~ countdown,
-                                    countdown <= 0 ~ regrow,
-                                    TRUE           ~ countdown - 1)))
-
-  abm_run(world, go, ticks = ticks, seed = seed, record = record,
-          progress = FALSE,
-          measures = list(n_sheep  = ~sum(.group == "sheep"),
-                          n_wolves = ~sum(.group == "wolves")))
-}
-series <- function(r) r$model[-1, ]
+  abm_rules(grass     ~ grass | countdown == 0,
+            countdown ~ case_when(grass          ~ countdown,
+                                  countdown <= 0 ~ regrow,
+                                  TRUE           ~ countdown - 1)))
 
 cat("40x40 torus, 120 sheep, 40 wolves, 400 ticks\n\n")
-runs <- list()
+sweep <- abm_run(world, go, ticks = 400, params = list(wolf_gain = c(10, 20, 40)),
+                 seed = 1, record = "globals", progress = FALSE,
+                 measures = list(n_sheep  = ~sum(.group == "sheep"),
+                                 n_wolves = ~sum(.group == "wolves")))
+# the standard regime keeps every other frame, for the figures and the viewer
+r20 <- abm_run(world, go, ticks = 400, seed = 1, record = 2, progress = FALSE,
+               measures = list(n_sheep  = ~sum(.group == "sheep"),
+                               n_wolves = ~sum(.group == "wolves")))
+
 for (wg in c(10, 20, 40)) {
-  # the standard regime keeps every other frame, for the figures and the viewer
-  runs[[as.character(wg)]] <- run_one(wg, record = if (wg == 20) 2 else "globals")
-  g <- series(runs[[as.character(wg)]])
+  g <- sweep$model[sweep$model$wolf_gain == wg & sweep$model$tick > 0, ]
   label <- c("10" = "predation too weak to sustain wolves",
              "20" = "standard regime",
              "40" = "stronger predation, sharper cycle")[[as.character(wg)]]
@@ -115,7 +113,7 @@ fig_theme <- theme_minimal(base_size = 12) +
   theme(panel.grid.minor = element_blank(), legend.position = "bottom",
         plot.title.position = "plot")
 
-g20 <- series(runs[["20"]])
+g20 <- r20$model[-1, ]
 d <- rbind(data.frame(tick = g20$tick, species = "sheep",  n = g20$n_sheep),
            data.frame(tick = g20$tick, species = "wolves", n = g20$n_wolves))
 
@@ -139,7 +137,7 @@ grass_scale <- scale_fill_gradientn(
   name = NULL)
 animal_colours <- c(sheep = pal[1], wolves = "grey10")
 
-p2 <- abm_plot_lattice(runs[["20"]], fill = if_else(grass, 30L, 30L - countdown),
+p2 <- abm_plot_lattice(r20, fill = if_else(grass, 30L, 30L - countdown),
                        agents = TRUE, colours = animal_colours, size = 1.4) +
   grass_scale +
   labs(title = "The world at tick 400, wolf_gain = 20",
@@ -149,7 +147,7 @@ print(p2)
 ggsave(fig_file("05-wolf-sheep-lattice.png"), p2, width = 7, height = 6, dpi = 150,
        bg = "white")
 
-p3 <- abm_plot_lattice(runs[["20"]], fill = if_else(grass, 30L, 30L - countdown),
+p3 <- abm_plot_lattice(r20, fill = if_else(grass, 30L, 30L - countdown),
                        tick = seq(0, 400, by = 100), agents = TRUE,
                        colours = animal_colours, size = 0.45) +
   grass_scale +
@@ -163,7 +161,7 @@ ggsave(fig_file("05-wolf-sheep-strip.png"), p3, width = 11, height = 3.4, dpi = 
 # --- viewer ---------------------------------------------------------------
 # The same run, every other tick, played back in the browser.
 abm_view_lattice(
-  runs[["20"]], fill = if_else(grass, 30L, 30L - countdown), agents = TRUE,
+  r20, fill = if_else(grass, 30L, 30L - countdown), agents = TRUE,
   hover = "energy", file = fig_file("05-wolf-sheep.html", dir = "../../pkgdown/assets/viewers"),
   title = "Wolf-Sheep-Grass", subtitle = "40x40 torus, wolf_gain = 20, every other tick of 400",
   labels = c(fill = "grass height"),

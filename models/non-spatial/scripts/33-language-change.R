@@ -12,48 +12,45 @@ pa_network <- function(n, seed = 1) {
     network = abm_network(type = "manual", edges = data.frame(from = 1, to = 2))
   )
   grow <- abm_go(abm_birth(n = 1, attach = "random_edge"))
-  grown <- abm_run(seed_net, grow, ticks = n - 2, seed = seed)
+  grown <- abm_run(seed_net, grow, ticks = n - 2, seed = seed, record = "final")
   abm_edges(grown)
 }
 
-language <- function(algorithm = c("threshold", "reward"), n = 200,
-                     alpha = 0.5, rate = 0.2, start = 0.3,
-                     ticks = 100, seed = 1) {
-  algorithm <- match.arg(algorithm)
-  pop <- abm_setup(
-    agents  = abm_agents(n = n, w = ~as.numeric(runif(n) < start)),
-    network = abm_network(type = "manual", edges = pa_network(n, seed)),
-    globals = list(alpha = alpha, rate = rate),
-    seed    = seed
-  )
-  update <- if (algorithm == "threshold") {
-    abm_rules(w ~ as.numeric(heard >= alpha), when = !is.na(heard))
-  } else {
-    abm_rules(w ~ (1 - rate) * w + rate * heard, when = !is.na(heard))
-  }
-  go <- abm_go(
-    abm_rules(utterance ~ as.numeric(runif(n()) < w)),   # speak
-    abm_neighbours(heard ~ mean(utterance)),             # listen
-    update
-  )
-  abm_run(pop, go, ticks = ticks, seed = seed)
-}
+pop <- abm_setup(
+  agents  = abm_agents(n = 200, w = ~as.numeric(runif(n) < p_start)),
+  network = abm_network(type = "manual", edges = pa_network(200, seed = 1)),
+  globals = list(alpha = 0.5, rate = 0.2, p_start = 0.3)
+)
 
-degree_of <- function(res) {
-  e <- abm_edges(res)
-  table(c(e$from, e$to))
-}
+go_threshold <- abm_go(
+  abm_rules(utterance ~ as.numeric(runif(n()) < w)),   # speak
+  abm_neighbours(heard ~ mean(utterance)),             # listen
+  abm_rules(w ~ as.numeric(heard >= alpha), when = !is.na(heard))
+)
 
-sweep <- do.call(rbind, lapply(c("threshold", "reward"), function(alg)
+go_reward <- abm_go(
+  abm_rules(utterance ~ as.numeric(runif(n()) < w)),   # speak
+  abm_neighbours(heard ~ mean(utterance)),             # listen
+  abm_rules(w ~ (1 - rate) * w + rate * heard, when = !is.na(heard))
+)
+
+run_alg <- function(alg, go) {
+  r <- abm_run(pop, go, ticks = 100, seed = 1,
+               params   = list(p_start = c(0.2, 0.4, 0.5, 0.6, 0.8)),
+               measures = list(mean_w = ~mean(w)),
+               record   = "globals")
   do.call(rbind, lapply(c(0.2, 0.4, 0.5, 0.6, 0.8), function(s0) {
-    r <- language(alg, start = s0)
-    final <- r$agents[r$agents$tick == max(r$agents$tick), ]
+    m <- r$model[r$model$p_start == s0, ]
     row <- data.frame(algorithm = alg, target = s0,
-                      start = mean(r$agents$w[r$agents$tick == 0]), end = mean(final$w))
+                      start = m$mean_w[m$tick == 0], end = m$mean_w[m$tick == 100])
     cat(sprintf("%-9s start %.1f (actual %.2f) -> end %.2f\n",
                 alg, s0, row$start, row$end))
     row
-  }))))
+  }))
+}
+
+sweep <- rbind(run_alg("threshold", go_threshold),
+               run_alg("reward",    go_reward))
 
 # --- figure ---------------------------------------------------------------
 # Parameter sweep: where the grammar ends up against where it started, for the

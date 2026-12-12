@@ -15,6 +15,7 @@
 #include <float.h>
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 typedef long double ldouble;
@@ -81,7 +82,14 @@ double tidyabm_ld_mean(const double *x, ptrdiff_t n) {
 double tidyabm_ld_mean_int(const int *x, ptrdiff_t n) {
     if (n == 0) return empty_mean();
     ldouble s = 0;
-    for (ptrdiff_t i = 0; i < n; i++) s += x[i];
+    if (n <= (1 << 22)) {
+        /* no partial sum passes 2^53, so a floating-point sum would be exact too:
+           the same value from an integer loop, which vectorises */
+        int64_t e = 0;
+        for (ptrdiff_t i = 0; i < n; i++) e += x[i];
+        s = (ldouble) e;
+    } else
+        for (ptrdiff_t i = 0; i < n; i++) s += x[i];
     return (double) (s / n);
 }
 

@@ -23,21 +23,19 @@
 
 library(tidyABM)
 
-naming_game <- function(n = 100, ticks = 6000, seed = 1) {
-  m <- abm_setup(
-    agents = abm_agents(
-      n         = n,
-      inventory = ~vector("list", n),   # everyone starts knowing nothing
-      utterance = NA_integer_
-    ),
-    seed    = seed
-  )
+naming <- abm_setup(
+  agents = abm_agents(
+    n         = N,
+    inventory = ~vector("list", n),   # everyone starts knowing nothing
+    utterance = NA_integer_
+  ),
+  globals = list(N = 100)
+)
 
-  go <- abm_go(
-    # a speaker and a hearer, drawn as a pair; roles are symmetric so the
-    # first member of each pair speaks
-    abm_match(pair = "random", role = list(speaker = TRUE, hearer = TRUE)),
-
+go <- abm_go(
+  # a speaker and a hearer, drawn as a pair; roles are symmetric so the
+  # first member of each pair speaks
+  abm_match(pair = "random", role = list(speaker = TRUE, hearer = TRUE),
     # the speaker picks a name it knows, or coins a fresh one. `.id * 10^6 + k`
     # keeps coined names unique without a shared counter.
     abm_rules(utterance ~ {
@@ -47,7 +45,6 @@ naming_game <- function(n = 100, ticks = 6000, seed = 1) {
           else .id[[s]] * 1000000L + sum(lengths(inventory)) + 1L,
           n())
     }),
-
     # success collapses both inventories to the uttered name; failure adds it
     # to the hearer's and leaves the speaker alone
     abm_rules(inventory ~ {
@@ -60,14 +57,8 @@ naming_game <- function(n = 100, ticks = 6000, seed = 1) {
         out[[h]] <- c(out[[h]], u)
         out
       }
-    })
-  )
-
-  abm_run(m, go, ticks = ticks, seed = seed,
-          measures = list(words          = ~sum(lengths(inventory)),
-                          distinct_names = ~length(unique(unlist(inventory))),
-                          known          = ~mean(lengths(inventory) > 0)))$model
-}
+    }))
+)
 
 if (sys.nframe() == 0L) {
   reps <- 3
@@ -75,13 +66,20 @@ if (sys.nframe() == 0L) {
               "N", "N_w max", "t_conv (int.)", "t_conv / N^1.5"))
   fits <- list()
   for (n in c(40, 80, 160)) {
-    out <- parallel::mclapply(seq_len(reps), function(s) {
-      g <- naming_game(n = n, ticks = 30 * n, seed = s)
+    res <- abm_run(naming, go, ticks = 30 * n, seed = 1,
+                   params   = list(N = n), reps = reps,
+                   until    = ~length(unique(unlist(inventory))) == 1L &
+                               all(lengths(inventory) > 0L),
+                   measures = list(words          = ~sum(lengths(inventory)),
+                                   distinct_names = ~length(unique(unlist(inventory))),
+                                   known          = ~mean(lengths(inventory) > 0)),
+                   record   = "globals")$model
+    out <- do.call(rbind, lapply(split(res, res$.rep), function(g) {
       conv <- which(g$distinct_names == 1 & g$known == 1)
       c(nw    = max(g$words, na.rm = TRUE),
         tconv = if (length(conv)) g$tick[conv[[1]]] * n / 2 else NA_real_)
-    }, mc.cores = 2)
-    out <- colMeans(do.call(rbind, out))
+    }))
+    out <- colMeans(out)
     cat(sprintf("%5d %10.0f %14.0f %16.3f\n",
                 n, out[["nw"]], out[["tconv"]], out[["tconv"]] / n^1.5))
     fits[[as.character(n)]] <- c(n = n, out)

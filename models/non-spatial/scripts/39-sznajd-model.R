@@ -20,34 +20,26 @@
 
 library(tidyABM)
 
-sznajd <- function(n = 16, p_up = 0.5, ticks = 300, seed = 1) {
-  m <- abm_setup(
-    agents  = abm_agents(n = n,
-                         spin     = ~ifelse(runif(n) < p_up, 1L, -1L),
-                         speaking = FALSE),
-    network = abm_network(type = "ring", degree = 2),
-    seed    = seed
-  )
+sznajd <- abm_setup(
+  agents  = abm_agents(n = 16,
+                       spin     = ~ifelse(runif(n) < p_up, 1L, -1L),
+                       speaking = FALSE),
+  network = abm_network(type = "ring", degree = 2),
+  globals = list(p_up = 0.5)
+)
 
-  go <- abm_go(
-    # one adjacent pair per step, NetLogo's `ask one-of turtles`
-    abm_match(pair = "network", eligible = seq_len(n()) == sample.int(n(), 1)),
-
+go <- abm_go(
+  # one adjacent pair per step, NetLogo's `ask one-of turtles`
+  abm_match(pair = "network", eligible = seq_len(n()) == sample.int(n(), 1),
     # the picked agent speaks only if its neighbour agrees with it
     abm_rules(speaking ~ !is.na(.partner) & spin == partner_spin),
-
     # and it brings its partner in, so the pair speaks from both ends
     abm_tell(speaking ~ TRUE, to = .partner, when = speaking),
-
     # the persuasion itself: outward, to everyone the pair touches
-    abm_tell(spin ~ spin, to = "neighbours", when = speaking),
+    abm_tell(spin ~ spin, to = "neighbours", when = speaking)),
 
-    abm_rules(speaking ~ FALSE, .scope = "population")
-  )
-
-  abm_run(m, go, ticks = ticks, seed = seed,
-          measures = list(up = ~mean(spin > 0)))$model$up
-}
+  abm_rules(speaking ~ FALSE)
+)
 
 if (sys.nframe() == 0L) {
   reps <- 30
@@ -57,15 +49,19 @@ if (sys.nframe() == 0L) {
   # the tick limit do not quietly count as "not +1".
   args <- commandArgs(trailingOnly = TRUE)
   ps <- if (length(args)) as.numeric(args) else c(0.25, 0.5, 0.75)
+  res <- abm_run(sznajd, go, ticks = 300, seed = 1,
+                 params   = list(p_up = ps), reps = reps,
+                 measures = list(up = ~mean(spin > 0)),
+                 record   = "globals")$model
   sweep <- list()
   for (p in ps) {
-    out <- parallel::mclapply(seq_len(reps), function(s) {
-      u <- sznajd(p_up = p, seed = s + 1000 * p)
+    sub <- res[res$p_up == p, ]
+    out <- do.call(rbind, lapply(split(sub, sub$.rep), function(d) {
+      u <- d$up[order(d$tick)]
       hit <- which(u %in% c(0, 1))
       c(done = length(hit) > 0, up = u[length(u)],
         t = if (length(hit)) hit[[1]] else NA_real_)
-    }, mc.cores = 2)
-    out <- do.call(rbind, out)
+    }))
     done <- out[, "done"] == 1
     cat(sprintf("%6.2f  %8.2f  %10.2f  %14.0f\n",
                 p, mean(done), mean(out[done, "up"] == 1),

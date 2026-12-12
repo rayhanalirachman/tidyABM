@@ -22,64 +22,58 @@
 
 library(tidyABM)
 
-ultimatum <- function(w = 1, n = 100, generations = 350, rounds = 8,
-                      mu = 0.005, seed = 1) {
-  m <- abm_setup(
-    agents = abm_agents(
-      n = n,
-      p = ~runif(n, 0, 0.5),
-      q = ~runif(n, 0, 0.5),
-      payoff = 0,
-      pick   = 1L
-    ),
-    seed = seed
-  )
+ultimatum_world <- abm_setup(
+  agents = abm_agents(
+    n = 100,
+    p = ~runif(n, 0, 0.5),
+    q = ~runif(n, 0, 0.5),
+    payoff = 0,
+    pick   = 1L
+  ),
+  globals = list(w = 1, mu = 0.005, mean_p = 0, mean_q = 0)
+)
 
-  # one encounter: proposer offers, responder takes it or leaves it
-  play <- abm_match(
-    pair = "random", role = list(proposer = TRUE, responder = TRUE),
-    abm_rules(payoff ~ {
-      pr <- which(.role == "proposer")[[1]]
-      re <- which(.role == "responder")[[1]]
-      # with probability w the proposer knows this responder's demand
-      informed <- runif(1) < w
-      offer <- if (informed && q[[re]] > p[[pr]] && q[[re]] < 1) q[[re]] else p[[pr]]
-      out <- payoff
-      if (offer >= q[[re]]) {
-        out[[pr]] <- out[[pr]] + (1 - offer)
-        out[[re]] <- out[[re]] + offer
-      }
-      out
-    })
-  )
+# one encounter: proposer offers, responder takes it or leaves it
+play <- function() abm_match(
+  pair = "random", role = list(proposer = TRUE, responder = TRUE),
+  abm_rules(payoff ~ {
+    pr <- which(.role == "proposer")[[1]]
+    re <- which(.role == "responder")[[1]]
+    # with probability w the proposer knows this responder's demand
+    informed <- runif(1) < w
+    offer <- if (informed && q[[re]] > p[[pr]] && q[[re]] < 1) q[[re]] else p[[pr]]
+    out <- payoff
+    if (offer >= q[[re]]) {
+      out[[pr]] <- out[[pr]] + (1 - offer)
+      out[[re]] <- out[[re]] + offer
+    }
+    out
+  })
+)
 
-  go <- abm_go(
-    rep(list(play), rounds),
-    abm_global(mean_p ~ mean(p), mean_q ~ mean(q)),
-    # reproduction proportional to payoff: the index is drawn once...
-    abm_rules(pick ~ sample(n(), n(), replace = TRUE, prob = payoff + 1e-9)),
-    # ...and both traits of the surviving genome travel by it
-    abm_rules(p ~ p[pick] + runif(n(), -mu, mu),
-              q ~ q[pick] + runif(n(), -mu, mu)),
-    # strategies live in the simplex p >= 0, q >= 0, p + q <= 1
-    abm_rules(p ~ pmax(0, pmin(1, p)), q ~ pmax(0, pmin(1, q))),
-    abm_rules(p ~ pmin(p, 1 - q)),
-    abm_rules(payoff ~ 0))
-
-  g <- abm_run(m, go, ticks = generations, seed = seed)$model
-  g[g$tick > 0, ]
-}
+go <- abm_go(
+  rep(list(play()), 8L),
+  abm_global(mean_p ~ mean(p), mean_q ~ mean(q)),
+  # reproduction proportional to payoff: the index is drawn once...
+  abm_rules(pick ~ sample(n(), n(), replace = TRUE, prob = payoff + 1e-9)),
+  # ...and both traits of the surviving genome travel by it
+  abm_rules(p ~ p[pick] + runif(n(), -mu, mu),
+            q ~ q[pick] + runif(n(), -mu, mu)),
+  # strategies live in the simplex p >= 0, q >= 0, p + q <= 1
+  abm_rules(p ~ pmax(0, pmin(1, p)), q ~ pmax(0, pmin(1, q))),
+  abm_rules(p ~ pmin(p, 1 - q)),
+  abm_rules(payoff ~ 0))
 
 if (sys.nframe() == 0L) {
+  ws <- c(0, 0.25, 0.5, 0.75, 1)
+  res <- abm_run(ultimatum_world, go, ticks = 350, seed = 1,
+                 params = list(w = ws), reps = 3, record = "globals")$model
   cat(sprintf("%5s  %8s  %8s\n", "w", "mean p", "mean q"))
-  sweep <- do.call(rbind, lapply(c(0, 0.25, 0.5, 0.75, 1), function(w) {
-    out <- do.call(rbind, parallel::mclapply(1:3, function(s) {
-      g <- ultimatum(w = w, seed = s)
-      last <- g[g$tick > max(g$tick) - 50, ]
-      c(p = mean(last$mean_p), q = mean(last$mean_q))
-    }, mc.cores = 2))
-    cat(sprintf("%5.1f  %8.3f  %8.3f\n", w, mean(out[, "p"]), mean(out[, "q"])))
-    data.frame(w = w, p = mean(out[, "p"]), q = mean(out[, "q"]))
+  sweep <- do.call(rbind, lapply(ws, function(w) {
+    last <- res[res$w == w & res$tick > 300, ]
+    mp <- mean(last$mean_p); mq <- mean(last$mean_q)
+    cat(sprintf("%5.1f  %8.3f  %8.3f\n", w, mp, mq))
+    data.frame(w = w, p = mp, q = mq)
   }))
   cat("\nNowak, Page & Sigmund: w = 0 converges near the rational solution S(0,0);\ninformation moves the population towards the fair one, with q a little below p.\nAt w = 1 this implementation degenerates -- an informed proposer always meets\nthe demand, so p stops being selected on at all and only q is left.\n")
 

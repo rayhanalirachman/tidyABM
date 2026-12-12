@@ -611,7 +611,7 @@ base_eval_ok <- function(expr) {
 }
 
 base_eval_safe <- function(expr) {
-  if (!is.call(expr)) return(TRUE)
+  if (missing(expr) || !is.call(expr)) return(TRUE)   # missing: the gap in `m[, j]`
   head <- expr[[1]]
   if (!is.symbol(head)) return(FALSE)
   head <- as.character(head)

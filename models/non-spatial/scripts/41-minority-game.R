@@ -20,58 +20,55 @@
 
 library(tidyABM)
 
-minority_game <- function(n = 101, m = 5, s = 2, ticks = 2000, seed = 1) {
-  n_states <- 2^m
+mg <- abm_setup(
+  agents = abm_agents(
+    n = 101,
+    # s strategies per agent, each a 0/1 vector of length 2^m, flattened
+    strategies = ~lapply(seq_len(n),
+                         function(i) matrix(sample(0:1, as.integer(2^m) * s, TRUE),
+                                            nrow = as.integer(2^m), ncol = s)),
+    score      = ~lapply(seq_len(n), function(i) numeric(s)),
+    action     = 0L
+  ),
+  globals = list(m = 5L, s = 2L, history = 1L, attendance = 0L)
+)
 
-  mg <- abm_setup(
-    agents = abm_agents(
-      n = n,
-      # s strategies per agent, each a 0/1 vector of length 2^m, flattened
-      strategies = ~lapply(seq_len(n),
-                           function(i) matrix(sample(0:1, n_states * s, TRUE),
-                                              nrow = n_states, ncol = s)),
-      score      = ~lapply(seq_len(n), function(i) numeric(s)),
-      action     = 0L
-    ),
-    globals = list(history = 1L, attendance = 0L),
-    seed    = seed
-  )
+go <- abm_go(
+  # play the strategy that has done best so far, ties broken by the first
+  abm_rules(action ~ vapply(seq_along(strategies), function(i) {
+    best <- which.max(score[[i]])
+    as.integer(strategies[[i]][history, best])
+  }, integer(1))),
 
-  go <- abm_go(
-    # play the strategy that has done best so far, ties broken by the first
-    abm_rules(action ~ vapply(seq_along(strategies), function(i) {
-      best <- which.max(score[[i]])
-      as.integer(strategies[[i]][history, best])
-    }, integer(1))),
+  # A = number choosing side 1; the minority side is the one with fewer
+  abm_global(attendance ~ sum(action)),
 
-    # A = number choosing side 1; the minority side is the one with fewer
-    abm_global(attendance ~ sum(action)),
+  # every strategy is scored on what it *would* have predicted
+  abm_rules(score ~ {
+    winner <- as.integer(attendance < n() / 2)
+    lapply(seq_along(score),
+           function(i) score[[i]] +
+             ifelse(strategies[[i]][history, ] == winner, 1, -1))
+  }),
 
-    # every strategy is scored on what it *would* have predicted
-    abm_rules(score ~ {
-      winner <- as.integer(attendance < n() / 2)
-      lapply(seq_along(score),
-             function(i) score[[i]] +
-               ifelse(strategies[[i]][history, ] == winner, 1, -1))
-    }),
-
-    # the shared memory: the last m winning sides, as a base-2 index
-    abm_global(history ~ (bitwAnd(history - 1L, 2L^(m - 1) - 1L) * 2L +
-                          as.integer(attendance < n() / 2)) + 1L)
-  )
-
-  g <- abm_run(mg, go, ticks = ticks, seed = seed)$model
-  # A(t) is the sum of +/-1 actions, so it is 2 * (count on side 1) - N.
-  # That normalisation is what makes random play sit at sigma^2/N = 1.
-  a <- 2 * g$attendance[g$tick > ticks / 2] - n
-  stats::var(a) / n
-}
+  # the shared memory: the last m winning sides, as a base-2 index
+  abm_global(history ~ (bitwAnd(history - 1L, 2L^(m - 1) - 1L) * 2L +
+                        as.integer(attendance < n() / 2)) + 1L)
+)
 
 if (sys.nframe() == 0L) {
   n <- 101
+  ticks <- 2000
+  ms <- c(2L, 3L, 4L, 5L, 6L, 8L, 10L)
+  res <- abm_run(mg, go, ticks = ticks, seed = 1,
+                 params = list(m = ms), record = "globals")$model
   cat(sprintf("%4s %8s %12s  %s\n", "m", "alpha", "sigma^2/N", ""))
-  sweep <- do.call(rbind, lapply(c(2, 3, 4, 5, 6, 8, 10), function(m) {
-    v <- minority_game(n = n, m = m, seed = 1)
+  sweep <- do.call(rbind, lapply(ms, function(m) {
+    g <- res[res$m == m, ]
+    # A(t) is the sum of +/-1 actions, so it is 2 * (count on side 1) - N.
+    # That normalisation is what makes random play sit at sigma^2/N = 1.
+    a_ser <- 2 * g$attendance[g$tick > ticks / 2] - n
+    v <- stats::var(a_ser) / n
     a <- 2^m / n
     cat(sprintf("%4d %8.3f %12.2f  %s\n", m, a, v,
                 strrep("#", max(1, round(min(v, 12) * 3)))))

@@ -185,49 +185,130 @@ impl Lanes {
             i += 4;
         }
     }
+    /// Uniform integers in `0..n` (`n >= 1`) as `u32`, unbiased (32-bit Lemire
+    /// multiply-shift with rejection, two draws per 64-bit word).
+    pub fn fill_index_u32(&mut self, out: &mut [u32], n: u32) {
+        if n <= 1 {
+            out.fill(0);
+            return;
+        }
+        let n64 = u64::from(n);
+        let floor = n.wrapping_neg() % n;
+        let one = |lanes: &mut Lanes, l: usize, x: u32| -> u32 {
+            let mut m = u64::from(x) * n64;
+            if (m as u32) < n && (m as u32) < floor {
+                let mut g = lanes.lane(l);
+                while (m as u32) < floor {
+                    m = u64::from(g.next_u64() as u32) * n64;
+                }
+                lanes.set_lane(l, g);
+            }
+            (m >> 32) as u32
+        };
+        let mut i = 0;
+        let len = out.len();
+        while i + 8 <= len {
+            let r = self.step();
+            for l in 0..4 {
+                let w = r[l];
+                out[i + 2 * l] = one(self, l, w as u32);
+                out[i + 2 * l + 1] = one(self, l, (w >> 32) as u32);
+            }
+            i += 8;
+        }
+        if i < len {
+            let r = self.step();
+            let mut k = 0;
+            while i < len {
+                let l = k >> 1;
+                let w = if k & 1 == 0 {
+                    r[l] as u32
+                } else {
+                    (r[l] >> 32) as u32
+                };
+                out[i] = one(self, l, w);
+                i += 1;
+                k += 1;
+            }
+        }
+    }
 }
 
-/// `sample(x)` in place from the fast generator: the draws of `sample_int` without
-/// replacement, but each swap takes one 32-bit half of a buffered four-lane block
-/// (Lemire's multiply-shift with rejection, unbiased). Short slices and lengths
-/// beyond 32 bits use the single generator.
+/// `sample(x)` in place from the fast generator: unbiased Fisher-Yates shuffle using
+/// 32-bit halves of buffered four-lane xoshiro blocks (Lemire's multiply-shift with
+/// rejection). Short slices and lengths beyond 32 bits use the single generator.
 pub fn shuffle(g: &mut Xoshiro, x: &mut [i32]) {
+    if x.len() <= 1 {
+        return;
+    }
     if x.len() < LANES_MIN || x.len() as u64 >= 1 << 32 {
-        for k in (1..=x.len()).rev() {
+        for k in (2..=x.len()).rev() {
             x.swap(g.index(k as u64) as usize, k - 1);
         }
-        x.reverse();
         return;
     }
     const BLOCK: usize = 256;
     let mut lanes = g.lanes();
     let mut buf = [0u64; BLOCK];
-    let mut pos = 2 * BLOCK;
-    let mut half = || {
-        if pos == 2 * BLOCK {
+    let mut idx = BLOCK;
+    let mut next_u64 = || -> u64 {
+        if idx == BLOCK {
             lanes.fill_u64(&mut buf);
-            pos = 0;
+            idx = 0;
         }
-        let w = buf[pos >> 1];
-        let h = if pos & 1 == 0 {
-            w as u32
-        } else {
-            (w >> 32) as u32
-        };
-        pos += 1;
-        h
+        let w = buf[idx];
+        idx += 1;
+        w
     };
-    for k in (1..=x.len() as u32).rev() {
-        let mut m = u64::from(half()) * u64::from(k);
-        if (m as u32) < k {
+    let mut extra = 0u32;
+    let mut has_extra = false;
+    let mut k = x.len() as u32;
+    while k >= 3 {
+        let w = next_u64();
+        // first swap for k using low 32 bits
+        let mut m1 = u64::from(w as u32) * u64::from(k);
+        if (m1 as u32) < k {
             let floor = k.wrapping_neg() % k;
-            while (m as u32) < floor {
-                m = u64::from(half()) * u64::from(k);
+            while (m1 as u32) < floor {
+                let h = if has_extra {
+                    has_extra = false;
+                    extra
+                } else {
+                    let nw = next_u64();
+                    extra = (nw >> 32) as u32;
+                    has_extra = true;
+                    nw as u32
+                };
+                m1 = u64::from(h) * u64::from(k);
             }
         }
-        x.swap((m >> 32) as usize, k as usize - 1);
+        x.swap((m1 >> 32) as usize, (k - 1) as usize);
+        k -= 1;
+        // second swap for k using high 32 bits
+        let mut m2 = u64::from((w >> 32) as u32) * u64::from(k);
+        if (m2 as u32) < k {
+            let floor = k.wrapping_neg() % k;
+            while (m2 as u32) < floor {
+                let h = if has_extra {
+                    has_extra = false;
+                    extra
+                } else {
+                    let nw = next_u64();
+                    extra = (nw >> 32) as u32;
+                    has_extra = true;
+                    nw as u32
+                };
+                m2 = u64::from(h) * u64::from(k);
+            }
+        }
+        x.swap((m2 >> 32) as usize, (k - 1) as usize);
+        k -= 1;
     }
-    x.reverse();
+    if k == 2 {
+        let w = if has_extra { extra } else { next_u64() as u32 };
+        // 2 divides 2^32, so no rejection is possible
+        x.swap((w >> 31) as usize, 1);
+    }
 }
 
 #[cfg(test)]
@@ -353,5 +434,26 @@ mod tests {
             (x, g.next_u64())
         };
         assert!(run() == run());
+    }
+
+    #[test]
+    fn lanes_index_u32_is_deterministic_and_uniform() {
+        let mut g1 = Xoshiro::seeded(13, 14);
+        let mut g2 = Xoshiro::seeded(13, 14);
+        let (mut a, mut b) = (vec![0u32; 100_005], vec![0u32; 100_005]);
+        g1.lanes().fill_index_u32(&mut a, 10);
+        g2.lanes().fill_index_u32(&mut b, 10);
+        assert_eq!(a, b);
+        let mut seen = [0u32; 10];
+        for &k in &a {
+            assert!(k < 10);
+            seen[k as usize] += 1;
+        }
+        let e = a.len() as f64 / 10.0;
+        let chi: f64 = seen.iter().map(|&c| (c as f64 - e).powi(2) / e).sum();
+        assert!(chi < 27.9, "chi2 {chi} {seen:?}");
+        let mut one = vec![9u32; 11];
+        g1.lanes().fill_index_u32(&mut one, 1);
+        assert!(one.iter().all(|&k| k == 0));
     }
 }

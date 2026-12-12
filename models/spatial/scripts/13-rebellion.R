@@ -15,50 +15,50 @@
 
 library(tidyABM)
 
-run_one <- function(legitimacy, w = 22, ticks = 200, seed = 1, record = "globals") {
-  rebel <- abm_setup(
-    agents = list(
-      patches = abm_agents(z = 0),
-      people  = abm_agents(n = round(w * w * 0.70), risk = ~runif(n),
-                           hardship = ~runif(n), active = FALSE, jail = 0L),
-      cops    = abm_agents(n = round(w * w * 0.04))),
-    space = abm_space(type = "grid", dims = c(w, w), on = "patches",
-                      torus = TRUE),
-    globals = list(legitimacy = legitimacy, threshold = 0.1,
-                   vision = 3, max_jail = 30),
-    seed = seed)
+rebel <- abm_setup(
+  agents = list(
+    patches = abm_agents(z = 0),
+    people  = abm_agents(n = round(22 * 22 * 0.70), risk = ~runif(n),
+                         hardship = ~runif(n), active = FALSE, jail = 0L),
+    cops    = abm_agents(n = round(22 * 22 * 0.04))),
+  space = abm_space(type = "grid", dims = c(22, 22), on = "patches",
+                    torus = TRUE),
+  globals = list(legitimacy = 0.82, threshold = 0.1,
+                 vision = 3, max_jail = 30),
+  seed = 1)
 
-  go <- abm_go(
-    abm_move(to = "random_empty_neighbour",
-             who = c("people", "cops"),
-             when = .group == "cops" | jail == 0L),
-    abm_neighbours(
-      C ~ sum(.group == "cops"),
-      A ~ 1 + sum(.group == "people" & active),
-      within = .group != "patches" & .id != own_.id & .dist <= vision),
-    abm_rules(active ~ jail == 0L &
-        (hardship * (1 - legitimacy) - risk * (1 - exp(-2.3 * C / A)) > threshold)),
-    abm_match(
-      pair = "one_of", eligible = .group == "cops",
-      among = .group == "people" & active,
-      abm_tell(active ~ FALSE, jail ~ sample.int(max_jail, 1L), to = .partner,
-               when = .group == "cops" & !is.na(.partner))
-    ),
-    abm_rules(jail ~ pmax(0L, jail - 1L)))
-
-  abm_run(rebel, go, ticks = ticks, seed = seed, record = record, progress = FALSE,
-          measures = list(n_active = ~sum(active, na.rm = TRUE),
-                          n_jail   = ~sum(jail > 0, na.rm = TRUE)))
-}
-series <- function(r) r$model[-1, ]
+go <- abm_go(
+  abm_move(to = "random_empty_neighbour",
+           who = c("people", "cops"),
+           when = .group == "cops" | jail == 0L),
+  abm_neighbours(
+    C ~ sum(.group == "cops"),
+    A ~ 1 + sum(.group == "people" & active),
+    within = .group != "patches" & .id != own_.id & .dist <= vision),
+  abm_rules(active ~ jail == 0L &
+      (hardship * (1 - legitimacy) - risk * (1 - exp(-2.3 * C / A)) > threshold)),
+  abm_match(
+    pair = "one_of", eligible = .group == "cops",
+    among = .group == "people" & active,
+    abm_tell(active ~ FALSE, jail ~ sample.int(max_jail, 1L), to = .partner,
+             when = .group == "cops" & !is.na(.partner))
+  ),
+  abm_rules(jail ~ pmax(0L, jail - 1L)))
 
 cat("22x22 torus, 339 people, 19 cops, 200 ticks\n\n")
+sweep <- abm_run(rebel, go, ticks = 200,
+                 params = list(legitimacy = c(0.88, 0.82, 0.70)),
+                 seed = 1, record = "globals", progress = FALSE,
+                 measures = list(n_active = ~sum(active, na.rm = TRUE),
+                                 n_jail   = ~sum(jail > 0, na.rm = TRUE)))
+# the middle regime keeps every frame, for the lattice figure and the viewer
+r82 <- abm_run(rebel, go, ticks = 200, seed = 1, progress = FALSE,
+               measures = list(n_active = ~sum(active, na.rm = TRUE),
+                               n_jail   = ~sum(jail > 0, na.rm = TRUE)))
+
 traces <- list()
 for (leg in c(0.88, 0.82, 0.70)) {
-  # the middle regime keeps every frame, for the lattice figure and the viewer
-  r <- run_one(leg, record = if (leg == 0.82) "all" else "globals")
-  if (leg == 0.82) r82 <- r
-  g <- series(r)
+  g <- sweep$model[sweep$model$legitimacy == leg & sweep$model$tick > 0, ]
   traces[[length(traces) + 1]] <- data.frame(
     legitimacy = sprintf("legitimacy %.2f", leg),
     tick = g$tick, active = g$n_active)
@@ -109,7 +109,7 @@ ggsave(fig_file("13-rebellion.png"), p, width = 7, height = 5, dpi = 150,
 # rebelling, or one in jail. The patches carry nothing, so they stay grey.
 status_colours <- c(quiet = "#009E73", active = "#D55E00", jailed = "grey45",
                     cop = pal[1])
-g82 <- series(r82)
+g82 <- r82$model[-1, ]
 settled <- g82[g82$tick > 10, ]                # past the opening flare
 peak <- settled$tick[which.max(settled$n_active)]
 burst_ticks <- c(peak - 1, peak, peak + 1, peak + 5, peak + 20)

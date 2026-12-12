@@ -9,53 +9,54 @@
 # draws, in both conditions.
 library(tidyABM)
 
-run_one <- function(local = TRUE, seed = 1, ticks = 400) {
-  pop <- abm_setup(
-    agents  = abm_agents(n = 400,
-                         tag      = ~sample(c("red", "blue"), n, replace = TRUE),
-                         coop_in  = ~sample(c(TRUE, FALSE), n, replace = TRUE),
-                         coop_out = ~sample(c(TRUE, FALSE), n, replace = TRUE),
-                         ptr      = ~base_ptr),
-    network = abm_network(type = "random", degree = 4),
-    globals = list(cost = 0.01, benefit = 0.03, base_ptr = 0.12,
-                   death_rate = 0.10, capacity = 800),
-    seed    = seed)
+pop <- abm_setup(
+  agents  = abm_agents(n = 400,
+                       tag      = ~sample(c("red", "blue"), n, replace = TRUE),
+                       coop_in  = ~sample(c(TRUE, FALSE), n, replace = TRUE),
+                       coop_out = ~sample(c(TRUE, FALSE), n, replace = TRUE),
+                       ptr      = ~base_ptr),
+  network = abm_network(type = "regular", degree = 4),
+  globals = list(cost = 0.01, benefit = 0.03, base_ptr = 0.12,
+                 death_rate = 0.10, capacity = 800))
 
-  go <- abm_go(
-    abm_match(pair = "network"),
+ethno_steps <- function(attach) list(
+  abm_match(pair = "network",
     abm_rules(give ~ if_else(partner_tag == tag, coop_in, coop_out)),
-    abm_rules(ptr ~ base_ptr - cost * give + benefit * partner_give),
-    # the only difference between the two conditions: where a newborn is put
-    abm_birth(when = runif(n()) < ptr, links = 4,
-              attach = if (local) "parent" else "neighbour"),
-    abm_death(when = runif(n()) <
-                death_rate + 0.25 * pmax(0, (n() - capacity) / capacity)),
-    # immigrants with random traits
-    abm_birth(n = 8, links = 4, attach = "neighbour", inherit = list(
-      tag      ~ sample(c("red", "blue"), n(), replace = TRUE),
-      coop_in  ~ sample(c(TRUE, FALSE),   n(), replace = TRUE),
-      coop_out ~ sample(c(TRUE, FALSE),   n(), replace = TRUE)))
-  )
-  abm_run(pop, go, ticks = ticks, seed = seed)
-}
+    abm_rules(ptr ~ base_ptr - cost * give + benefit * partner_give)),
+  # the only difference between the two conditions: where a newborn is put
+  abm_birth(when = runif(n()) < ptr, links = 4, attach = attach),
+  abm_death(when = runif(n()) <
+              death_rate + 0.25 * pmax(0, (n() - capacity) / capacity)),
+  # immigrants with random traits
+  abm_birth(n = 8, links = 4, attach = "neighbour", inherit = list(
+    tag      ~ sample(c("red", "blue"), n(), replace = TRUE),
+    coop_in  ~ sample(c(TRUE, FALSE),   n(), replace = TRUE),
+    coop_out ~ sample(c(TRUE, FALSE),   n(), replace = TRUE)))
+)
+
+go_mixed <- abm_go(ethno_steps("neighbour"))
+go_local <- abm_go(ethno_steps("parent"))
 
 label <- function(ci, co) ifelse(ci & co, "altruist",
                           ifelse(ci & !co, "ethnocentric",
                           ifelse(!ci & co, "traitor", "egoist")))
-kinds <- c("ethnocentric", "altruist", "egoist", "traitor")
 
-shares_at <- function(r, t) {
-  d <- r[r$tick == t, ]
-  k <- label(d$coop_in, d$coop_out)
-  vapply(kinds, function(x) mean(k == x), numeric(1))
+res_mixed <- abm_run(pop, go_mixed, ticks = 400, seed = 1, reps = 5, record = "final")
+res_local <- abm_run(pop, go_local, ticks = 400, seed = 1, reps = 5, record = "final")
+
+kinds <- c("ethnocentric", "altruist", "egoist", "traitor")
+shares_of <- function(df) {
+  s <- vapply(split(df, df$.rep), function(d) {
+    k <- label(d$coop_in, d$coop_out)
+    vapply(kinds, function(x) mean(k == x), numeric(1))
+  }, numeric(4))
+  rowMeans(s)
 }
 
 cat("400 agents, 4-regular network, 400 ticks, five population draws\n\n")
-tab <- do.call(rbind, lapply(c(FALSE, TRUE), function(loc) {
-  s <- vapply(1:5, function(sd) shares_at(run_one(loc, sd)$agents, 400), numeric(4))
-  data.frame(condition = if (loc) "local" else "well mixed",
-             t(rowMeans(s)))
-}))
+tab <- rbind(
+  data.frame(condition = "well mixed", t(shares_of(res_mixed$agents))),
+  data.frame(condition = "local",      t(shares_of(res_local$agents))))
 cat(sprintf("%-12s %14s %10s %8s %9s\n", "", kinds[1], kinds[2], kinds[3],
             kinds[4]))
 for (i in 1:2) {
@@ -67,7 +68,7 @@ cat(sprintf("\nlocal reproduction takes egoism from %.2f to %.2f\n",
             tab$egoist[1], tab$egoist[2]))
 
 # the network the run is actually on, which is what `links = 4` is for
-r <- run_one(TRUE, 1)
+r <- abm_run(pop, go_local, ticks = 400, seed = 1, record = "final")
 e <- abm_edges(r)
 last <- r$agents[r$agents$tick == 400, ]
 deg <- table(factor(c(e$from, e$to), levels = last$.id))

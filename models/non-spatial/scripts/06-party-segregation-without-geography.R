@@ -9,39 +9,43 @@
 # n = 200 the 0.05 tolerance is never binding and the model is a no-op.
 library(tidyABM)
 
-party_run <- function(n, ticks = 100, seed = 6) {
-  m <- abm_setup(agents = abm_agents(n = n, opinion = ~runif(n, 0, 1)))
-  go <- abm_go(
-    abm_match(pair = "nearest", coords = opinion),
-    abm_rules(opinion ~ if_else(.cost > 0.05, runif(1), opinion))
-  )
-  abm_run(m, go, ticks = ticks, seed = seed)
-}
-
 # nearest-neighbour gap for each agent, and the clumps a 0.05 cut leaves
 nn_gap  <- function(o) { o <- sort(o); pmin(c(Inf, diff(o)), c(diff(o), Inf)) }
 n_clump <- function(o) sum(diff(sort(o)) > 0.05) + 1
 
-result <- party_run(200)
+party <- abm_setup(
+  agents  = abm_agents(n = N, opinion = ~runif(n, 0, 1)),
+  globals = list(N = 200)
+)
+
+go <- abm_go(
+  abm_match(pair = "nearest", coords = opinion,
+            abm_rules(opinion ~ if_else(.cost > 0.05, runif(1), opinion)))
+)
+
+res <- abm_run(party, go, ticks = 100, seed = 6,
+               params = list(N = c(10, 20, 40, 80, 200)),
+               measures = list(clumps   = ~n_clump(opinion),
+                               mean_gap = ~mean(nn_gap(opinion)),
+                               settled  = ~mean(nn_gap(opinion) <= 0.05)),
+               record = "globals")
+
+m200 <- res$model[res$model$N == 200, ]
 cat("The page's run: 200 agents, tolerance 0.05, 100 ticks\n\n")
 cat(sprintf("%-6s %9s %10s %12s\n", "tick", "clumps", "mean gap", "settled"))
 for (t in c(0, 1, 10, 100)) {
-  o <- result$agents$opinion[result$agents$tick == t]
-  cat(sprintf("%-6d %9d %10.4f %12.2f\n", t, n_clump(o), mean(nn_gap(o)),
-              mean(nn_gap(o) <= 0.05)))
+  r <- m200[m200$tick == t, ]
+  cat(sprintf("%-6d %9d %10.4f %12.2f\n", t, r$clumps, r$mean_gap, r$settled))
 }
 cat("\nNothing moves. 200 agents on the unit interval sit 0.003 apart on\n")
 cat("average, so every agent is already inside its neighbour's tolerance and\n")
 cat("the jump rule never fires. The mechanism needs a sparse population.\n\n")
 
-sweep <- do.call(rbind, lapply(c(10, 20, 40, 80, 200), function(n) {
-  r  <- party_run(n)
-  o0 <- r$agents$opinion[r$agents$tick == 0]; o1 <- r$agents$opinion[r$agents$tick == 100]
-  data.frame(n = n,
-             clumps_0 = n_clump(o0), clumps_100 = n_clump(o1),
-             settled_0 = mean(nn_gap(o0) <= 0.05),
-             settled_100 = mean(nn_gap(o1) <= 0.05))
-}))
+m0 <- res$model[res$model$tick == 0, ]
+m1 <- res$model[res$model$tick == 100, ]
+sweep <- data.frame(
+  n = m0$N, clumps_0 = m0$clumps, clumps_100 = m1$clumps,
+  settled_0 = m0$settled, settled_100 = m1$settled)
 cat("Population sweep, 100 ticks each\n\n")
 cat(sprintf("%-6s %9s %9s %11s %11s\n", "n", "clumps 0", "clumps", "settled 0",
             "settled"))

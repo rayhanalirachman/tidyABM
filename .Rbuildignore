@@ -20,3 +20,4 @@
 ^tools/vendor\.sh$
 ^src/rust/deny\.toml$
 ^Rplots\.pdf$
+^BEST_PRACTICES\.md$

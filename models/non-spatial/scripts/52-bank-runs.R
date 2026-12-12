@@ -2,37 +2,33 @@
 #     (Diamond & Dybvig 1983, J. Polit. Econ. 91: 401-419)
 library(tidyABM)
 
-bankrun <- function(n = 1000, days = 200, impatient = 0.1, r1 = 1.2,
-                    liquid = 0.5, memory = 0.9, ordered = TRUE, seed = 1) {
-  m <- abm_setup(
-    agents = abm_agents(n = n, pos = ~sample(n), theta = ~runif(n),
-                        belief = 0, ran = FALSE, paid = 0, dry = FALSE),
-    globals = list(till = liquid * n),
-    seed = seed
-  )
-  serve <- if (ordered) {
-    abm_sequential(
-      ran    ~ runif(1) < impatient | belief > theta,
-      paid   ~ if_else(ran, pmin(r1, till), 0),
-      till   ~ till - paid,
-      dry    ~ till < r1,
-      belief ~ memory * belief + (1 - memory) * as.numeric(dry),
-      .order = pos)
-  } else {
-    abm_sequential(
-      ran    ~ runif(1) < impatient | belief > theta,
-      paid   ~ if_else(ran, pmin(r1, till), 0),
-      till   ~ till - paid,
-      dry    ~ till < r1,
-      belief ~ memory * belief + (1 - memory) * as.numeric(dry))
-  }
-  go <- abm_go(
-    abm_global(till ~ liquid * n()),
-    serve
-  )
-  abm_run(m, go, ticks = days, seed = seed,
-          measures = list(empty = ~mean(ran)))
-}
+bank <- abm_setup(
+  agents  = abm_agents(n = 200, pos = ~sample(n), theta = ~runif(n),
+                       belief = 0, ran = FALSE, paid = 0, dry = FALSE),
+  globals = list(till = 100, impatient = 0.30, r1 = 1.2, liquid = 0.5,
+                 memory = 0.8)
+)
+
+go_queue <- abm_go(
+  abm_global(till ~ liquid * n()),
+  abm_sequential(
+    ran    ~ runif(1) < impatient | belief > theta,
+    paid   ~ if_else(ran, pmin(r1, till), 0),
+    till   ~ till - paid,
+    dry    ~ till < r1,
+    belief ~ memory * belief + (1 - memory) * as.numeric(dry),
+    .order = pos)
+)
+
+go_shuffled <- abm_go(
+  abm_global(till ~ liquid * n()),
+  abm_sequential(
+    ran    ~ runif(1) < impatient | belief > theta,
+    paid   ~ if_else(ran, pmin(r1, till), 0),
+    till   ~ till - paid,
+    dry    ~ till < r1,
+    belief ~ memory * belief + (1 - memory) * as.numeric(dry))
+)
 
 if (sys.nframe() == 0L) {
   # takes the impatient-shock levels as command-line arguments, so the sweep
@@ -44,22 +40,32 @@ if (sys.nframe() == 0L) {
   cat("withdrawal rate\n\n")
   cat(sprintf("%-9s %6s %9s %8s %8s %8s %8s\n", "order", "shock", "run rate",
               "front", "2nd", "3rd", "back"))
+  qs <- list(
+    all = ~mean(ran),
+    q1  = ~mean(ran[pos <= 50L]),
+    q2  = ~mean(ran[pos >  50L & pos <= 100L]),
+    q3  = ~mean(ran[pos > 100L & pos <= 150L]),
+    q4  = ~mean(ran[pos > 150L]))
+  res_q <- abm_run(bank, go_queue,    ticks = 50, seed = 1,
+                   params = list(impatient = shocks), measures = qs,
+                   record = "globals")$model
+  res_s <- abm_run(bank, go_shuffled, ticks = 50, seed = 1,
+                   params = list(impatient = shocks), measures = qs,
+                   record = "globals")$model
   sweep <- list()
   for (t in shocks) {
     for (ord in c(TRUE, FALSE)) {
-      r <- bankrun(n = 200, days = 50, impatient = t, memory = 0.8,
-                   ordered = ord, seed = 1)
-      f <- r$agents[r$agents$tick > 30, ]
-      q <- cut(f$pos, stats::quantile(f$pos, 0:4 / 4), include.lowest = TRUE)
-      o <- tapply(f$ran, q, mean)
+      res <- if (ord) res_q else res_s
+      f <- res[res$impatient == t & res$tick > 30, ]
+      o <- c(mean(f$q1), mean(f$q2), mean(f$q3), mean(f$q4))
       cat(sprintf("%-9s %6.2f %9.3f %8.3f %8.3f %8.3f %8.3f\n",
-                  if (ord) "queue" else "shuffled", t, mean(f$ran),
+                  if (ord) "queue" else "shuffled", t, mean(f$all),
                   o[1], o[2], o[3], o[4]))
       sweep[[length(sweep) + 1]] <- data.frame(
         order = if (ord) "queue" else "shuffled", shock = t,
         quartile = factor(c("front", "2nd", "3rd", "back"),
                           levels = c("front", "2nd", "3rd", "back")),
-        run_rate = as.numeric(o))
+        run_rate = o)
     }
   }
   sweep <- do.call(rbind, sweep)

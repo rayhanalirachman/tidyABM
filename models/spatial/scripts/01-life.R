@@ -51,12 +51,14 @@ cat(sprintf("  velocity: (%+.2f, %+.2f) per tick -- one cell diagonally per 4\n"
 # One run per seed, kept for the figures too: measures are recorded every
 # tick whatever `record =` says; seed 1 keeps every 50th frame for the strip,
 # the others only their last.
+soup_world <- abm_setup(
+  agents = abm_agents(alive = ~runif(n) < 0.10),
+  space  = abm_space(type = "grid", dims = c(100, 100)))
+
 cat("\nRandom soup, 100x100 torus, density 0.10 at t = 0\n")
 soups <- lapply(1:3, function(s) {
-  m <- abm_setup(agents = abm_agents(alive = ~runif(n) < 0.10),
-                 space  = abm_space(type = "grid", dims = c(100, 100)),
-                 seed = s)
-  abm_run(m, life_go, ticks = 1500, seed = s, record = if (s == 1) 50 else "final",
+  abm_run(soup_world, life_go, ticks = 1500, seed = s,
+          record = if (s == 1) 50 else "final",
           progress = FALSE,
           measures = list(density = ~mean(alive)))
 })

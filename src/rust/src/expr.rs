@@ -59,6 +59,8 @@ struct CondEntry {
     target: usize,
     key: u128,
     prog: Option<FusedProg>,
+    /// fast-RNG gated conditional-update program (`gate & (runif(n()) <op> p)`)
+    gated: Option<FusedProg>,
     /// calls left on the whole-column path after a dense change
     skip: u32,
 }
@@ -101,6 +103,12 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
     };
     let boxed = |i: usize| arg(i).map(Box::new);
     let bin = |b: Bin| -> savvy::Result<Node> { Ok(Node::Bin(b, boxed(1)?, boxed(2)?)) };
+    let slot = |i: usize| -> savvy::Result<usize> {
+        let k = l.get_by_index(i).ok_or_else(|| bad("slot index"))?.0;
+        let k = store::numbers_of::<i32>(k, rapi::INTSXP)?.ok_or_else(|| bad("slot index"))?;
+        let v = k.first().copied().ok_or_else(|| bad("empty slot index"))?;
+        usize::try_from(v).map_err(|_| bad("negative slot index"))
+    };
     Ok(match op.as_str() {
         "const" => {
             let v = l
@@ -131,7 +139,13 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
         }
         "n" => Node::N,
         "runif" => Node::Runif,
-        "neg" => Node::Unary(Un::Neg, boxed(1)?),
+        "neg" => match arg(1)? {
+            Node::Const(Konst::Dbl(x)) => Node::Const(Konst::Dbl(-x)),
+            Node::Const(Konst::Int(x)) if x != tidyabm_core::sample::NA_INT => {
+                Node::Const(Konst::Int(-x))
+            }
+            other => Node::Unary(Un::Neg, Box::new(other)),
+        },
         "!" => Node::Unary(Un::Not, boxed(1)?),
         "is.na" => Node::Unary(Un::IsNa, boxed(1)?),
         "is.finite" => Node::Unary(Un::IsFinite, boxed(1)?),
@@ -298,7 +312,29 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
         "runif_ab" => Node::Rand(false, boxed(1)?, boxed(2)?),
         "rnorm_ab" => Node::Rand(true, boxed(1)?, boxed(2)?),
         "[" => Node::Index(boxed(1)?, boxed(2)?),
-        "if" => Node::If(boxed(1)?, boxed(2)?, boxed(3)?),
+        "[[" => Node::Elem(boxed(1)?, boxed(2)?),
+        "&&" => Node::ShortLogic(true, boxed(1)?, boxed(2)?),
+        "||" => Node::ShortLogic(false, boxed(1)?, boxed(2)?),
+        "block" => {
+            let stmts = l.get_by_index(1).ok_or_else(|| bad("block stmts"))?;
+            let stmts = ListSexp::try_from(stmts).map_err(|_| bad("block stmts"))?;
+            let mut out = Vec::with_capacity(stmts.len());
+            for s in stmts.values_iter() {
+                out.push(decode(s.0)?);
+            }
+            Node::Block(out)
+        }
+        "let" => Node::Let(slot(1)?, boxed(2)?),
+        "local" => Node::Local(slot(1)?),
+        "set_local_elem" => Node::SetLocalElem(slot(1)?, boxed(2)?, boxed(3)?),
+        "set_local_idx" => Node::SetLocalIdx(slot(1)?, boxed(2)?, boxed(3)?),
+        "if" => {
+            let el = match l.get_by_index(3) {
+                Some(s) if !s.is_null() => Some(Box::new(decode(s.0)?)),
+                _ => None,
+            };
+            Node::If(boxed(1)?, boxed(2)?, el)
+        }
         "runif_ab1" => Node::Draw1(false, boxed(1)?, boxed(2)?),
         "rnorm_ab1" => Node::Draw1(true, boxed(1)?, boxed(2)?),
         "as_int" => Node::Cast(true, boxed(1)?),
@@ -460,7 +496,7 @@ fn draws(n: &Node) -> bool {
         | Node::SampleInt(..)
         | Node::RDist(..)
         | Node::RankRandom(..) => true,
-        Node::Const(_) | Node::Input(_) | Node::N | Node::ConstVec(_) => false,
+        Node::Const(_) | Node::Input(_) | Node::N | Node::ConstVec(_) | Node::Local(_) => false,
         Node::Unary(_, x)
         | Node::Libm(_, x)
         | Node::Reduce(_, x)
@@ -470,15 +506,24 @@ fn draws(n: &Node) -> bool {
         | Node::AnyAll(_, _, x)
         | Node::SeqLen(x)
         | Node::SeqAlong(x)
-        | Node::Length(x) => draws(x),
-        Node::Bin(_, a, b) | Node::In(a, b) | Node::Index(a, b) => draws(a) || draws(b),
-        Node::Fun(_, a) | Node::Coalesce(a) | Node::Extreme(_, _, a) | Node::Vec1(_, a) => {
-            a.iter().any(draws)
+        | Node::Length(x)
+        | Node::Let(_, x) => draws(x),
+        Node::Bin(_, a, b)
+        | Node::In(a, b)
+        | Node::Index(a, b)
+        | Node::Elem(a, b)
+        | Node::ShortLogic(_, a, b)
+        | Node::SetLocalElem(_, a, b)
+        | Node::SetLocalIdx(_, a, b) => draws(a) || draws(b),
+        Node::Fun(_, a)
+        | Node::Coalesce(a)
+        | Node::Extreme(_, _, a)
+        | Node::Vec1(_, a)
+        | Node::Block(a) => a.iter().any(draws),
+        Node::IfElse(a, b, c) | Node::Between(a, b, c) | Node::BaseIfElse(a, b, c) => {
+            draws(a) || draws(b) || draws(c)
         }
-        Node::IfElse(a, b, c)
-        | Node::If(a, b, c)
-        | Node::Between(a, b, c)
-        | Node::BaseIfElse(a, b, c) => draws(a) || draws(b) || draws(c),
+        Node::If(a, b, c) => draws(a) || draws(b) || c.as_deref().is_some_and(draws),
         Node::CaseWhen(p, d) => {
             p.iter().any(|(c, v)| draws(c) || draws(v)) || d.as_deref().is_some_and(draws)
         }
@@ -490,42 +535,90 @@ fn draws(n: &Node) -> bool {
 /// The number of `Runif` sites of `n` if every node is evaluated element by
 /// element with all children always evaluated (so a whole-vector evaluation with
 /// per-group draws laid out by the caller equals per-group evaluation); `None`
-/// for any other node. Exhaustive on purpose: a new `Node` must be decided here.
-fn runif_sites_of(n: &Node) -> Option<usize> {
+/// for any other node. `solo`: every group is one row, where `runif(1)` is
+/// `runif(n())`. Exhaustive on purpose: a new `Node` must be decided here.
+fn runif_sites_of(n: &Node, solo: bool) -> Option<usize> {
     match n {
         Node::Runif => Some(1),
+        Node::Draw1(false, a, b)
+            if solo
+                && matches!(**a, Node::Const(Konst::Dbl(x)) if x == 0.0)
+                && matches!(**b, Node::Const(Konst::Dbl(x)) if x == 1.0) =>
+        {
+            Some(1)
+        }
         Node::Const(_) | Node::Input(_) | Node::ConstVec(_) => Some(0),
-        Node::Unary(_, x) | Node::Libm(_, x) | Node::Cast(_, x) | Node::Abs(x) => runif_sites_of(x),
-        Node::Bin(_, a, b) => Some(runif_sites_of(a)? + runif_sites_of(b)?),
+        Node::Unary(_, x) | Node::Libm(_, x) | Node::Cast(_, x) | Node::Abs(x) => {
+            runif_sites_of(x, solo)
+        }
+        Node::Bin(_, a, b) => Some(runif_sites_of(a, solo)? + runif_sites_of(b, solo)?),
         Node::IfElse(a, b, c) | Node::Between(a, b, c) => {
-            Some(runif_sites_of(a)? + runif_sites_of(b)? + runif_sites_of(c)?)
+            Some(runif_sites_of(a, solo)? + runif_sites_of(b, solo)? + runif_sites_of(c, solo)?)
         }
         Node::CaseWhen(p, d) => {
             let mut t = 0;
             for (c, v) in p {
-                t += runif_sites_of(c)? + runif_sites_of(v)?;
+                t += runif_sites_of(c, solo)? + runif_sites_of(v, solo)?;
             }
             if let Some(d) = d.as_deref() {
-                t += runif_sites_of(d)?;
+                t += runif_sites_of(d, solo)?;
             }
             Some(t)
         }
         Node::PMinMax(_, a) | Node::Coalesce(a) => {
             let mut t = 0;
             for x in a {
-                t += runif_sites_of(x)?;
+                t += runif_sites_of(x, solo)?;
             }
             Some(t)
+        }
+        Node::Cse(_, _, inner) => runif_sites_of(inner, solo),
+        Node::Fun(f, args) => {
+            use tidyabm_core::calls::Fun;
+            match f {
+                Fun::Pow
+                | Fun::Mod(_)
+                | Fun::Round(_)
+                | Fun::LogBase
+                | Fun::BitwAnd
+                | Fun::MathTwo(_)
+                | Fun::Gamma(_)
+                | Fun::Dist(..) => {
+                    let mut t = 0;
+                    for x in args {
+                        t += runif_sites_of(x, solo)?;
+                    }
+                    Some(t)
+                }
+                _ => None,
+            }
+        }
+        Node::In(a, b) if matches!(**b, Node::Const(_) | Node::ConstVec(_)) => {
+            runif_sites_of(a, solo)
+        }
+        Node::BaseIfElse(a, b, c) => {
+            // `ifelse(a, b, c)` evaluates `b`/`c` only if `any(a)`/`any(!a)`; allow
+            // whole-vector evaluation only when the branches do not draw.
+            if runif_sites_of(b, solo)? != 0 || runif_sites_of(c, solo)? != 0 {
+                return None;
+            }
+            runif_sites_of(a, solo)
         }
         Node::N
         | Node::Reduce(..)
         | Node::ReduceNaRm(..)
-        | Node::Fun(..)
         | Node::In(..)
         | Node::Sample(..)
         | Node::Rand(..)
         | Node::Index(..)
+        | Node::Elem(..)
         | Node::If(..)
+        | Node::Block(..)
+        | Node::Let(..)
+        | Node::Local(..)
+        | Node::SetLocalElem(..)
+        | Node::SetLocalIdx(..)
+        | Node::ShortLogic(..)
         | Node::Draw1(..)
         | Node::Extreme(..)
         | Node::AnyAll(..)
@@ -533,11 +626,9 @@ fn runif_sites_of(n: &Node) -> Option<usize> {
         | Node::SeqAlong(..)
         | Node::Length(..)
         | Node::RankRandom(..)
-        | Node::BaseIfElse(..)
         | Node::SampleInt(..)
         | Node::RDist(..)
-        | Node::Vec1(..)
-        | Node::Cse(..) => None,
+        | Node::Vec1(..) => None,
     }
 }
 
@@ -713,6 +804,10 @@ impl Host for RHost<'_> {
         reduce::prod(x, na_rm)
     }
     fn rand2(&mut self, norm: bool, a: f64, b: f64, n: usize) -> Result<Vec<f64>, Decline> {
+        // a taped `runif(1)`: one draw per one-row group (`runif_sites_of(, solo)`)
+        if let Some(site) = self.tape.pop() {
+            return Ok(site);
+        }
         let Some(r) = self.rng.as_deref_mut() else {
             return Err(Decline("a draw outside the RNG scope"));
         };
@@ -728,6 +823,12 @@ impl Host for RHost<'_> {
         let Some(r) = self.rng.as_deref_mut() else {
             return Err(Decline("a draw outside the RNG scope"));
         };
+        if r.is_fast() && dn >= 1.0 && dn <= f64::from(u32::MAX) && dn.fract() == 0.0 {
+            let mut ibuf = vec![0u32; n];
+            if r.fill_index_u32(&mut ibuf, dn as u32) {
+                return Ok(ibuf.into_iter().map(|u| u as i32 + 1).collect());
+            }
+        }
         let mut v = vec![0.0; n];
         if let Err(e) = r.fill(&mut v, Draw::Index(dn)) {
             self.err = Some(e);
@@ -742,6 +843,14 @@ impl Host for RHost<'_> {
         let Some(r) = self.rng.as_deref_mut() else {
             return Err(Decline("a draw outside the RNG scope"));
         };
+        if (replace || size < 2) && r.is_fast() {
+            if let Ok(cn) = u32::try_from(n) {
+                let mut ibuf = vec![0u32; size];
+                if r.fill_index_u32(&mut ibuf, cn) {
+                    return Ok(ibuf.into_iter().map(|u| u as i32 + 1).collect());
+                }
+            }
+        }
         tidyabm_core::sample::sample_int(r, n, size, replace)
             .map_err(|_| Decline("sample.int() failed"))
     }
@@ -1184,16 +1293,40 @@ impl RxProgram {
                     conds.clear();
                 }
                 let prog = FusedProg::compile_cond(&self.rules[k], target, ins, &*h);
+                let gated = FusedProg::compile_cond_gated(&self.rules[k], target, ins, &*h);
                 conds.push(CondEntry {
                     rule: k,
                     target,
                     key,
                     prog,
+                    gated,
                     skip: 0,
                 });
                 conds.len() - 1
             }
         };
+        // Under fast RNG with no pre-filled tape, prefer the gated program so `runif`
+        // is drawn only for rows where the non-drawing gate condition holds.
+        if h.tape.is_empty() && h.rng.as_ref().is_some_and(|r| r.is_fast()) {
+            if let Some(ref gprog) = conds[at].gated {
+                let mut r_opt = h.rng.take();
+                let eval_res = {
+                    let rng = r_opt.as_mut().expect("fast rng");
+                    let pure_h = RHost {
+                        rng: None,
+                        tape: Vec::new(),
+                        na_real: h.na_real,
+                        na_str: h.na_str,
+                        err: None,
+                    };
+                    gprog.eval_cond_gated(ins, n, &pure_h, || rng.next_unif_fast(), scratch)
+                };
+                h.rng = r_opt;
+                if let Ok(sp) = eval_res {
+                    return CondRun::Done(Ok(sp));
+                }
+            }
+        }
         if conds[at].skip > 0 {
             conds[at].skip -= 1;
             return CondRun::No;
@@ -1221,6 +1354,161 @@ impl RxProgram {
                 CondRun::Tree
             }
         }
+    }
+
+    /// Try evaluating rule `k` (a single conditional update `x ~ if_else(gate & (runif <op> p), new, x)`)
+    /// directly via the gated fast-RNG kernel without pre-allocating a length-`n` uniform tape.
+    /// Returns `Ok(None)` when not eligible or not under fast RNG.
+    pub(crate) fn try_eval_cond_gated_one(
+        &self,
+        k: usize,
+        target: usize,
+        ins: &[Vals<'_>],
+        n: usize,
+    ) -> savvy::Result<Option<Sparse>> {
+        if n < FUSE_MIN_ROWS || !rng::is_fast_active() {
+            return Ok(None);
+        }
+        let Some(key) = FusedProg::key(ins, n) else {
+            return Ok(None);
+        };
+        // SAFETY: reading statics of R's.
+        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
+        let pure_h = RHost {
+            rng: None,
+            tape: Vec::new(),
+            na_real,
+            na_str,
+            err: None,
+        };
+        let Ok(mut fc) = self.fused.try_borrow_mut() else {
+            return Ok(None);
+        };
+        let FusedCache { conds, scratch, .. } = &mut *fc;
+        let at = match conds
+            .iter()
+            .position(|e| e.rule == k && e.target == target && e.key == key)
+        {
+            Some(i) => i,
+            None => {
+                if conds.len() >= 16 {
+                    conds.clear();
+                }
+                let prog = FusedProg::compile_cond(&self.rules[k], target, ins, &pure_h);
+                let gated = FusedProg::compile_cond_gated(&self.rules[k], target, ins, &pure_h);
+                conds.push(CondEntry {
+                    rule: k,
+                    target,
+                    key,
+                    prog,
+                    gated,
+                    skip: 0,
+                });
+                conds.len() - 1
+            }
+        };
+        let Some(ref gprog) = conds[at].gated else {
+            return Ok(None);
+        };
+        rng::with_rng(|r| {
+            if !r.is_fast() {
+                return Ok(None);
+            }
+            Ok(gprog
+                .eval_cond_gated(ins, n, &pure_h, || r.next_unif_fast(), scratch)
+                .ok())
+        })
+    }
+
+    /// Try evaluating a single-rule infallible program directly into a private bare
+    /// `REALSXP` column `dst_sexp` (zero output allocation, zero copy). `target_in`,
+    /// if `Some(tj)`, is the slot in `ins` that currently borrows `dst_sexp`; it is
+    /// temporarily replaced before mutating `dst_sexp` so `&[f64]` and `&mut [f64]`
+    /// never alias. Returns `Ok(true)` if the column was written in place.
+    pub(crate) fn try_eval_into_dbl(
+        &self,
+        ins: &mut [Vals<'_>],
+        target_in: Option<usize>,
+        dst_sexp: SEXP,
+        mask: Option<&[bool]>,
+        n: usize,
+    ) -> savvy::Result<bool> {
+        if self.rules.len() != 1 || self.draws || n < FUSE_MIN_ROWS {
+            return Ok(false);
+        }
+        // SAFETY: reading type tag of protected SEXP `dst_sexp`.
+        if unsafe { rapi::TYPEOF(dst_sexp) } != REALSXP {
+            return Ok(false);
+        }
+        let Some(key) = FusedProg::key(ins, n) else {
+            return Ok(false);
+        };
+        // SAFETY: reading statics of R's.
+        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
+        let pure_h = RHost {
+            rng: None,
+            tape: Vec::new(),
+            na_real,
+            na_str,
+            err: None,
+        };
+        let Ok(mut fc) = self.fused.try_borrow_mut() else {
+            return Ok(false);
+        };
+        let FusedCache {
+            entries, scratch, ..
+        } = &mut *fc;
+        let at = match entries
+            .iter()
+            .position(|e| e.start == 0 && e.end == 1 && !e.writes && e.key == key)
+        {
+            Some(i) => i,
+            None => {
+                if entries.len() >= 16 {
+                    entries.clear();
+                }
+                let prog = FusedProg::compile(&self.rules[0..1], &[None], ins, &pure_h);
+                entries.push(FusedEntry {
+                    start: 0,
+                    end: 1,
+                    writes: false,
+                    key,
+                    prog,
+                });
+                entries.len() - 1
+            }
+        };
+        let Some(ref prog) = entries[at].prog else {
+            return Ok(false);
+        };
+        if !prog.can_write_dbl_in_place() || prog.sites() != 0 {
+            return Ok(false);
+        }
+        // SAFETY: `dst_sexp` is verified private bare `REALSXP` of length `n`, main thread.
+        let dst_ptr = unsafe { rapi::DATAPTR_OR_NULL(dst_sexp) as *mut f64 };
+        if dst_ptr.is_null() {
+            return Ok(false);
+        }
+        // Ensure no other input slot borrows `dst_sexp` (prevents aliasing `&[f64]` / `&mut [f64]`).
+        let aliases_other = ins.iter().enumerate().any(|(j, v)| {
+            Some(j) != target_in
+                && matches!(v, Vals::Dbl(std::borrow::Cow::Borrowed(s)) if std::ptr::eq(s.as_ptr(), dst_ptr))
+        });
+        if aliases_other {
+            return Ok(false);
+        }
+        let saved = target_in
+            .map(|tj| std::mem::replace(&mut ins[tj], Vals::Dbl(std::borrow::Cow::Borrowed(&[]))));
+        // SAFETY: `dst_sexp` is private (unshared in `cur_st`), bare `REALSXP` of length `n`,
+        // and any borrowing slot in `ins` has been swapped out above.
+        let dst_slice = unsafe { std::slice::from_raw_parts_mut(dst_ptr, n) };
+        let ok = prog
+            .eval_into_dbl(ins, target_in, dst_slice, mask, &pure_h, &[], scratch)
+            .is_ok();
+        if let (Some(tj), Some(v)) = (target_in, saved) {
+            ins[tj] = v;
+        }
+        Ok(ok)
     }
 
     /// Every rule over `n` rows of `ins`, as [`RxProgram::compute`] does when no rule
@@ -1340,8 +1628,8 @@ impl RxProgram {
     /// How many `runif(n())` sites rule `k` has, if a whole-vector evaluation with
     /// the sites' draws supplied ([`RxProgram::compute_one_taped`]) equals
     /// evaluating it per group; `None` if it is not of that kind.
-    pub(crate) fn runif_sites(&self, k: usize) -> Option<usize> {
-        self.rules.get(k).and_then(runif_sites_of)
+    pub(crate) fn runif_sites(&self, k: usize, solo: bool) -> Option<usize> {
+        self.rules.get(k).and_then(|r| runif_sites_of(r, solo))
     }
 
     /// Rule `k` over `n` rows with its `runif` sites read from `tape` (one vector

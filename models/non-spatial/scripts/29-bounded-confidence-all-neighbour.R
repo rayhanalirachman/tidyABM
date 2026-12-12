@@ -1,29 +1,29 @@
 library(tidyABM)
 
 # 29. Hegselmann & Krause (2002) bounded confidence, all-neighbour averaging
-hk <- function(eps, n = 500, ticks = 50, seed = 42) {
-  pop <- abm_setup(agents = abm_agents(n = n, opinion = ~runif(n)),
-                   globals = list(eps = eps), seed = seed)
-  # "the mean opinion of everyone within eps of me" is a neighbourhood in
-  # opinion space rather than in a network, which is what `within =` says. The
-  # agent is inside its own -- the condition holds of it -- which is what
-  # Hegselmann and Krause mean by a confidence set.
-  go <- abm_go(
-    abm_neighbours(opinion ~ mean(opinion),
-                   within = abs(opinion - own_opinion) <= eps)
-  )
-  abm_run(pop, go, ticks = ticks)
+pop <- abm_setup(agents  = abm_agents(n = 500, opinion = ~runif(n)),
+                 globals = list(eps = 0.20), seed = 42)
+
+# "the mean opinion of everyone within eps of me" is a neighbourhood in
+# opinion space rather than in a network, which is what `within =` says. The
+# agent is inside its own -- the condition holds of it -- which is what
+# Hegselmann and Krause mean by a confidence set.
+go <- abm_go(
+  abm_neighbours(opinion ~ mean(opinion),
+                 within = abs(opinion - own_opinion) <= eps)
+)
+
+clusters <- function(x, tol = 1e-6) {
+  sum(diff(sort(x)) > tol) + 1L
 }
 
-clusters <- function(res, tol = 1e-6) {
-  x <- sort(res$opinion[res$tick == max(res$tick)])
-  sum(diff(x) > tol) + 1L
-}
+result <- abm_run(pop, go, ticks = 50, seed = 1,
+                  params = list(eps = c(0.30, 0.25, 0.20, 0.15, 0.10, 0.05)),
+                  record = "final")
 
 sweep <- do.call(rbind, lapply(c(0.30, 0.25, 0.20, 0.15, 0.10, 0.05),
   function(eps) {
-    r <- hk(eps)
-    k <- clusters(r$agents)
+    k <- clusters(result$agents$opinion[result$agents$eps == eps])
     cat(sprintf("eps = %.2f  clusters = %d   1/(2*eps) = %.1f\n",
                 eps, k, 1 / (2 * eps)))
     data.frame(eps = eps, clusters = k, predicted = 1 / (2 * eps))

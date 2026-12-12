@@ -2,8 +2,8 @@
 #
 # One seller, two buyers, private limit prices and a public expected price each.
 # `opposite_group` matching forms exactly one pair per tick, so one buyer is
-# always idle -- and the `.scope = "population"` step is what lets the idle one
-# keep bidding itself up while it waits.
+# always idle -- scoping the deal inside `abm_match()` leaves the price update
+# outside it so the idle buyer keeps bidding itself up while it waits.
 library(tidyABM)
 
 market <- abm_setup(agents = list(
@@ -16,13 +16,12 @@ market <- abm_setup(agents = list(
 go <- abm_go(
   abm_rules(transacted ~ FALSE, deal_price ~ NA_real_),
 
-  abm_match(pair = "opposite_group", sides = .group),
-
-  abm_rules(transacted ~ if_else(.group == "seller",
-                                 partner_expected_price >= expected_price,
-                                 expected_price >= partner_expected_price)),
-  abm_rules(deal_price ~ if_else(
-    transacted, (expected_price + partner_expected_price) / 2, NA_real_)),
+  abm_match(pair = "opposite_group", sides = .group,
+    abm_rules(transacted ~ if_else(.group == "seller",
+                                   partner_expected_price >= expected_price,
+                                   expected_price >= partner_expected_price)),
+    abm_rules(deal_price ~ if_else(
+      transacted, (expected_price + partner_expected_price) / 2, NA_real_))),
 
   abm_rules(
     expected_price ~ case_when(
@@ -30,16 +29,15 @@ go <- abm_go(
       .group == "seller" & !transacted ~ pmax(expected_price - 1, limit_price),
       .group == "buyer"  &  transacted ~ expected_price - 1,
       .group == "buyer"  & !transacted ~ pmin(expected_price + 1, limit_price)
-    ),
-    .scope = "population"
+    )
   )
 )
 
-result <- abm_run(market, go, ticks = 50, seed = 123)
+result <- abm_run(market, go, ticks = 50, seed = 123, record = "globals",
+                  measures = list(deal_price     = ~deal_price[.group == "seller"],
+                                  expected_price = ~expected_price[.group == "seller"]))
 
-sell <- result$agents[result$agents$.group == "seller", c("tick", "deal_price",
-                                            "expected_price", "transacted")]
-sell <- sell[order(sell$tick), ]
+sell <- result$model[order(result$model$tick), ]
 
 cat("1 seller (limit 20), 2 buyers (limits 40 and 35), 50 ticks\n\n")
 cat(sprintf("%-6s %12s %14s\n", "tick", "deal price", "seller ask"))

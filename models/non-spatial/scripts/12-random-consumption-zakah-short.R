@@ -8,6 +8,11 @@
 # The corrected version is model 16.
 library(tidyABM)
 
+gini <- function(x) {
+  x <- sort(x); n <- length(x)
+  sum((2 * seq_len(n) - n - 1) * x) / (n * sum(x))
+}
+
 zakah <- abm_setup(
   agents  = abm_agents(n = 300, wealth = ~rlnorm(n, 4, 0.5),
                        income = ~rlnorm(n, 3, 0.4)),
@@ -20,17 +25,12 @@ go <- abm_go(
   abm_rules(wealth ~ wealth + zakah_pool / n(), when = wealth < poverty_line)
 )
 
-result <- abm_run(zakah, go, ticks = 50, seed = 12)
+result <- abm_run(zakah, go, ticks = 50, seed = 12, record = "globals",
+                  measures = list(poor = ~sum(wealth < poverty_line),
+                                  med  = ~median(wealth),
+                                  gini = ~gini(wealth)))
 
-gini <- function(x) {
-  x <- sort(x); n <- length(x)
-  sum((2 * seq_len(n) - n - 1) * x) / (n * sum(x))
-}
-series <- data.frame(
-  tick = sort(unique(result$agents$tick)),
-  poor = as.numeric(tapply(result$agents$wealth < zakah$globals$poverty_line, result$agents$tick, sum)),
-  med  = as.numeric(tapply(result$agents$wealth, result$agents$tick, median)),
-  gini = as.numeric(tapply(result$agents$wealth, result$agents$tick, gini)))
+series <- result$model[, c("tick", "poor", "med", "gini")]
 
 cat("300 households, nisab 100, absolute poverty line 30, 50 ticks\n\n")
 cat(sprintf("%-6s %8s %10s %8s\n", "tick", "poor", "median", "gini"))

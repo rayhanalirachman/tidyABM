@@ -15,51 +15,48 @@
 
 library(tidyABM)
 
-run_one <- function(lum, w = 40, ticks = 300, seed = 1) {
-  d <- abm_setup(
-    agents = abm_agents(
-      kind = ~sample(c("white", "black", "none"), n, TRUE, c(0.2, 0.2, 0.6)),
-      age  = 0L, temperature = NA_real_),
-    space = abm_space(type = "grid", dims = c(w, w),
-                      diagonals = TRUE, torus = TRUE),
-    globals = list(luminosity = lum), seed = seed)
+daisyworld <- abm_setup(
+  agents = abm_agents(
+    kind = ~sample(c("white", "black", "none"), n, TRUE, c(0.2, 0.2, 0.6)),
+    age  = 0L, temperature = NA_real_),
+  space = abm_space(type = "grid", dims = c(40, 40),
+                    diagonals = TRUE, torus = TRUE),
+  globals = list(luminosity = 1.0), seed = 1)
 
-  go <- abm_go(
-    abm_rules(albedo ~ case_when(kind == "white" ~ 0.75,
-                                 kind == "black" ~ 0.25,
-                                 TRUE            ~ 0.40)),
-    abm_rules(local_t ~ luminosity * (1 - albedo) * 40 - 5),
-    abm_neighbours(t_in ~ mean(local_t)),
-    abm_rules(temperature ~ 0.5 * local_t + 0.5 * t_in),
+go <- abm_go(
+  abm_rules(albedo ~ case_when(kind == "white" ~ 0.75,
+                               kind == "black" ~ 0.25,
+                               TRUE            ~ 0.40)),
+  abm_rules(local_t ~ luminosity * (1 - albedo) * 40 - 5),
+  abm_neighbours(t_in ~ mean(local_t)),
+  abm_rules(temperature ~ 0.5 * local_t + 0.5 * t_in),
 
-    abm_rules(age  ~ if_else(kind != "none", age + 1L, 0L),
-              kind ~ if_else(age > 25L, "none", kind)),
+  abm_rules(age  ~ if_else(kind != "none", age + 1L, 0L),
+            kind ~ if_else(age > 25L, "none", kind)),
 
-    abm_match(pair = "network", eligible = kind == "none"),
+  abm_match(
+    pair = "network", eligible = kind == "none",
     abm_rules(kind ~ if_else(
       !is.na(partner_kind) & partner_kind != "none" &
         runif(n()) < pmax(0, 1 - ((temperature - 22.5) / 17.5)^2),
-      partner_kind, kind)))
+      partner_kind, kind))))
 
-  g <- abm_run(d, go, ticks = ticks, seed = seed,
-               record = "globals", progress = FALSE,
+cat("40x40 torus, 300 ticks, luminosity swept\n\n")
+res <- abm_run(daisyworld, go, ticks = 300,
+               params = list(luminosity = seq(0.7, 1.4, by = 0.1)),
+               seed = 1, record = "globals", progress = FALSE,
                measures = list(global_temp = ~mean(temperature),
                                white_f     = ~mean(kind == "white"),
                                black_f     = ~mean(kind == "black"),
-                               bare_t      = ~mean(luminosity * (1 - 0.40) * 40 - 5)))$model
-  tail(g, 1)
-}
-
-cat("40x40 torus, 300 ticks, luminosity swept\n\n")
+                               bare_t      = ~mean(luminosity * (1 - 0.40) * 40 - 5)))
 lums <- seq(0.7, 1.4, by = 0.1)
-tab <- do.call(rbind, lapply(lums, function(l) {
-  o <- run_one(l)
-  data.frame(luminosity = l,
-             temp = round(o$global_temp, 2),
-             bare_rock = round(o$bare_t, 2),
-             white = round(o$white_f, 2),
-             black = round(o$black_f, 2))
-}))
+fin <- res$model[res$model$tick == 300, ]
+tab <- data.frame(
+  luminosity = fin$luminosity,
+  temp       = round(fin$global_temp, 2),
+  bare_rock  = round(fin$bare_t, 2),
+  white      = round(fin$white_f, 2),
+  black      = round(fin$black_f, 2))
 print(tab, row.names = FALSE)
 cat("\n  `bare_rock` is what the temperature would be with no daisies at all.\n")
 cat("  Across the middle of the range the daisy mix shifts from black-heavy\n")

@@ -10,7 +10,7 @@ ff <- abm_setup(
   agents  = abm_agents(n = 600,
                        clock = ~sample(0:(cycle - 1), n, replace = TRUE),
                        flashing = FALSE),
-  network = abm_network(type = "random", degree = 6),
+  network = abm_network(type = "regular", degree = 6),
   globals = list(cycle = 10, flash = 1))
 
 go <- abm_go(
@@ -20,11 +20,10 @@ go <- abm_go(
   abm_rules(flashing ~ clock < flash)                         # phase delay
 )
 
-result <- abm_run(ff, go, ticks = 120, seed = 1)
+result <- abm_run(ff, go, ticks = 120, seed = 1, record = "globals",
+                  measures = list(lit = ~sum(flashing)))
 
-series <- data.frame(
-  tick = sort(unique(result$agents$tick)),
-  lit  = as.numeric(tapply(result$agents$flashing, result$agents$tick, sum)))
+series <- result$model[, c("tick", "lit")]
 
 cat("600 fireflies, 10-tick cycle, 6 neighbours each, 120 ticks\n\n")
 cat("flashing count, ticks 1-20:\n  ")

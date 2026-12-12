@@ -10,29 +10,31 @@
 # with and without the transfer.
 library(tidyABM)
 
-zakah_run <- function(transfer = TRUE, ticks = 300, seed = 12) {
-  pop <- abm_setup(
-    agents  = abm_agents(n = 500, wealth = ~rlnorm(n, 4, 0.5),
-                         income = ~rlnorm(n, 3, 0.4)),
-    globals = list(zakah_pool = 0, poverty_line = 30, nisab = 100))
-
-  go <- abm_go(
-    abm_rules(
-      income ~ exp(0.9 * log(income) + 0.1 * 3 + rnorm(n(), 0, 0.15)),  # AR(1) in logs
-      wealth ~ wealth - if_else(runif(n()) < 0.03, wealth * 0.6, 0)),   # occasional hit
-    abm_rules(wealth ~ pmax(0.01, wealth + income - (0.6 * income + 0.02 * wealth))),
-    abm_global(poverty_line ~ 0.5 * median(wealth)),                    # relative
-    if (transfer) list(
-      abm_global(zakah_pool ~ sum(if_else(wealth > nisab, wealth * 0.025, 0))),
-      abm_rules(wealth ~ wealth * 0.975, when = wealth > nisab),
-      abm_rules(wealth ~ wealth + zakah_pool / n(), when = wealth < poverty_line)))
-  abm_run(pop, go, ticks = ticks, seed = seed)
-}
-
 gini <- function(x) {
   x <- sort(x); n <- length(x)
   sum((2 * seq_len(n) - n - 1) * x) / (n * sum(x))
 }
+
+pop <- abm_setup(
+  agents  = abm_agents(n = 500, wealth = ~rlnorm(n, 4, 0.5),
+                       income = ~rlnorm(n, 3, 0.4)),
+  globals = list(zakah_pool = 0, poverty_line = 30, nisab = 100,
+                 transfer = TRUE))
+
+go <- abm_go(
+  abm_rules(
+    income ~ exp(0.9 * log(income) + 0.1 * 3 + rnorm(n(), 0, 0.15)),  # AR(1) in logs
+    wealth ~ wealth - if_else(runif(n()) < 0.03, wealth * 0.6, 0)),   # occasional hit
+  abm_rules(wealth ~ pmax(0.01, wealth + income - (0.6 * income + 0.02 * wealth))),
+  abm_global(poverty_line ~ 0.5 * median(wealth)),                    # relative
+  abm_global(zakah_pool ~ if_else(transfer,
+                                  sum(if_else(wealth > nisab, wealth * 0.025, 0)), 0)),
+  abm_rules(wealth ~ wealth * 0.975, when = transfer & wealth > nisab),
+  abm_rules(wealth ~ wealth + zakah_pool / n(), when = transfer & wealth < poverty_line))
+
+result <- abm_run(pop, go, ticks = 300, seed = 12,
+                  params = list(transfer = c(FALSE, TRUE)),
+                  measures = list(gini = ~gini(wealth)))
 
 summarise <- function(r) {
   late <- r[r$tick > 200, ]
@@ -50,8 +52,8 @@ cat("500 households, AR(1) income, 3% chance of a 60% wealth hit, 300 ticks\n")
 cat("poverty line = half the median; persistently poor = below it in more\n")
 cat("than a quarter of the last 100 ticks\n\n")
 
-base <- summarise(zakah_run(FALSE)$agents)
-with <- summarise(zakah_run(TRUE)$agents)
+base <- summarise(result$agents[!result$agents$transfer, ])
+with <- summarise(result$agents[ result$agents$transfer, ])
 
 cat(sprintf("%-12s %14s %10s %8s\n", "", "persistently", "p10", "gini"))
 cat(sprintf("%-12s %13.1f%% %10.0f %8.3f\n", "baseline",
@@ -70,12 +72,10 @@ library(ggplot2)
 .file <- grep("^--file=", commandArgs(), value = TRUE)
 source(file.path(dirname(sub("^--file=", "", c(.file, "x")[1])), "../../fig_file.R"))
 
-series <- function(r, lab) data.frame(
-  tick = sort(unique(r$tick)), condition = lab,
-  gini = as.numeric(tapply(r$wealth, r$tick, gini)))
-
-d <- rbind(series(zakah_run(FALSE)$agents, "baseline"),
-           series(zakah_run(TRUE)$agents,  "with zakah"))
+d <- data.frame(
+  tick      = result$model$tick,
+  condition = ifelse(result$model$transfer, "with zakah", "baseline"),
+  gini      = result$model$gini)
 
 p <- ggplot(d, aes(tick, gini, colour = condition)) +
   geom_line(linewidth = 0.6) +

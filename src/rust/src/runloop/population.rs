@@ -18,15 +18,31 @@ fn slice_group(g: SEXP, drop: &[bool]) -> savvy::Result<Option<H>> {
             return Ok(None);
         }
     }
-    let keep: Vec<usize> = (0..drop.len()).filter(|&i| !drop[i]).collect();
-    let m = keep.len();
-    let (kp, cp) = (keep.as_ptr(), cols.as_ptr());
+    // Compact survivor runs `(start, len)` for fast `copy_nonoverlapping` on atomic columns.
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    let mut m = 0usize;
+    let mut i = 0usize;
+    let n = drop.len();
+    while i < n {
+        if drop[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < n && !drop[i] {
+            i += 1;
+        }
+        let rlen = i - start;
+        runs.push((start as u32, rlen as u32));
+        m += rlen;
+    }
+    let (rp_runs, n_runs, cp) = (runs.as_ptr(), runs.len(), cols.as_ptr());
     let rn_sym = cached_sym(|s| s.row_names_sym.get(), c"row.names")?;
     let rns = rn_sym.get();
     // SAFETY: main thread; the new frame is protected while filled, each new
-    // column stored into it as soon as it is allocated; `kp` (m indices, each
-    // below the column length) and `cp` (k columns, protected by `g`) are alive
-    // for this call; `rns` is kept; the frame is kept before anything else allocates.
+    // column stored into it as soon as it is allocated; `rp_runs` covers `m` in-bounds
+    // indices and `cp` (k columns, protected by `g`) are alive for this call;
+    // `rns` is kept; the frame is kept before anything else allocates.
     unsafe {
         build(move || {
             let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, k as isize));
@@ -38,8 +54,12 @@ fn slice_group(g: SEXP, drop: &[bool]) -> savvy::Result<Option<H>> {
                 match t {
                     rapi::REALSXP => {
                         let (src, dst) = (rapi::REAL_RO(c), rapi::DATAPTR_OR_NULL(v) as *mut f64);
-                        for i in 0..m {
-                            *dst.add(i) = *src.add(*kp.add(i));
+                        let mut out = 0usize;
+                        for r in 0..n_runs {
+                            let (st, rl) = *rp_runs.add(r);
+                            let rl = rl as usize;
+                            std::ptr::copy_nonoverlapping(src.add(st as usize), dst.add(out), rl);
+                            out += rl;
                         }
                     }
                     rapi::LGLSXP | INTSXP => {
@@ -49,29 +69,45 @@ fn slice_group(g: SEXP, drop: &[bool]) -> savvy::Result<Option<H>> {
                             rapi::LOGICAL_RO(c)
                         };
                         let dst = rapi::DATAPTR_OR_NULL(v) as *mut i32;
-                        for i in 0..m {
-                            *dst.add(i) = *src.add(*kp.add(i));
+                        let mut out = 0usize;
+                        for r in 0..n_runs {
+                            let (st, rl) = *rp_runs.add(r);
+                            let rl = rl as usize;
+                            std::ptr::copy_nonoverlapping(src.add(st as usize), dst.add(out), rl);
+                            out += rl;
                         }
                     }
                     STRSXP => {
                         // NULL for an ALTREP column without its data in memory
                         let sp = rapi::DATAPTR_OR_NULL(c) as *const SEXP;
-                        for i in 0..m {
-                            let ch = if sp.is_null() {
-                                rapi::STRING_ELT(c, *kp.add(i) as isize)
+                        let mut out = 0isize;
+                        for r in 0..n_runs {
+                            let (st, rl) = *rp_runs.add(r);
+                            let st = st as usize;
+                            let rl = rl as usize;
+                            if sp.is_null() {
+                                for q in st..st + rl {
+                                    rapi::SET_STRING_ELT(v, out, rapi::STRING_ELT(c, q as isize));
+                                    out += 1;
+                                }
                             } else {
-                                *sp.add(*kp.add(i))
-                            };
-                            rapi::SET_STRING_ELT(v, i as isize, ch);
+                                for q in st..st + rl {
+                                    rapi::SET_STRING_ELT(v, out, *sp.add(q));
+                                    out += 1;
+                                }
+                            }
                         }
                     }
                     _ => {
-                        for i in 0..m {
-                            rapi::SET_VECTOR_ELT(
-                                v,
-                                i as isize,
-                                rapi::VECTOR_ELT(c, *kp.add(i) as isize),
-                            );
+                        let mut out = 0isize;
+                        for r in 0..n_runs {
+                            let (st, rl) = *rp_runs.add(r);
+                            let st = st as usize;
+                            let rl = rl as usize;
+                            for q in st..st + rl {
+                                rapi::SET_VECTOR_ELT(v, out, rapi::VECTOR_ELT(c, q as isize));
+                                out += 1;
+                            }
                         }
                     }
                 }
@@ -272,11 +308,11 @@ pub(super) fn exec_death(
                 };
                 if removed.iter().copied().min().unwrap_or(i32::MAX) <= mx {
                     // edges[!(from %in% removed | to %in% removed), , drop = FALSE]
-                    let dead: std::collections::HashSet<i32> = removed.iter().copied().collect();
+                    let dead = IdIndex::new(&removed);
                     let keep: Vec<bool> = fv
                         .iter()
                         .zip(tv)
-                        .map(|(f, t)| !(dead.contains(f) || dead.contains(t)))
+                        .map(|(f, t)| dead.get(*f).is_none() && dead.get(*t).is_none())
                         .collect();
                     if keep.iter().any(|&k| !k) {
                         match slice_tibble(e, &keep)? {
@@ -294,7 +330,7 @@ pub(super) fn exec_death(
         if let Some(ri) = find_str(st, b"relations")? {
             let rels = elt(st, ri);
             if rels != rapi_nil() && len(rels) > 0 {
-                let dead: std::collections::HashSet<i32> = removed.iter().copied().collect();
+                let dead = IdIndex::new(&removed);
                 let mut cur_rels: Option<H> = None;
                 for k in 0..len(rels) {
                     let r = elt(rels, k);
@@ -318,7 +354,7 @@ pub(super) fn exec_death(
                     let keep_r: Vec<bool> = fv
                         .iter()
                         .zip(tv)
-                        .map(|(f, t)| !(dead.contains(f) || dead.contains(t)))
+                        .map(|(f, t)| dead.get(*f).is_none() && dead.get(*t).is_none())
                         .collect();
                     if keep_r.iter().any(|&b| !b) {
                         let Some(sliced) = slice_tibble(e, &keep_r)? else {
@@ -896,7 +932,21 @@ fn attach_draws(
         expr::note_decline(&Decline("edges that are not integers"));
         return Ok(None);
     };
-    let newborn: std::collections::HashSet<i32> = born.iter().map(|b| b.0).collect();
+    let newborn = IdIndex::new(&born.iter().map(|b| b.0).collect::<Vec<_>>());
+    // mode 1: each parent's neighbours, `c(to[from == parent], from[to == parent])`
+    let mut parents = IdIndex::new(&[]);
+    let mut nb_of: Vec<Vec<i32>> = Vec::new();
+    if mode == 1 && links > 1 {
+        parents = IdIndex::new(&born.iter().map(|b| b.1).collect::<Vec<_>>());
+        nb_of.resize(born.len(), Vec::new());
+        for (a, b) in [(ef, et), (et, ef)] {
+            for (&x, &y) in a.iter().zip(b) {
+                if let Some(p) = parents.get(x) {
+                    nb_of[p].push(y);
+                }
+            }
+        }
+    }
     let mut nf: Vec<i32> = Vec::new();
     let mut nt: Vec<i32> = Vec::new();
     let mut cur_f: Vec<i32> = if mode == 3 { ef.to_vec() } else { Vec::new() };
@@ -913,22 +963,11 @@ fn attach_draws(
                 targets.push(parent);
                 let k = links.saturating_sub(1);
                 if k > 0 && parent != NA_INT {
-                    // c(to[from == parent], from[to == parent]), unique, without
-                    // the parent, the newborn and its cohort
-                    let mut nb: Vec<i32> = Vec::new();
-                    for (q, &f) in ef.iter().enumerate() {
-                        if f == parent {
-                            nb.push(et[q]);
-                        }
-                    }
-                    for (q, &t) in et.iter().enumerate() {
-                        if t == parent {
-                            nb.push(ef[q]);
-                        }
-                    }
+                    // unique, without the parent, the newborn and its cohort
+                    let mut nb = parents.get(parent).map_or(Vec::new(), |p| nb_of[p].clone());
                     let mut seen = std::collections::HashSet::new();
                     nb.retain(|&v| {
-                        seen.insert(v) && v != parent && v != id && !newborn.contains(&v)
+                        seen.insert(v) && v != parent && v != id && newborn.get(v).is_none()
                     });
                     if !nb.is_empty() {
                         let m = k.min(nb.len());
@@ -968,28 +1007,20 @@ fn attach_draws(
                 }
             } else {
                 // attach_targets(): one draw per target from those not chosen yet
-                let mut attempts = 0;
-                while targets.len() < links && attempts < 10 * links {
-                    attempts += 1;
-                    let pool: Vec<i32> = existing
-                        .iter()
-                        .copied()
-                        .filter(|v| !targets.contains(v))
-                        .collect();
-                    if pool.is_empty() {
-                        continue;
+                // shortcut: assumes `existing` holds distinct non-NA ids (true for all normal states);
+                // decline to R if hand-crafted duplicate/NA ids ever need retry-loop parity.
+                let mut taken: Vec<usize> = Vec::new();
+                while taken.len() < links.min(existing.len()) {
+                    let mut at = draw(r, existing.len() - taken.len(), 1)?[0] as usize - 1;
+                    for &q in &taken {
+                        at += usize::from(q <= at);
                     }
-                    let hit = pool[draw(r, pool.len(), 1)?[0] as usize - 1];
-                    if hit == NA_INT || targets.contains(&hit) {
-                        continue;
-                    }
-                    targets.push(hit);
+                    taken.insert(taken.partition_point(|&q| q < at), at);
+                    targets.push(existing[at]);
                 }
             }
-            // unique(targets[!is.na(targets)])
-            let mut seen = std::collections::HashSet::new();
-            targets.retain(|&v| v != NA_INT && seen.insert(v));
-            for t in targets {
+            // (distinct already, but for an `NA` parent)
+            for t in targets.into_iter().filter(|&v| v != NA_INT) {
                 nf.push(id);
                 nt.push(t);
                 if mode == 3 {

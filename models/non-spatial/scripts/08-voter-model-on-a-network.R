@@ -4,21 +4,22 @@
 # depends on the network, so this runs three degrees.
 library(tidyABM)
 
-voter_run <- function(degree, n = 100, ticks = 200, seed = 8) {
-  m <- abm_setup(
-    agents  = abm_agents(n = n, opinion = ~sample(c(0, 1), n, replace = TRUE)),
-    network = abm_network(type = "random", degree = degree))
-  go <- abm_go(abm_match(pair = "network"), abm_rules(opinion ~ partner_opinion))
-  abm_run(m, go, ticks = ticks, seed = seed)
-}
+voter <- abm_setup(
+  agents  = abm_agents(n = 100, opinion = ~sample(c(0, 1), n, replace = TRUE)),
+  network = abm_network(type = "regular", degree = deg),
+  globals = list(deg = 4))
 
-share <- function(r) {
-  data.frame(tick = sort(unique(r$tick)),
-             p    = as.numeric(tapply(r$opinion, r$tick, mean)))
-}
+go <- abm_go(
+  abm_match(pair = "network",
+            abm_rules(opinion ~ partner_opinion))
+)
 
-result <- voter_run(4)
-s <- share(result$agents)
+result <- abm_run(voter, go, ticks = 200, seed = 8,
+                  params   = list(deg = c(2, 4, 8, 16)),
+                  measures = list(p = ~mean(opinion)),
+                  record   = "globals")
+
+s <- result$model[result$model$deg == 4, c("tick", "p")]
 
 cat("100 agents, 0/1 opinion, adopt a random neighbour, 200 ticks\n\n")
 cat(sprintf("%-6s %14s\n", "tick", "share holding 1"))
@@ -36,7 +37,7 @@ if (length(absorbed)) {
 
 cat("\nDegree sweep (first tick at consensus, 200-tick budget)\n\n")
 sweep <- do.call(rbind, lapply(c(2, 4, 8, 16), function(d) {
-  ss <- share(voter_run(d)$agents)
+  ss <- result$model[result$model$deg == d, ]
   hit <- ss$tick[ss$p %in% c(0, 1)]
   data.frame(degree = d, consensus = if (length(hit)) min(hit) else NA_integer_,
              final = ss$p[nrow(ss)])

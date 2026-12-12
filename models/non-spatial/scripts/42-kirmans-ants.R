@@ -24,27 +24,21 @@
 
 library(tidyABM)
 
-kirman <- function(n = 60, epsilon = 0.0002, delta = 0.05, ticks = 4000,
-                   seed = 1) {
-  m <- abm_setup(
-    agents = abm_agents(n = n, at_a = ~seq_len(n) <= n %/% 2),
-    seed   = seed
-  )
+ants <- abm_setup(
+  agents  = abm_agents(n = 60, at_a = ~seq_len(n) <= n %/% 2),
+  globals = list(epsilon = 0.0002, delta = 0.05)
+)
 
-  go <- abm_go(
-    # every ant bumps into one other ant, drawn from the whole colony --
-    # NetLogo's `one-of other turtles`, and the reason the mode exists
-    abm_match(pair = "one_of"),
+go <- abm_go(
+  # every ant bumps into one other ant, drawn from the whole colony --
+  # NetLogo's `one-of other turtles`, and the reason the mode exists
+  abm_match(pair = "one_of",
     abm_rules(at_a ~ dplyr::case_when(
       runif(n()) < epsilon ~ !at_a,                    # switch on your own
       runif(n()) < delta   ~ partner_at_a,             # or be converted
       TRUE                 ~ at_a
-    ))
-  )
-
-  abm_run(m, go, ticks = ticks, seed = seed,
-          measures = list(share_a = ~mean(at_a)))$model$share_a
-}
+    )))
+)
 
 if (sys.nframe() == 0L) {
   n <- 60
@@ -52,10 +46,14 @@ if (sys.nframe() == 0L) {
     "herding    (c = 0.24)" = list(epsilon = 0.0002, delta = 0.05),
     "no herding (c = 3.5)"  = list(epsilon = 0.0030, delta = 0.05)
   )
+  res <- abm_run(ants, go, ticks = 4000, seed = 1,
+                 params   = list(epsilon = c(0.0002, 0.0030)),
+                 measures = list(share_a = ~mean(at_a)),
+                 record   = "globals")$model
   collected <- list()
   for (nm in names(runs)) {
     p <- runs[[nm]]
-    x <- kirman(n = n, epsilon = p$epsilon, delta = p$delta)
+    x <- res$share_a[res$epsilon == p$epsilon]
     x <- x[-seq_len(1000)]                 # burn-in
     collected[[nm]] <- data.frame(regime = nm, share = x)
     a <- p$epsilon * (n - 1) / p$delta

@@ -1163,12 +1163,77 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         Ok(Some(seen))
     };
     let res: savvy::Result<Option<()>> = crate::rng::with_rng(|r| {
+        // Under the fast generator, independent `random_neighbour` moves (`!avoid`,
+        // `range <= 1`, no gradient/heading/axes) need neither mover-order shuffling
+        // nor per-mover `RDraws::unif_index` calls: draw buffered 32-bit indices in
+        // sequential row order.
+        if r.is_fast()
+            && mv.mode != 2
+            && heading.is_empty()
+            && mv.grad == 0
+            && !mv.avoid
+            && !mv.has_range
+            && mv.range <= 1
+            && !mv.axes
+        {
+            if let Some((ref nb_off, ref nb_idx)) = mv.nb_csr {
+                const BLOCK: usize = 128;
+                let mut buf = [0u64; BLOCK];
+                let mut pos = 2 * BLOCK;
+                let mut next_u32 = |r: &mut crate::rng::RRng| -> u32 {
+                    if pos == 2 * BLOCK {
+                        r.fill_bits(&mut buf);
+                        pos = 0;
+                    }
+                    let w = buf[pos >> 1];
+                    let h = if pos & 1 == 0 {
+                        w as u32
+                    } else {
+                        (w >> 32) as u32
+                    };
+                    pos += 1;
+                    h
+                };
+                for &(gk, rw) in &owner {
+                    let here = cells[gk][rw];
+                    if here == NA_INT || here < 1 || here as usize > n_nb {
+                        continue;
+                    }
+                    let c = here as usize - 1;
+                    let s = &nb_idx[nb_off[c] as usize..nb_off[c + 1] as usize];
+                    let deg = s.len() as u32;
+                    if deg > 0 {
+                        let j = if deg == 1 {
+                            0
+                        } else {
+                            let d64 = u64::from(deg);
+                            let mut m = u64::from(next_u32(r)) * d64;
+                            if (m as u32) < deg {
+                                let floor = deg.wrapping_neg() % deg;
+                                while (m as u32) < floor {
+                                    m = u64::from(next_u32(r)) * d64;
+                                }
+                            }
+                            (m >> 32) as usize
+                        };
+                        cells[gk][rw] = s[j];
+                    }
+                }
+                return Ok(Some(()));
+            }
+        }
         let ord: Vec<usize> = if n_movers > 1 {
-            tidyabm_core::sample::sample_int(r, n_movers, n_movers, false)
-                .map_err(|e| bad(&format!("move order: {e}")))?
-                .iter()
-                .map(|&k| k as usize - 1)
-                .collect()
+            if r.is_fast() && i32::try_from(n_movers).is_ok() {
+                let mut v: Vec<i32> = (0..n_movers as i32).collect();
+                r.shuffle_i32(&mut v);
+                v.into_iter().map(|k| k as usize).collect()
+            } else {
+                tidyabm_core::sample::sample_int(r, n_movers, n_movers, false)
+                    .map_err(|e| bad(&format!("move order: {e}")))?
+                    .iter()
+                    .map(|&k| k as usize - 1)
+                    .collect()
+            }
         } else {
             vec![0]
         };

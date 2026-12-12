@@ -188,6 +188,21 @@ test_that("ticks logged natively (FR9) give R's globals table", {
   expect_engines_agree(m, later, ticks = 6, seed = 1, record = "final", what = "FR9 later")
 })
 
+test_that("a native match handed to an R step survives a garbage collection", {
+  # the match table was freed before it was bound: a segfault now and then
+  skip_on_cran() # ~5 s
+  m <- abm_setup(agents = abm_agents(n = 6, x = ~runif(n)), seed = 1)
+  go <- abm_go(abm_match(pair = "random"),
+               abm_rules(x ~ vapply(partner_x, function(v) v / 2, 0)))
+  ref <- run_in("r", m, go, ticks = 20, seed = 1)
+  run_in("rust", m, go, ticks = 1, seed = 1)
+  on.exit(gctorture(FALSE))
+  gctorture2(50)
+  got <- tryCatch(run_in("rust", m, go, ticks = 20, seed = 1), error = identity)
+  gctorture(FALSE)
+  expect_identical(got, ref)
+})
+
 test_that("native steps keep every new R object protected (gctorture)", {
   # ~3 minutes: opt-in (TIDYABM_GCTORTURE=run); found a column left unprotected
   # in the neighbour fold's commit, which freed it now and then under load
@@ -1055,6 +1070,22 @@ test_that("grouped rules under a match: draw-only rules take the whole-vector pa
   )
   native(tm(40, x = ~runif(n) - 0.3), go_when, what = "when under a match")
   expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 3b. `runif(1)`: one draw per group, so the whole-vector path only where every
+  # group is one agent (a network match), not for pairs or a group of unmatched
+  go_one <- function(pair) {
+    abm_go(abm_match(pair = pair),
+           abm_rules(x ~ if_else(!is.na(.partner) & runif(1) < 0.5 & x > runif(1) - 1,
+                                 partner_x, x + 1)))
+  }
+  ring <- abm_setup(agents = abm_agents(n = 80, x = ~runif(n)),
+                    network = abm_network(type = "ring", degree = 2), seed = 7)
+  sparse <- abm_setup(agents = abm_agents(n = 80, x = ~runif(n)),
+                      network = abm_network(type = "poisson", degree = 1), seed = 7)
+  native(ring, go_one("network"), what = "runif(1), one-agent groups")
+  expect_identical(loop_stats()[["declined"]], 0L)
+  native(sparse, go_one("network"), what = "runif(1), some agents unmatched")
+  native(tm(41, x = ~runif(n)), go_one("random"), what = "runif(1) per pair")
 
   # 4. not eligible for the whole-vector path: per-group evaluation, one RNG load
   go_norm <- abm_go(abm_match(pair = "random"), abm_rules(x ~ x + rnorm(n())))

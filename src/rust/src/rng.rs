@@ -56,6 +56,12 @@ thread_local! {
     static FAST: Cell<Option<Xoshiro>> = const { Cell::new(None) };
 }
 
+/// Whether a [`FastScope`] (`tidyABM.rng = "fast"`) is currently active.
+#[inline]
+pub(crate) fn is_fast_active() -> bool {
+    FAST.with(|f| f.get().is_some())
+}
+
 /// While alive, draws inside `with_rng` come from tidyABM's own generator, seeded
 /// from four uniforms of R's stream (so `set.seed()` reproduces the run). Dropping
 /// it restores what was there before.
@@ -165,13 +171,55 @@ impl RRng {
 }
 
 impl RRng {
+    /// Whether this scope draws from tidyABM's own fast generator (`tidyABM.rng = "fast"`).
+    #[inline]
+    pub fn is_fast(&self) -> bool {
+        self.fast.is_some()
+    }
+
+    /// One uniform draw in `(0, 1)` from the fast generator; caller must check `is_fast()`.
+    #[inline]
+    pub fn next_unif_fast(&mut self) -> f64 {
+        self.fast.as_mut().expect("fast generator active").unif()
+    }
+
     /// Fill `out` with random bits from the fast generator; `false` (nothing drawn)
     /// when the run uses R's generator.
     pub fn fill_bits(&mut self, out: &mut [u64]) -> bool {
         let Some(g) = self.fast.as_mut() else {
             return false;
         };
-        out.iter_mut().for_each(|o| *o = g.next_u64());
+        if out.len() >= 16 {
+            g.lanes().fill_u64(out);
+        } else {
+            out.iter_mut().for_each(|o| *o = g.next_u64());
+        }
+        true
+    }
+
+    /// Fill `out` with uniform `u32` indices in `0..n` from the fast generator; `false`
+    /// (nothing drawn) when the run uses R's generator.
+    pub fn fill_index_u32(&mut self, out: &mut [u32], n: u32) -> bool {
+        let Some(g) = self.fast.as_mut() else {
+            return false;
+        };
+        if n <= 1 {
+            out.fill(0);
+        } else if out.len() >= tidyabm_core::xoshiro::LANES_MIN {
+            g.lanes().fill_index_u32(out, n);
+        } else {
+            let n64 = u64::from(n);
+            let floor = n.wrapping_neg() % n;
+            for o in out.iter_mut() {
+                let mut m = u64::from(g.next_u64() as u32) * n64;
+                if (m as u32) < n && (m as u32) < floor {
+                    while (m as u32) < floor {
+                        m = u64::from(g.next_u64() as u32) * n64;
+                    }
+                }
+                *o = (m >> 32) as u32;
+            }
+        }
         true
     }
 

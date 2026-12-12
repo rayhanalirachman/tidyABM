@@ -17,14 +17,13 @@
 
 library(tidyABM)
 
-forest <- function(density, w = 100, seed = 1) {
-  abm_setup(
-    agents = abm_agents(state = ~if_else(runif(n) < density, "tree", "empty")),
-    space  = abm_space(type = "grid", dims = c(w, w),
-                       diagonals = FALSE, torus = FALSE),
-    seed = seed)
-}
-fire_go <- function(w = 100) abm_go(
+forest <- abm_setup(
+  agents  = abm_agents(state = ~if_else(runif(n) < tree_density, "tree", "empty")),
+  space   = abm_space(type = "grid", dims = c(w, w),
+                      diagonals = FALSE, torus = FALSE),
+  globals = list(tree_density = 0.60, w = 100)
+)
+fire_go <- abm_go(
   abm_rules(state ~ "burning", when = state == "tree" & .x == 1),
   abm_repeat(
     abm_neighbours(hot ~ any(state == "burning")),
@@ -32,26 +31,24 @@ fire_go <- function(w = 100) abm_go(
                                 state == "tree" & hot ~ "burning",
                                 TRUE                  ~ state)),
     until = !any(state == "burning"),
-    max   = 4 * w)
+    max   = 400L)
 )
 
-# one completed fire, returned as its final frame
-burn_once <- function(density, w = 100, seed = 1) {
-  r <- abm_run(forest(density, w, seed), fire_go(w), ticks = 1, seed = seed,
-               record = "final", progress = FALSE)
-  r$agents[r$agents$tick == 1, ]
-}
-burn <- function(density, w = 100, seed = 1) {
-  fin <- burn_once(density, w, seed)
-  trees <- sum(fin$state != "empty")
-  c(burned  = if (trees) sum(fin$state == "burnt") / trees else 0,
-    spanned = as.numeric(any(fin$state == "burnt" & fin$.x == w)))
-}
-
+sweep <- abm_run(
+  forest, fire_go, ticks = 1,
+  params   = list(tree_density = seq(0.40, 0.80, by = 0.05)), reps = 3, seed = 1,
+  record   = "globals", progress = FALSE,
+  measures = list(
+    burned  = ~if (any(state != "empty")) sum(state == "burnt") / sum(state != "empty") else 0,
+    spanned = ~as.numeric(any(state == "burnt" & .x == w))
+  )
+)
 dens <- seq(0.40, 0.80, by = 0.05)
-out <- t(vapply(dens, function(d) {
-  rowMeans(vapply(1:3, function(s) burn(d, seed = s), numeric(2)))
-}, numeric(2)))
+fin <- sweep$model[sweep$model$tick == 1, ]
+out <- cbind(
+  tapply(fin$burned,  fin$tree_density, mean),
+  tapply(fin$spanned, fin$tree_density, mean)
+)
 
 cat("100x100 bounded von Neumann grid, ignition on the left edge, 3 seeds\n\n")
 print(data.frame(density = dens,
@@ -97,9 +94,13 @@ p <- ggplot(d, aes(density, value, colour = measure)) +
 print(p)
 ggsave(fig_file("03-fire.png"), p, width = 7, height = 4.5, dpi = 150, bg = "white")
 
-frames <- rbind(
-  cbind(burn_once(0.55), density = "density 0.55: the fire dies out"),
-  cbind(burn_once(0.65), density = "density 0.65: the fire crosses the grid"))
+pair_runs <- abm_run(forest, fire_go, ticks = 1,
+                     params = list(tree_density = c(0.55, 0.65)), seed = 1,
+                     record = "final", progress = FALSE)
+frames <- pair_runs$agents[pair_runs$agents$tick == 1, ]
+frames$density <- ifelse(frames$tree_density == 0.55,
+                         "density 0.55: the fire dies out",
+                         "density 0.65: the fire crosses the grid")
 fire_colours <- c(tree = "#009E73", burning = "#D55E00", burnt = "grey25",
                   empty = "grey96")
 p2 <- abm_plot_lattice(frames, fill = state) +
@@ -118,12 +119,13 @@ ggsave(fig_file("03-fire-lattice.png"), p2, width = 8, height = 4.4, dpi = 150,
 # forest is the same draw as before (one runif(n) against the density).
 lit_forest <- function(density, w = 100, seed = 1) {
   abm_setup(
-    agents = abm_agents(state = ~case_when(runif(n) >= density ~ "empty",
-                                           .x == 1 ~ "burning",
-                                           TRUE ~ "tree")),
-    space  = abm_space(type = "grid", dims = c(w, w),
-                       diagonals = FALSE, torus = FALSE),
-    seed = seed)
+    agents  = abm_agents(state = ~case_when(runif(n) >= density ~ "empty",
+                                            .x == 1 ~ "burning",
+                                            TRUE ~ "tree")),
+    space   = abm_space(type = "grid", dims = c(w, w),
+                        diagonals = FALSE, torus = FALSE),
+    globals = list(density = density, w = w),
+    seed    = seed)
 }
 spread_go <- abm_go(
   abm_neighbours(hot ~ any(state == "burning")),

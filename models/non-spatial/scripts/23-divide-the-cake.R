@@ -9,28 +9,29 @@ cake <- abm_setup(agents = abm_agents(
   n = 900, appetite = ~sample(c(2, 3, 4), n, replace = TRUE)))
 
 go <- abm_go(
-  abm_match(pair = "random"),
-  abm_death(when = appetite + partner_appetite > 6),
+  abm_match(pair = "random",
+            abm_death(when = appetite + partner_appetite > 6)),
   abm_birth(when = runif(n()) < appetite / 6),
   abm_death(when = runif(n()) < pmax(0, (n() - 1200) / n()))
 )
 
-result <- abm_run(cake, go, ticks = 150, seed = 1)
+result <- abm_run(cake, go, ticks = 150, seed = 1, record = "globals",
+                  measures = list(n      = ~n(),
+                                  modest = ~mean(appetite == 2),
+                                  fair   = ~mean(appetite == 3),
+                                  greedy = ~mean(appetite == 4)))
 
-names3 <- c("2" = "modest", "3" = "fair", "4" = "greedy")
-series <- do.call(rbind, lapply(c(2, 3, 4), function(a)
-  data.frame(demand = factor(names3[[as.character(a)]],
-                             levels = c("modest", "fair", "greedy")),
-             tick = sort(unique(result$agents$tick)),
-             share = as.numeric(tapply(result$agents$appetite == a, result$agents$tick, mean)))))
+m <- result$model
+series <- do.call(rbind, lapply(c("modest", "fair", "greedy"), function(lbl)
+  data.frame(demand = factor(lbl, levels = c("modest", "fair", "greedy")),
+             tick = m$tick, share = m[[lbl]])))
 
 cat("900 agents demanding 1/3, 1/2 or 2/3 of a cake worth 6, 150 ticks\n\n")
 cat(sprintf("%-6s %8s %9s %9s %9s\n", "tick", "n", "modest", "fair", "greedy"))
 for (t in c(0, 5, 10, 20, 50, 100, 150)) {
-  d <- result$agents[result$agents$tick == t, ]
-  cat(sprintf("%-6d %8d %9.3f %9.3f %9.3f\n", t, nrow(d),
-              mean(d$appetite == 2), mean(d$appetite == 3),
-              mean(d$appetite == 4)))
+  r <- m[m$tick == t, ]
+  cat(sprintf("%-6d %8d %9.3f %9.3f %9.3f\n", t, r$n,
+              r$modest, r$fair, r$greedy))
 }
 gone <- function(lbl) {
   s <- series[series$demand == lbl, ]

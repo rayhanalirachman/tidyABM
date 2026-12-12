@@ -9,11 +9,11 @@ library(tidyABM)
 economy <- abm_setup(agents = abm_agents(n = 500, money = 100))
 
 go <- abm_go(
-  abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE)),
-  abm_rules(money ~ if_else(.role == "giver", money - 1, money + 1))
+  abm_match(pair = "random", role = list(giver = money > 0, receiver = TRUE),
+            abm_rules(money ~ if_else(.role == "giver", money - 1, money + 1)))
 )
 
-result <- abm_run(economy, go, ticks = 1000, seed = 1)
+result <- abm_run(economy, go, ticks = 1000, seed = 1, record = 10)
 
 start <- result$agents$money[result$agents$tick == 0]
 final <- result$agents$money[result$agents$tick == 1000]

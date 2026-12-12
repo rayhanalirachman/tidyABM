@@ -69,7 +69,10 @@ rx_g4 <- c(rx_g4_dplyr, "atan2", "beta", "lbeta", "choose", "lchoose", "gamma", 
 rx_fns <- function() {
   if (is.null(.rx_memo$fns)) {
     .rx_memo$fns <- c(list(
-      "(" = base::`(`, "-" = base::`-`, "+" = base::`+`, "*" = base::`*`,
+      "(" = base::`(`, "{" = base::`{`, "<-" = base::`<-`,
+      "&&" = base::`&&`, "||" = base::`||`, "[[" = base::`[[`,
+      "[<-" = base::`[<-`, "[[<-" = base::`[[<-`,
+      "-" = base::`-`, "+" = base::`+`, "*" = base::`*`,
       "/" = base::`/`, "<" = base::`<`, ">" = base::`>`, "<=" = base::`<=`,
       ">=" = base::`>=`, "==" = base::`==`, "!=" = base::`!=`, "&" = base::`&`,
       "|" = base::`|`, "!" = base::`!`, is.na = base::is.na,
@@ -106,7 +109,8 @@ rx_fns <- function() {
 }
 
 rx_fn_names <- c(
-  "(", "-", "+", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&", "|", "!",
+  "(", "{", "<-", "&&", "||", "[[", "[<-", "[[<-",
+  "-", "+", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&", "|", "!",
   "is.na", "is.finite", "is.infinite", "is.nan", "pmin", "pmax", "exp", "log",
   "sqrt", "sum", "mean", "any", "all", "runif", "if_else", "case_when",
   "between", "ifelse", "c", "coalesce", "%in%", "sample", "sample.int",
@@ -208,9 +212,17 @@ rx_compile <- function(expr) {
   }
   syms <- character()
   heads <- character()
+  locals <- character()
+  in_branch <- FALSE
   named <- FALSE
   no <- function(r) stop(structure(class = c("rx_stop", "error", "condition"),
                                    list(message = r, call = NULL)))
+  walk_branch <- function(x) {
+    old <- in_branch
+    in_branch <<- TRUE
+    on.exit(in_branch <<- old, add = TRUE)
+    walk(x)
+  }
   walk <- function(e) {
     if (is.atomic(e) && length(e) == 1L && is.null(attributes(e)) &&
         typeof(e) %in% c("logical", "integer", "double", "character")) {
@@ -219,6 +231,7 @@ rx_compile <- function(expr) {
     if (is.symbol(e)) {
       nm <- as.character(e)
       if (!nzchar(nm)) no("an empty argument")
+      if (nm %in% locals) return(list("local", match(nm, locals) - 1L))
       syms <<- c(syms, nm)
       return(list("sym", nm))
     }
@@ -236,6 +249,64 @@ rx_compile <- function(expr) {
     if (fn %in% c("if_else", "case_when") && !rx_dplyr_ok()) {
       no(paste0("dplyr ", utils::packageVersion("dplyr"), " is outside the verified range"))
     }
+    if (fn == "{") {
+      if (!length(args) || any(nzchar(nms))) no("empty or named `{` block")
+      return(list("block", lapply(args, walk)))
+    }
+    if (fn == "<-") {
+      if (length(args) != 2L || any(nzchar(nms))) no("`<-` with unsupported arguments")
+      lhs <- args[[1]]
+      if (is.symbol(lhs)) {
+        nm <- as.character(lhs)
+        if (!nzchar(nm)) no("an empty argument")
+        rhs <- walk(args[[2]])
+        if (nm %in% locals) {
+          slot <- match(nm, locals) - 1L
+        } else if (in_branch) {
+          no("new local binding inside a branch")
+        } else {
+          slot <- length(locals)
+          locals <<- c(locals, nm)
+        }
+        return(list("let", slot, rhs))
+      }
+      if (is.call(lhs) && is.symbol(lhs[[1]]) &&
+          as.character(lhs[[1]]) %in% c("[[", "[") &&
+          length(lhs) == 3L && is.symbol(lhs[[2]])) {
+        op <- as.character(lhs[[1]])
+        nm <- as.character(lhs[[2]])
+        if (!nm %in% locals) no("indexed assignment to non-local")
+        if (!is.null(names(lhs)) && any(nzchar(names(lhs)))) {
+          no(paste0("named arguments to `", op, "<-`"))
+        }
+        heads <<- c(heads, paste0(op, "<-"))
+        idx <- walk(lhs[[3]])
+        val <- walk(args[[2]])
+        return(list(if (op == "[[") "set_local_elem" else "set_local_idx",
+                    match(nm, locals) - 1L, idx, val))
+      }
+      no("unsupported assignment target")
+    }
+    if (fn == "[[") {
+      if (length(args) != 2L || any(nzchar(nms))) no("`[[` with unsupported arguments")
+      if (is.symbol(args[[1]])) {
+        nm <- as.character(args[[1]])
+        if (!nzchar(nm)) no("an empty argument")
+        if (!nm %in% locals &&
+            is.character(args[[2]]) && length(args[[2]]) == 1L &&
+            !is.na(args[[2]]) && is.null(attributes(args[[2]])) &&
+            !grepl("\x1f", nm, fixed = TRUE) && !grepl("\x1f", args[[2]], fixed = TRUE)) {
+          syn <- paste0(nm, "\x1f", args[[2]])
+          syms <<- c(syms, syn)
+          return(list("sym", syn))
+        }
+      }
+      return(list("[[", walk(args[[1]]), walk(args[[2]])))
+    }
+    if (fn == "&&" || fn == "||") {
+      if (length(args) != 2L || any(nzchar(nms))) no(paste0("`", fn, "` with unsupported arguments"))
+      return(list(fn, walk(args[[1]]), walk_branch(args[[2]])))
+    }
     if (fn == "case_when") {
       if (any(!nms %in% c("", ".default"))) no("`case_when()` argument other than `.default`")
       if (sum(nms == ".default") > 1L) no("two `.default`s")
@@ -243,10 +314,10 @@ rx_compile <- function(expr) {
         if (!(is.call(f) && identical(f[[1]], as.name("~")) && length(f) == 3L)) {
           no("`case_when()` argument that is not a two-sided formula")
         }
-        list(walk(f[[2]]), walk(f[[3]]))
+        list(walk_branch(f[[2]]), walk_branch(f[[3]]))
       })
       if (!length(pairs)) no("`case_when()` without cases")
-      def <- if (any(nms == ".default")) walk(args[[which(nms == ".default")]])
+      def <- if (any(nms == ".default")) walk_branch(args[[which(nms == ".default")]])
       return(list("case_when", pairs, def))
     }
     if (fn == "if_else") {
@@ -254,15 +325,18 @@ rx_compile <- function(expr) {
       if (length(args) != 3L || any(nzchar(nms) & nms != want)) {
         no("`if_else()` with other than its three arguments")
       }
-      return(c(list("if_else"), lapply(args, walk)))
+      return(list("if_else", walk(args[[1]]), walk_branch(args[[2]]), walk_branch(args[[3]])))
     }
     if (fn == "if") {
-      # base `if (c) t else f`: lazy, one condition value (FR8; R errs otherwise)
-      if (length(args) != 3L || any(nzchar(nms))) no("`if` without `else`")
-      return(c(list("if"), lapply(args, walk)))
+      # base `if (c) t` or `if (c) t else f`: lazy, one condition value (FR8; R errs otherwise)
+      if (!(length(args) %in% 2:3) || any(nzchar(nms))) no("`if` with unsupported arguments")
+      cond <- walk(args[[1]])
+      th <- walk_branch(args[[2]])
+      el <- if (length(args) == 3L) walk_branch(args[[3]]) else NULL
+      return(list("if", cond, th, el))
     }
     if (fn %in% rx_fr3_fns || (fn == "log" && length(args) == 2L)) {
-      r <- rx_walk_fr3(fn, e, args, nms, walk, no, function(h) heads <<- c(heads, h))
+      r <- rx_walk_fr3(fn, e, args, nms, walk, walk_branch, no, function(h) heads <<- c(heads, h))
       if (!is.null(attr(r, "named"))) {
         named <<- TRUE
         attr(r, "named") <- NULL
@@ -305,7 +379,7 @@ rx_fr3_fns <- c("coalesce", "sum", "mean", "any", "all", "between", "ifelse",
                 "tail", "quantile", "match", "duplicated", "union", "intersect", "setdiff",
                 "tabulate", "as.logical", "rep", "numeric", "integer", "sin", "cos", "tan", "tanh",
                 "pnorm", "qnorm", "plogis", names(rx_plain), rx_trig, names(rx_dist_kinds), rx_g4)
-rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
+rx_walk_fr3 <- function(fn, e, args, nms, walk, walk_branch, no, add_head) {
   if ((fn == "round" || fn == "signif") && identical(nms, c("", "digits"))) nms <- c("", "")
   if (fn %in% c("coalesce", "between") && !rx_dplyr_ok()) {
     no(paste0("dplyr ", utils::packageVersion("dplyr"), " is outside the verified range"))
@@ -322,7 +396,7 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, no, add_head) {
     if (length(args) != 3L || any(nzchar(nms) & nms != want)) {
       no("`ifelse()` with other than `(test, yes, no)`")
     }
-    return(c(list("ifelse"), lapply(args, walk)))
+    return(list("ifelse", walk(args[[1]]), walk_branch(args[[2]]), walk_branch(args[[3]])))
   }
   if (fn %in% c("sum", "mean", "any", "all") && any(nzchar(nms))) {
     if (!identical(nms, c("", "na.rm"))) no(paste0("`", fn, "()` with other than `na.rm`"))
@@ -594,8 +668,8 @@ rx_walk_g4 <- function(fn, e, args, nms, walk, no) {
   }
   # a function written as others over `x` more than once: only where `x` draws nothing
   twice <- function(...) {
-    if (any(unlist(lapply(list(...), all.names)) %in% c(rx_draw_heads, "rank"))) {
-      no(paste0("`", fn, "()` of a draw"))
+    if (any(unlist(lapply(list(...), all.names)) %in% c(rx_draw_heads, "rank", "<-"))) {
+      no(paste0("`", fn, "()` of a draw or assignment"))
     }
   }
   num <- function(v) list("const", v)
@@ -781,6 +855,10 @@ rx_bind <- function(ir, names) {
   if (!is.list(ir)) return(ir)
   if (identical(ir[[1]], "sym")) return(list("in", match(ir[[2]], names) - 1L))
   if (identical(ir[[1]], "const") || identical(ir[[1]], "constv")) return(ir)
+  if (identical(ir[[1]], "block")) {
+    ir[[2]] <- lapply(ir[[2]], rx_bind, names = names)
+    return(ir)
+  }
   if (identical(ir[[1]], "case_when")) {
     ir[[2]] <- lapply(ir[[2]], function(p) lapply(p, rx_bind, names = names))
     if (!is.null(ir[[3]])) ir[[3]] <- rx_bind(ir[[3]], names)
@@ -826,8 +904,14 @@ rx_new_program <- function(exprs, names, writes, irs) {
 #' nowhere (the R engine then raises its error)
 #' @noRd
 rx_sources <- function(names, cols, globals, env) {
-  src <- ifelse(names %in% cols, 1L,
-                ifelse(names %in% names(globals) | names == ".tick", 2L, 3L))
+  has_sep <- grepl("\x1f", names, fixed = TRUE)
+  if (any(has_sep)) {
+    bases <- sub("\x1f.*$", "", names[has_sep])
+    if (!all(bases %in% names(globals) & !bases %in% cols)) return(NULL)
+  }
+  src <- ifelse(has_sep, 2L,
+                ifelse(names %in% cols, 1L,
+                       ifelse(names %in% names(globals) | names == ".tick", 2L, 3L)))
   for (nm in names[src == 3L]) {
     if (!exists(nm, envir = env)) return(NULL)
   }
@@ -847,11 +931,19 @@ rx_program <- function(step, idx, cols, globals, global_step = FALSE,
   if (length(bad)) return(rx_no(bad[[1]]))
   rules <- step$rules[idx]
   envs <- lapply(rules, function(r) rlang::quo_get_env(r$quo))
-  if (!all(vapply(envs, identical, NA, envs[[1]]))) return(rx_no("rules written in different environments"))
-  # the scope the R engine evaluates in: the globals over the formula's environment
-  scope <- abm_eval_env(rules[[1]]$quo, globals, n = 1L)
+  same_env <- all(vapply(envs, identical, NA, envs[[1]]))
   heads <- unique(unlist(lapply(comp, `[[`, "heads")))
-  if (!rx_heads_ok(heads, scope)) return(rx_no("a function name is masked"))
+  if (same_env) {
+    # the scope the R engine evaluates in: the globals over the formula's environment
+    scope <- abm_eval_env(rules[[1]]$quo, globals, n = 1L)
+    if (!rx_heads_ok(heads, scope)) return(rx_no("a function name is masked"))
+  } else {
+    for (k in seq_along(rules)) {
+      if (!rx_heads_ok(comp[[k]]$heads, abm_eval_env(rules[[k]]$quo, globals, n = 1L))) {
+        return(rx_no("a function name is masked"))
+      }
+    }
+  }
   if (!rx_rng_heads_ok(heads)) return(rx_no("an RNG kind the Rust path was not verified under"))
   # `quantile()`'s names, left off in Rust: only where R drops them too (a rule's column)
   if (any(vapply(comp, .subset2, NA, "named")) &&
@@ -870,12 +962,20 @@ rx_program <- function(step, idx, cols, globals, global_step = FALSE,
     if (is.null(s1)) return(rx_no("a name found nowhere"))
     src[own] <- s1
   }
+  if (!same_env && any(src == 3L)) return(rx_no("rules written in different environments"))
   # inputs in the order the native step gathers them: columns, globals, scope
   # values, match columns
   o <- order(src)
   names <- names[o]
   src <- src[o]
   targets <- vapply(rules, `[[`, "", "target")
+  if (isTRUE(global_step)) {
+    g2 <- names[src == 2L]
+    g2_elem <- g2[grepl("\x1f", g2, fixed = TRUE)]
+    if (length(g2_elem) && any(sub("\x1f.*$", "", g2_elem) %in% targets)) {
+      return(rx_no("named global element written in same global step"))
+    }
+  }
   # a global step's rules see the globals written before them; a column of the
   # same name hides the global, as in the R engine's data mask
   writes <- if (identical(global_step, "by")) {

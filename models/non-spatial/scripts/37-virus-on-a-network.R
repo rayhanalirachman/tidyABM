@@ -10,47 +10,45 @@
 
 library(tidyABM)
 
-virus_run <- function(gain_resistance, ticks = 500, seed = 1,
-                      n = 150, degree = 6, outbreak = 3,
-                      spread = 0.025, check_freq = 20, recovery = 0.05) {
-  m <- abm_setup(
-    agents = abm_agents(
-      n     = n,
-      state = ~ifelse(seq_len(n) <= outbreak, "infected", "susceptible"),
-      timer = ~sample.int(check_freq, n, replace = TRUE) - 1L
-    ),
-    network = abm_network(type = "random", degree = degree),
-    seed    = seed
-  )
+virus <- abm_setup(
+  agents = abm_agents(
+    n     = 150,
+    state = ~ifelse(seq_len(n) <= outbreak, "infected", "susceptible"),
+    timer = ~sample.int(check_freq, n, replace = TRUE) - 1L
+  ),
+  network = abm_network(type = "regular", degree = 6),
+  globals = list(outbreak = 3, spread = 0.025, check_freq = 20,
+                 recovery = 0.05, gain_resistance = 0)
+)
 
-  go <- abm_go(
-    # every node advances its own check clock, which wraps at check_freq
-    abm_rules(timer ~ (timer + 1L) %% check_freq),
+go <- abm_go(
+  # every node advances its own check clock, which wraps at check_freq
+  abm_rules(timer ~ (timer + 1L) %% check_freq),
 
-    # how many of my neighbours are infected, counted before anyone moves
-    abm_neighbours(exposure ~ sum(state == "infected")),
+  # how many of my neighbours are infected, counted before anyone moves
+  abm_neighbours(exposure ~ sum(state == "infected")),
 
-    # k independent Bernoulli(spread) draws, one per infected neighbour
-    abm_rules(state ~ "infected", when = state == "susceptible" &
-                runif(n()) < 1 - (1 - spread)^coalesce(exposure, 0L)),
+  # k independent Bernoulli(spread) draws, one per infected neighbour
+  abm_rules(state ~ "infected", when = state == "susceptible" &
+              runif(n()) < 1 - (1 - spread)^coalesce(exposure, 0L)),
 
-    # a check only happens on the tick the clock comes round
-    abm_rules(state ~ if_else(
-      state == "infected" & timer == 0L & runif(n()) < recovery,
-      if_else(runif(n()) < gain_resistance, "resistant", "susceptible"),
-      state
-    ))
-  )
-
-  abm_run(m, go, ticks = ticks, seed = seed,
-          measures = list(infected  = ~mean(state == "infected"),
-                          resistant = ~mean(state == "resistant")))$model
-}
+  # a check only happens on the tick the clock comes round
+  abm_rules(state ~ if_else(
+    state == "infected" & timer == 0L & runif(n()) < recovery,
+    if_else(runif(n()) < gain_resistance, "resistant", "susceptible"),
+    state
+  ))
+)
 
 if (sys.nframe() == 0L) {
   ticks <- 2000
-  sis <- virus_run(gain_resistance = 0, ticks = ticks)
-  sir <- virus_run(gain_resistance = 1, ticks = ticks)
+  res <- abm_run(virus, go, ticks = ticks, seed = 1,
+                 params   = list(gain_resistance = c(0, 1)),
+                 measures = list(infected  = ~mean(state == "infected"),
+                                 resistant = ~mean(state == "resistant")),
+                 record   = "globals")$model
+  sis <- res[res$gain_resistance == 0, ]
+  sir <- res[res$gain_resistance == 1, ]
   tail_of <- function(g, col) mean(g[[col]][g$tick > ticks - 200])
   cat(sprintf("SIS (gain_resistance = 0): infected %.3f, resistant %.3f\n",
               tail_of(sis, "infected"), tail_of(sis, "resistant")))

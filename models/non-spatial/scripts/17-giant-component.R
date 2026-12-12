@@ -10,8 +10,8 @@ gc_model <- abm_setup(agents = abm_agents(n = 400),
                       network = abm_network(type = "empty"))
 
 go <- abm_go(
-  abm_match(pair = "random", eligible = runif(n()) < 0.05),
-  abm_link()
+  abm_match(pair = "random", eligible = runif(n()) < 0.05,
+            abm_link())
 )
 
 # The result carries only the final network, so the sweep is one run per
@@ -31,7 +31,7 @@ cat(sprintf("%-8s %12s %14s %12s\n", "ticks", "edges", "mean degree",
             "largest"))
 sweep <- do.call(rbind, lapply(c(10, 20, 30, 40, 50, 60, 80, 100, 150, 200),
   function(tk) {
-    r <- abm_run(gc_model, go, ticks = tk, seed = 1)
+    r <- abm_run(gc_model, go, ticks = tk, seed = 1, record = "final")
     e <- abm_edges(r)
     d <- 2 * nrow(e) / 400
     l <- largest(400, e)

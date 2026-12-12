@@ -1144,3 +1144,39 @@ test_that("in-place writes: character columns, and across nested-step blocks", {
   )
   untouched(m_blk, go_blk, "writes after a nested match block")
 })
+
+test_that("nearest match with cost = reading relation columns runs natively and agrees with R", {
+  # Directed preferences on a bipartite population: forward rank, backward rank,
+  # presence (.pref / .pref_back), and missing pairs (NA)
+  edges <- data.frame(
+    from = c(1L, 1L, 2L, 2L, 3L, 4L, 5L, 6L),
+    to   = c(4L, 5L, 5L, 6L, 6L, 1L, 2L, 1L),
+    r    = c(2,  1,  1,  3,  2,  5,  1,  4),
+    prio = c(10L, 20L, 5L, 15L, 1L, 3L, 2L, 8L),
+    ok   = c(TRUE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE),
+    tag  = c("a", "b", "a", "b", "a", "b", "a", "b")
+  )
+  m <- abm_setup(
+    agents = list(
+      men   = abm_agents(n = 3, worst = 0, pick = NA_integer_, cval = NA_real_),
+      women = abm_agents(n = 3, tag = "b")
+    ),
+    relations = list(pref = abm_relation(edges, r = NA_real_, prio = NA_integer_,
+                                         ok = NA, tag = NA_character_)),
+    seed = 1
+  )
+  go_rel <- abm_go(
+    abm_match(
+      pair = "nearest",
+      cost = if_else(.pref & pref_ok & pref_r > own_worst,
+                     pref_r + if_else(.pref_back, 0.01 * pref_prio_back, 0) +
+                       if_else(pref_tag == tag, 0, 0.5),
+                     NA_real_),
+      eligible = .group == "men", among = .group == "women",
+      abm_rules(pick ~ .partner, cval ~ .cost, worst ~ if_else(!is.na(.partner), pref_r, worst))
+    )
+  )
+  expect_engines_agree(m, go_rel, ticks = 3, seed = 7, what = "nearest cost= with relations")
+  run_in("rust", m, go_rel, ticks = 3, seed = 7)
+  expect_identical(loop_stats()[["declined"]], 0L)
+})

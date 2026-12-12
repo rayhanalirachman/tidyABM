@@ -9,7 +9,7 @@ Run any of them with `Rscript <file>`, from the repository root or from this
 directory:
 
 ```bash
-Rscript models/spatial/scripts/01-life.R
+Rscript models/spatial/scripts/sp-01-life.R
 ```
 
 Every script carries its own `library(tidyABM)` and model. The one shared file
@@ -22,17 +22,17 @@ full runs.
 
 | script | model | tier | runtime | figures | viewer |
 |---|---|---|---|---|---|
-| `01-life.R` | [1. Conway's Game of Life](../01-life.md) | L0 | 40 s | `01-life.png`, `01-life-lattice.png`, `01-life-strip.png` | `01-life.html` |
-| `02-ca1d.R` | [2. Elementary 1-D CA, rules 90 and 30](../02-ca1d.md) | L0 + L1 | 2 s | `02-ca1d.png` | |
-| `03-fire.R` | [3. Forest Fire, density sweep](../03-fire.md) | L0 | 50 s | `03-fire.png`, `03-fire-lattice.png`, `03-fire-strip.png` | `03-fire.html` |
-| `04-schelling.R` | [4. Schelling with geography, tolerance sweep](../04-schelling.md) | L0 | 7 s | `04-schelling.png`, `04-schelling-lattice.png` | `04-schelling.html` |
-| `05-wolf-sheep.R` | [5. Wolf–Sheep–Grass, three regimes](../05-wolf-sheep.md) | L2 | 26 s | `05-wolf-sheep.png`, `05-wolf-sheep-lattice.png`, `05-wolf-sheep-strip.png` | `05-wolf-sheep.html` |
-| `06-ants.R` | [6. Ants, pheromone foraging](../06-ants.md) | L2 | 21 s | `06-ants.png`, `06-ants-lattice.png`, `06-ants-strip.png` | `06-ants.html` |
-| `08-sugarscape.R` | [8. Sugarscape, carrying capacity](../08-sugarscape.md) | L2+ | 17 s | `08-sugarscape.png`, `08-sugarscape-lattice.png`, `08-sugarscape-strip.png` | `08-sugarscape.html` |
-| `09-langton.R` | [9. Langton's Ant, against a reference](../09-langton.md) | L2+ | 75 s | `09-langton.png` | |
-| `10-ising.R` | [10. Ising, temperature sweep](../10-ising.md) | L0 | 12 s | `10-ising.png`, `10-ising-lattice.png` | |
-| `11-daisyworld.R` | [11. Daisyworld, luminosity sweep](../11-daisyworld.md) | L0 | 110 s | `11-daisyworld.png` | |
-| `13-rebellion.R` | [13. Rebellion, legitimacy sweep](../13-rebellion.md) | L2+ | 55 s | `13-rebellion.png`, `13-rebellion-lattice.png` | `13-rebellion.html` |
+| `sp-01-life.R` | [1. Conway's Game of Life](../sp-01-life.md) | L0 | 40 s | `sp-01-life.png`, `sp-01-life-lattice.png`, `sp-01-life-strip.png` | `01-life.html` |
+| `sp-02-ca1d.R` | [2. Elementary 1-D CA, rules 90 and 30](../sp-02-ca1d.md) | L0 + L1 | 2 s | `sp-02-ca1d.png` | |
+| `sp-03-fire.R` | [3. Forest Fire, density sweep](../sp-03-fire.md) | L0 | 50 s | `sp-03-fire.png`, `sp-03-fire-lattice.png`, `sp-03-fire-strip.png` | `03-fire.html` |
+| `sp-04-schelling.R` | [4. Schelling with geography, tolerance sweep](../sp-04-schelling.md) | L0 | 7 s | `sp-04-schelling.png`, `sp-04-schelling-lattice.png` | `04-schelling.html` |
+| `sp-05-wolf-sheep.R` | [5. Wolf–Sheep–Grass, three regimes](../sp-05-wolf-sheep.md) | L2 | 26 s | `sp-05-wolf-sheep.png`, `sp-05-wolf-sheep-lattice.png`, `sp-05-wolf-sheep-strip.png` | `05-wolf-sheep.html` |
+| `sp-06-ants.R` | [6. Ants, pheromone foraging](../sp-06-ants.md) | L2 | 21 s | `sp-06-ants.png`, `sp-06-ants-lattice.png`, `sp-06-ants-strip.png` | `06-ants.html` |
+| `sp-08-sugarscape.R` | [8. Sugarscape, carrying capacity](../sp-08-sugarscape.md) | L2+ | 17 s | `sp-08-sugarscape.png`, `sp-08-sugarscape-lattice.png`, `sp-08-sugarscape-strip.png` | `08-sugarscape.html` |
+| `sp-09-langton.R` | [9. Langton's Ant, against a reference](../sp-09-langton.md) | L2+ | 75 s | `sp-09-langton.png` | |
+| `sp-10-ising.R` | [10. Ising, temperature sweep](../sp-10-ising.md) | L0 | 12 s | `sp-10-ising.png`, `sp-10-ising-lattice.png` | |
+| `sp-11-daisyworld.R` | [11. Daisyworld, luminosity sweep](../sp-11-daisyworld.md) | L0 | 110 s | `sp-11-daisyworld.png` | |
+| `sp-13-rebellion.R` | [13. Rebellion, legitimacy sweep](../sp-13-rebellion.md) | L2+ | 55 s | `sp-13-rebellion.png`, `sp-13-rebellion-lattice.png` | `13-rebellion.html` |
 
 Runtimes are wall-clock on a two-core container and include the figures, which
 in a few cases means one extra run at the headline parameters (Langton's Ant

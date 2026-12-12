@@ -1450,6 +1450,8 @@ struct MatchPlan {
     roles: Vec<SEXP>,
     /// `pair = "one_of"` with bare `among = .R` / `.R_back`: `(rel_name, back)`
     among_rel: Option<(SEXP, bool)>,
+    /// `pair = "nearest"` with `cost =` reading relation columns
+    cost_rels: Vec<SeqRel>,
     /// `pair = "one_of"` with candidate-only `weight =`
     has_weight: bool,
     /// `pair = "nearest"` with continuous-space torus distance
@@ -2021,6 +2023,10 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             }
             _ => None,
         };
+        let cost_rels = match find_str(x, b"cost_rel")? {
+            Some(ri) => parse_rels(elt(x, ri))?,
+            None => Vec::new(),
+        };
         Some(MatchPlan {
             pair: int1(b"pair")?,
             size_n: usize::try_from(size_n).map_err(|_| bad("match size"))?,
@@ -2030,6 +2036,7 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             among: lgl1(b"among")?,
             roles: chars(field(x, b"roles")?)?,
             among_rel,
+            cost_rels,
             has_weight: flag_opt(b"has_weight")?,
             use_torus: flag_opt(b"use_torus")?,
             dims,

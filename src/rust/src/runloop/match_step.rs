@@ -1263,8 +1263,14 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
         }
     }
     // `nearest` with `cost =`: prepare pair-view column inputs before RNG
+    struct CostRelData<'a> {
+        ef: &'a [i32],
+        et: &'a [i32],
+        val: Option<Vals<'a>>,
+        back: bool,
+    }
     let mut cost_prog: *const RxProgram = std::ptr::null();
-    let mut cost_cols: Vec<(i32, Option<Vals<'_>>)> = Vec::new();
+    let mut cost_cols: Vec<(i32, Option<Vals<'_>>, Option<CostRelData<'_>>)> = Vec::new();
     let mut cost_rest: Vec<Vals> = Vec::new();
     let mut cost_xy: Option<(Vec<f64>, Option<Vec<f64>>)> = None;
     if mt.pair == 6 && n > 0 {
@@ -1276,12 +1282,73 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
         for (j, &c) in gp2.cols.iter().enumerate() {
             let vk = gp2.wslot[j];
             if vk == 2 || vk == 3 {
-                cost_cols.push((vk, None));
+                cost_cols.push((vk, None, None));
+            } else if vk == 4 {
+                let Some(sr) = mt
+                    .cost_rels
+                    .iter()
+                    .find(|sr| sr.name == c || bytes(sr.name) == bytes(c))
+                else {
+                    return decline("cost relation spec missing");
+                };
+                let Some(ri) = find_str(st, b"relations")? else {
+                    return decline("no relations for cost");
+                };
+                let rels_s = elt(st, ri);
+                if rels_s == rapi_nil() {
+                    return decline("no relations for cost");
+                }
+                let Some(rk) = find(names_of(rels_s)?, sr.rel) else {
+                    return decline("cost relation not found");
+                };
+                let rel = elt(rels_s, rk);
+                let Some(ei) = find_str(rel, b"edges")? else {
+                    return decline("cost relation without edges");
+                };
+                let edges = elt(rel, ei);
+                let (Some(fi_c), Some(ti_c)) = (find_str(edges, b"from")?, find_str(edges, b"to")?)
+                else {
+                    return decline("cost relation edges without from/to");
+                };
+                let (Some(ef), Some(et)) = (
+                    store::numbers_of::<i32>(elt(edges, fi_c), INTSXP)?,
+                    store::numbers_of::<i32>(elt(edges, ti_c), INTSXP)?,
+                ) else {
+                    return decline("cost relation edges not integer");
+                };
+                if ef.len() != et.len() {
+                    return decline("cost relation malformed edges");
+                }
+                let val = if bytes(sr.col).is_empty() {
+                    None
+                } else {
+                    let Some(ci) = find(names_of(edges)?, sr.col) else {
+                        return decline("cost relation column not found");
+                    };
+                    let csexp = elt(edges, ci);
+                    if !st_all_bare(&[csexp])? {
+                        return decline("cost relation column with attributes");
+                    }
+                    let Some(ev) = expr::vals_of(csexp, false)? else {
+                        return decline("cost relation column of unsupported type");
+                    };
+                    Some(ev)
+                };
+                cost_cols.push((
+                    vk,
+                    None,
+                    Some(CostRelData {
+                        ef,
+                        et,
+                        val,
+                        back: sr.back,
+                    }),
+                ));
             } else {
                 let Some(v) = stacked_pad(groups, c, &sizes)? else {
                     return decline("a cost column of another kind");
                 };
-                cost_cols.push((vk, Some(v)));
+                cost_cols.push((vk, Some(v), None));
             }
         }
         if gp2.wslot.contains(&3) {
@@ -1803,8 +1870,22 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                         ci.push(c);
                     }
                 }
+                let mut sub_pos: Option<Vec<u32>> = None;
+                let mut cand_pos: Option<Vec<u32>> = None;
+                if cost_cols.iter().any(|(vk, _, _)| *vk == 4) {
+                    let mut sp = vec![NO_ROW; n];
+                    for (i, &s) in subs.iter().enumerate() {
+                        sp[s] = i as u32;
+                    }
+                    let mut cp = vec![NO_ROW; n];
+                    for (j, &c) in cands.iter().enumerate() {
+                        cp[c] = j as u32;
+                    }
+                    sub_pos = Some(sp);
+                    cand_pos = Some(cp);
+                }
                 let mut cins: Vec<Vals> = Vec::with_capacity(cost_cols.len() + cost_rest.len());
-                for (vk, v) in &cost_cols {
+                for (vk, v, rel) in &cost_cols {
                     match vk {
                         0 => cins.push(tidyabm_core::expr::take(
                             v.as_ref().ok_or_else(|| bad("cost col"))?,
@@ -1834,6 +1915,75 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                                 })
                                 .collect();
                             cins.push(Vals::Dbl(std::borrow::Cow::Owned(dv)));
+                        }
+                        4 => {
+                            let rd = rel.as_ref().ok_or_else(|| bad("cost rel"))?;
+                            let sp = sub_pos.as_ref().ok_or_else(|| bad("sub_pos"))?;
+                            let cp = cand_pos.as_ref().ok_or_else(|| bad("cand_pos"))?;
+                            // SAFETY: reading R statics.
+                            let (na_real, na_str) =
+                                unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
+                            let cell_of = |r: usize| -> Option<usize> {
+                                let (fid, tid) = if rd.back {
+                                    (rd.et[r], rd.ef[r])
+                                } else {
+                                    (rd.ef[r], rd.et[r])
+                                };
+                                let fs = row_of.get(fid)?;
+                                let ts = row_of.get(tid)?;
+                                let s_i = sp[fs];
+                                let c_i = cp[ts];
+                                (s_i != NO_ROW && c_i != NO_ROW)
+                                    .then_some(s_i as usize * nc + c_i as usize)
+                            };
+                            let out_v = match &rd.val {
+                                None => {
+                                    let mut out = vec![0i32; nv];
+                                    for r in 0..rd.ef.len() {
+                                        if let Some(pos) = cell_of(r) {
+                                            out[pos] = 1;
+                                        }
+                                    }
+                                    Vals::Lgl(std::borrow::Cow::Owned(out))
+                                }
+                                Some(Vals::Dbl(x)) => {
+                                    let mut out = vec![na_real; nv];
+                                    for r in 0..rd.ef.len() {
+                                        if let Some(pos) = cell_of(r) {
+                                            out[pos] = x[r];
+                                        }
+                                    }
+                                    Vals::Dbl(std::borrow::Cow::Owned(out))
+                                }
+                                Some(Vals::Int(x)) => {
+                                    let mut out = vec![NA_INT; nv];
+                                    for r in 0..rd.ef.len() {
+                                        if let Some(pos) = cell_of(r) {
+                                            out[pos] = x[r];
+                                        }
+                                    }
+                                    Vals::Int(std::borrow::Cow::Owned(out))
+                                }
+                                Some(Vals::Lgl(x)) => {
+                                    let mut out = vec![NA_INT; nv];
+                                    for r in 0..rd.ef.len() {
+                                        if let Some(pos) = cell_of(r) {
+                                            out[pos] = x[r];
+                                        }
+                                    }
+                                    Vals::Lgl(std::borrow::Cow::Owned(out))
+                                }
+                                Some(Vals::Str(x)) => {
+                                    let mut out = vec![na_str; nv];
+                                    for r in 0..rd.ef.len() {
+                                        if let Some(pos) = cell_of(r) {
+                                            out[pos] = x[r];
+                                        }
+                                    }
+                                    Vals::Str(std::borrow::Cow::Owned(out))
+                                }
+                            };
+                            cins.push(out_v);
                         }
                         _ => return Err(bad("cost input kind")),
                     }

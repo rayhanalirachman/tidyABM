@@ -1635,8 +1635,7 @@ rl_prep_match <- function(step, state) {
       }
     }
     msyms <- c(sh$by, sh$dot_by,
-               unlist(lapply(comp, `[[`, "syms"), use.names = FALSE),
-               if (!is.null(sh$cost_cp)) sh$cost_cp$syms)
+               unlist(lapply(comp, `[[`, "syms"), use.names = FALSE))
     if (any(msyms %in% rel_names)) return(NULL)
   }
   cols <- model_columns(state$groups)
@@ -1679,6 +1678,7 @@ rl_prep_match <- function(step, state) {
   sp <- state$space %||% state$lattice
   dims <- if (!is.null(sp)) as.double(sp$dims) else double()
   torus <- if (!is.null(sp)) as.logical(rep_len(sp$torus %||% FALSE, length(dims))) else logical()
+  cost_rel <- NULL
   if (!is.null(sh$cost_cp)) {
     cp <- sh$cost_cp
     cenv <- rlang::quo_get_env(step$cost)
@@ -1688,9 +1688,13 @@ rl_prep_match <- function(step, state) {
     csrc <- integer(length(csyms))
     vkind <- integer(length(csyms))
     vcol <- character(length(csyms))
+    cost_rel_syms <- character()
     for (j in seq_along(csyms)) {
       s <- csyms[[j]]
-      if (s %in% cols) {
+      if (s %in% rel_names) {
+        csrc[[j]] <- 1L; vkind[[j]] <- 4L; vcol[[j]] <- s
+        cost_rel_syms <- c(cost_rel_syms, s)
+      } else if (s %in% cols) {
         csrc[[j]] <- 1L; vkind[[j]] <- 0L; vcol[[j]] <- s
       } else if (startsWith(s, "own_") && sub("^own_", "", s) %in% cols) {
         csrc[[j]] <- 1L; vkind[[j]] <- 1L; vcol[[j]] <- sub("^own_", "", s)
@@ -1706,6 +1710,15 @@ rl_prep_match <- function(step, state) {
       } else {
         return(NULL)
       }
+    }
+    if (length(cost_rel_syms)) {
+      hits <- lapply(cost_rel_syms, resolve_relation_name, relations = state$relations)
+      cost_rel <- list(
+        names = cost_rel_syms,
+        rel   = vapply(hits, `[[`, "", "rel"),
+        col   = vapply(hits, function(h) h$col %||% "", ""),
+        back  = vapply(hits, function(h) isTRUE(h$back), NA)
+      )
     }
     o <- order(csrc)
     csyms <- csyms[o]; csrc <- csrc[o]; vkind <- vkind[o]; vcol <- vcol[o]
@@ -1806,6 +1819,7 @@ rl_prep_match <- function(step, state) {
                                among = has_among_prog,
                                among_rel = among_rel,
                                among_back = among_back,
+                               cost_rel = cost_rel,
                                has_weight = isTRUE(sh$has_weight),
                                use_torus = use_torus,
                                dims = dims, torus = torus,

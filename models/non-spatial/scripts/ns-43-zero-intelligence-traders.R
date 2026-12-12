@@ -1,0 +1,144 @@
+# 43. Zero-intelligence traders in a continuous double auction
+#     (Gode & Sunder 1993, JPE 101(1): 119-137)
+#
+# Buyers hold a redemption value, sellers a cost, and neither has any strategy
+# whatever: a buyer shouts a bid drawn uniformly below its value, a seller an
+# ask drawn uniformly above its cost, and that is the whole of their
+# intelligence. A shout that crosses the standing quote on the other side
+# trades immediately at that quote; the two traders leave and the book clears.
+#
+# Gode & Sunder's result is that this market is nearly fully efficient. The
+# discipline comes from the budget constraint plus the auction rules, not from
+# the traders -- "the market is a partial substitute for individual
+# rationality". Removing the constraint (ZI-U, quotes drawn over the whole
+# price range) is what breaks it.
+#
+# This is the model the corpus could not previously reach, and it is the reason
+# for two changes to the grammar. A trade has to mark the *counterparty*, who
+# is whoever the book says holds the best quote and is nobody's match partner
+# -- that is abm_tell(to = <an id>). And a trader has to draw a quote and then
+# decide whether that quote crosses, inside the same step -- which needs the
+# rules in abm_sequential() to cascade.
+
+library(tidyABM)
+
+zi <- abm_setup(
+  agents = list(
+    buyers = abm_agents(
+      n = 12,
+      value = ~seq(max_price * 0.95, max_price * 0.15, length.out = n),
+      cap   = ~if (constrained) value else rep(max_price, n),   # ZI-C vs ZI-U
+      bid = 0, buy_cross = FALSE, buy_improves = FALSE,
+      traded = FALSE, price = NA_real_
+    ),
+    sellers = abm_agents(
+      n = 12,
+      cost   = ~seq(max_price * 0.05, max_price * 0.85, length.out = n),
+      floor_ = ~if (constrained) cost else rep(0, n),
+      ask = 0, sell_cross = FALSE, sell_improves = FALSE,
+      traded = FALSE, price = NA_real_
+    )
+  ),
+  globals = list(constrained = TRUE, max_price = 200,
+                 best_bid = -Inf, best_bid_id = NA_integer_,
+                 best_ask =  Inf, best_ask_id = NA_integer_,
+                 buyer_id = NA_integer_, seller_id = NA_integer_,
+                 trade_price = NA_real_)
+)
+
+shout <- abm_go(
+  # a fresh book each round, and no trade recorded yet
+  abm_global(best_bid ~ -Inf, best_bid_id ~ NA_integer_,
+             best_ask ~ Inf,  best_ask_id ~ NA_integer_,
+             buyer_id ~ NA_integer_, seller_id ~ NA_integer_,
+             trade_price ~ NA_real_),
+
+  # everybody shouts once, in a shuffled order. Each rule below reads what the
+  # rule above it wrote, which is what makes "draw, then check the book"
+  # expressible at all.
+  abm_sequential(
+    bid          ~ if (traded) 0 else runif(1, 0, cap),
+    buy_cross    ~ !traded & bid >= best_ask,
+    buy_improves ~ !traded & !buy_cross & bid > best_bid,
+    trade_price  ~ if (buy_cross) best_ask else trade_price,
+    seller_id    ~ if (buy_cross) best_ask_id else seller_id,
+    buyer_id     ~ if (buy_cross) .id else buyer_id,
+    best_bid     ~ if (buy_cross) -Inf else if (buy_improves) bid else best_bid,
+    best_bid_id  ~ if (buy_cross) NA_integer_ else if (buy_improves) .id else best_bid_id,
+    best_ask     ~ if (buy_cross) Inf else best_ask,
+    best_ask_id  ~ if (buy_cross) NA_integer_ else best_ask_id,
+
+    ask           ~ if (traded) 0 else runif(1, floor_, max_price),
+    sell_cross    ~ !traded & ask <= best_bid,
+    sell_improves ~ !traded & !sell_cross & ask < best_ask,
+    trade_price   ~ if (sell_cross) best_bid else trade_price,
+    buyer_id      ~ if (sell_cross) best_bid_id else buyer_id,
+    seller_id     ~ if (sell_cross) .id else seller_id,
+    best_ask      ~ if (sell_cross) Inf else if (sell_improves) ask else best_ask,
+    best_ask_id   ~ if (sell_cross) NA_integer_ else if (sell_improves) .id else best_ask_id,
+    best_bid      ~ if (sell_cross) -Inf else best_bid,
+    best_bid_id   ~ if (sell_cross) NA_integer_ else best_bid_id
+  ),
+
+  # the trade itself: each side of it reaches across and fills the other
+  abm_tell(traded ~ TRUE, price ~ trade_price,
+           to = buyer_id,  when = .id == seller_id),
+  abm_tell(traded ~ TRUE, price ~ trade_price,
+           to = seller_id, when = .id == buyer_id)
+)
+
+if (sys.nframe() == 0L) {
+  values <- seq(200 * 0.95, 200 * 0.15, length.out = 12)
+  costs  <- seq(200 * 0.05, 200 * 0.85, length.out = 12)
+  # the competitive equilibrium: the most a market of these traders could earn
+  best <- sum(pmax(sort(values, decreasing = TRUE) - sort(costs), 0))
+  max_trades <- sum(sort(values, decreasing = TRUE) > sort(costs))
+
+  res <- abm_run(zi, shout, ticks = 25, seed = 1,
+                 params = list(constrained = c(TRUE, FALSE)), reps = 6,
+                 record = "final")$agents
+
+  collected <- list()
+  for (con in c(TRUE, FALSE)) {
+    sub <- res[res$constrained == con, ]
+    out <- lapply(split(sub, sub$.rep), function(final) {
+      b <- final[final$.group == "buyers"  & final$traded, ]
+      s <- final[final$.group == "sellers" & final$traded, ]
+      earned <- sum(b$value - b$price) + sum(s$price - s$cost)
+      list(efficiency = earned / best, trades = nrow(b),
+           mean_price = mean(c(b$price, s$price)))
+    })
+    cat(sprintf("%-5s  efficiency %5.1f%%   trades %4.1f of %d   mean price %5.1f\n",
+                if (con) "ZI-C" else "ZI-U",
+                100 * mean(vapply(out, function(o) o$efficiency, numeric(1))),
+                mean(vapply(out, function(o) o$trades, numeric(1))),
+                max_trades,
+                mean(vapply(out, function(o) o$mean_price, numeric(1)))))
+    collected[[length(collected) + 1]] <- data.frame(
+      market = if (con) "ZI-C (budget constrained)" else "ZI-U (unconstrained)",
+      seed = 1:6,
+      efficiency = vapply(out, function(o) o$efficiency, numeric(1)))
+  }
+
+  # --- figure -------------------------------------------------------------
+  # Final-state comparison: allocative efficiency, with and without the budget
+  # constraint. Gode and Sunder's point is the height of the first bar.
+  library(ggplot2)
+
+  .file <- grep("^--file=", commandArgs(), value = TRUE)
+  source(file.path(dirname(sub("^--file=", "", c(.file, "x")[1])), "../../fig_file.R"))
+
+  d <- do.call(rbind, collected)
+
+  fig <- ggplot(d, aes(market, efficiency)) +
+    geom_hline(yintercept = 1, linetype = "dashed", colour = "grey50") +
+    stat_summary(fun = mean, geom = "col", fill = "grey30", width = 0.55) +
+    geom_point(size = 1.5, alpha = 0.7) +
+    theme_minimal() +
+    labs(title = "Zero-intelligence traders: the market, not the trader",
+         subtitle = "allocative efficiency, 12 buyers and 12 sellers, 6 seeds",
+         x = NULL, y = "efficiency (share of the competitive surplus)")
+  print(fig)
+  ggsave(fig_file("ns-43-zero-intelligence-traders.png"), fig, width = 6,
+         height = 4, dpi = 120)
+}

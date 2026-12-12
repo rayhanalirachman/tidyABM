@@ -31,7 +31,11 @@ test_that("model scripts define nothing loose before the first run", {
 
 test_that("model pages define nothing loose before the first run", {
   skip_if_not(dir.exists(models), "models/ is not in this tree")
-  pages <- Sys.glob(file.path(models, "*", "[0-9]*.md"))
+  pages <- c(
+    Sys.glob(file.path(models, "non-spatial", "ns-[0-9]*.md")),
+    Sys.glob(file.path(models, "spatial", "sp-[0-9]*.md"))
+  )
+  expect_gt(length(pages), 60)
   for (f in pages) {
     x <- readLines(f, encoding = "UTF-8")
     open <- which(x == "```r")[1]

@@ -5126,9 +5126,21 @@ pub(crate) mod tests {
             let got = fp.outputs()[i].as_vals(&ins, &scratch);
             match (expected, got) {
                 (Vals::Dbl(e), Vals::Dbl(g)) => {
-                    let eb: Vec<u64> = e.iter().map(|v| v.to_bits()).collect();
-                    let gb: Vec<u64> = g.iter().map(|v| v.to_bits()).collect();
-                    assert_eq!(gb, eb, "rule {i} mismatch");
+                    assert_eq!(g.len(), e.len(), "rule {i} length mismatch");
+                    for (j, (&gv, &ev)) in g.iter().zip(e.iter()).enumerate() {
+                        // NaN * NaN may pick either operand's sign bit on x86_64;
+                        // check exact bits otherwise and R's low-32 NA payload for NaN.
+                        let same = gv.to_bits() == ev.to_bits()
+                            || (gv.is_nan()
+                                && ev.is_nan()
+                                && (gv.to_bits() & 0xFFFF_FFFF) == (ev.to_bits() & 0xFFFF_FFFF));
+                        assert!(
+                            same,
+                            "rule {i} row {j} mismatch: {:016x} vs {:016x}",
+                            gv.to_bits(),
+                            ev.to_bits()
+                        );
+                    }
                 }
                 (Vals::Lgl(e), Vals::Lgl(g)) => assert_eq!(&*g, &*e, "rule {i} mismatch"),
                 _ => panic!("type mismatch at rule {i}"),

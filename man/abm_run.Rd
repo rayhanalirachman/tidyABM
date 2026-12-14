@@ -16,7 +16,8 @@ abm_run(
   seed = NULL,
   record = "all",
   progress = NULL,
-  cores = NULL
+  cores = NULL,
+  scenarios = NULL
 )
 }
 \arguments{
@@ -90,6 +91,11 @@ Windows cannot fork: there the runs go to a pool of R sessions started for
 the sweep (\code{\link[parallel:makePSOCKcluster]{parallel::makePSOCKcluster()}}), each with the caller's attached
 packages, \code{tidyABM} options and global workspace, which costs a second or
 two to start.}
+
+\item{scenarios}{Optional named list of scenarios to compare, each \code{NULL}
+(no change), an \code{\link[=abm_shock]{abm_shock()}} or a list of them. Every scenario runs the
+whole experiment -- each \code{params} combination, \code{reps} times -- under the
+same \code{seed}. See \emph{Scenarios} below.}
 }
 \value{
 An \code{abm_result} holding two tibbles. \verb{$agents} has one row per agent
@@ -205,6 +211,30 @@ setup's. A function given a single run gets \code{seed} for the world, and the r
 uses a seed derived from it, which is not \code{seed}: a model pinned to a number
 with a built world will not return that number if it is rebuilt as a
 function, nor as a one-value sweep without a setup seed.
+}
+
+\section{Scenarios}{
+
+
+A scenario is one version of the experiment, made of the shocks
+(\code{\link[=abm_shock]{abm_shock()}}) that change globals partway through a run. The model in
+\code{\link[=abm_go]{abm_go()}} is the same in all of them, which is what makes them comparable:
+
+\if{html}{\out{<div class="sourceCode r">}}\preformatted{abm_run(m, go, ticks = 400, reps = 50, seed = 1,
+        scenarios = list(
+          baseline = NULL,
+          zakat    = abm_shock(zakat ~ 1, start = 200),
+          both     = list(abm_shock(zakat ~ 1, start = 200),
+                          abm_shock(G0 ~ 25, start = 250, end = 270))))
+}\if{html}{\out{</div>}}
+
+The results are stacked with a \code{.scenario} column in front. Every scenario
+uses the same seed (one is drawn if \code{seed} is \code{NULL}), so run \code{.run} of each
+draws the same numbers and the runs are paired: up to the first shock they
+are identical, and afterwards the difference between two of them is the
+effect of the shocks rather than of different draws. That pairing lasts as
+long as the shocks leave the number of draws per tick unchanged; a shock that
+changes, say, how many agents draw a random number moves the later draws.
 }
 
 \section{Measures}{

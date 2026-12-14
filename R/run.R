@@ -111,6 +111,29 @@
 #' with a built world will not return that number if it is rebuilt as a
 #' function, nor as a one-value sweep without a setup seed.
 #'
+#' @section Scenarios:
+#'
+#' A scenario is one version of the experiment, made of the shocks
+#' ([abm_shock()]) that change globals partway through a run. The model in
+#' [abm_go()] is the same in all of them, which is what makes them comparable:
+#'
+#' ```r
+#' abm_run(m, go, ticks = 400, reps = 50, seed = 1,
+#'         scenarios = list(
+#'           baseline = NULL,
+#'           zakat    = abm_shock(zakat ~ 1, start = 200),
+#'           both     = list(abm_shock(zakat ~ 1, start = 200),
+#'                           abm_shock(G0 ~ 25, start = 250, end = 270))))
+#' ```
+#'
+#' The results are stacked with a `.scenario` column in front. Every scenario
+#' uses the same seed (one is drawn if `seed` is `NULL`), so run `.run` of each
+#' draws the same numbers and the runs are paired: up to the first shock they
+#' are identical, and afterwards the difference between two of them is the
+#' effect of the shocks rather than of different draws. That pairing lasts as
+#' long as the shocks leave the number of draws per tick unchanged; a shock that
+#' changes, say, how many agents draw a random number moves the later draws.
+#'
 #' @section Measures:
 #'
 #' `measures` records a summary of the population once per tick, without keeping
@@ -234,6 +257,11 @@
 #'   packages, `tidyABM` options and global workspace, which costs a second or
 #'   two to start.
 #'
+#' @param scenarios Optional named list of scenarios to compare, each `NULL`
+#'   (no change), an [abm_shock()] or a list of them. Every scenario runs the
+#'   whole experiment -- each `params` combination, `reps` times -- under the
+#'   same `seed`. See *Scenarios* below.
+#'
 #' @return An `abm_result` holding two tibbles. `$agents` has one row per agent
 #'   per recorded tick; with several agent groups it holds the union of their
 #'   columns, so a column one group does not have is `NA` on the other group's
@@ -257,7 +285,7 @@
 #' many$model
 abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
                     checks = NULL, until = NULL, seed = NULL, record = "all",
-                    progress = NULL, cores = NULL) {
+                    progress = NULL, cores = NULL, scenarios = NULL) {
   if (!is.function(model) && !inherits(model, "abm_model")) {
     abm_abort(
       c("{.arg model} must come from {.fn abm_setup}, or be a function that returns one.",
@@ -267,6 +295,12 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
   if (!inherits(go, "abm_go")) {
     abm_abort("{.arg go} must come from {.fn abm_go}.",
               class = "tidyABM_bad_go")
+  }
+  if (!is.null(scenarios)) {
+    return(run_scenarios(scenarios, model, go, seed, list(
+      ticks = ticks, params = params, reps = reps, measures = measures,
+      checks = checks, until = until, record = record, progress = progress,
+      cores = cores)))
   }
   if (!rlang::is_scalar_integerish(ticks) || is.na(ticks) || ticks < 0) {
     abm_abort("{.arg ticks} must be a single non-negative whole number.",
@@ -482,7 +516,8 @@ run_once <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     space_edges = model$space_edges,
     relations   = model$relations,
     match       = NULL,
-    next_id     = n_agents(model) + 1L
+    next_id     = n_agents(model) + 1L,
+    agent_specs = model$agent_specs
   )
 
   snapshots <- vector("list", ticks + 1L)

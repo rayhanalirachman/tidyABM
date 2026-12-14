@@ -1,5 +1,10 @@
 # tidyABM (development version)
 
+* New `abm_shock()` and `abm_run(scenarios =)`: change globals partway through a
+  run without writing the change into `abm_go()`, as `sfcr_shock()` does in sfcr.
+  Each named scenario is a list of shocks; every scenario runs the whole
+  experiment under the same seed, so its runs are paired with the others', and
+  the results come back stacked with a `.scenario` column.
 * `abm_run(seed =)` now reproduces a single run end to end, its starting world
   included, as one seed does in NetLogo, Mesa and Agents.jl. A world that
   `abm_setup()` drew at random, with no `seed` of its own, is drawn again from

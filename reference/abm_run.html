@@ -68,7 +68,8 @@ and records the whole population after every tick.</p>
 <span>  seed <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  record <span class="op">=</span> <span class="st">"all"</span>,</span>
 <span>  progress <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  cores <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  cores <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  scenarios <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -168,6 +169,13 @@ the sweep (<code><a href="https://rdrr.io/r/parallel/makeCluster.html" class="ex
 packages, <code>tidyABM</code> options and global workspace, which costs a second or
 two to start.</p></dd>
 
+
+<dt id="arg-scenarios">scenarios<a class="anchor" aria-label="anchor" href="#arg-scenarios"></a></dt>
+<dd><p>Optional named list of scenarios to compare, each <code>NULL</code>
+(no change), an <code><a href="abm_shock.html">abm_shock()</a></code> or a list of them. Every scenario runs the
+whole experiment – each <code>params</code> combination, <code>reps</code> times – under the
+same <code>seed</code>. See <em>Scenarios</em> below.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -265,6 +273,28 @@ setup's. A function given a single run gets <code>seed</code> for the world, and
 uses a seed derived from it, which is not <code>seed</code>: a model pinned to a number
 with a built world will not return that number if it is rebuilt as a
 function, nor as a one-value sweep without a setup seed.</p>
+    </div>
+    <div class="section level2">
+    <h2 id="scenarios">Scenarios<a class="anchor" aria-label="anchor" href="#scenarios"></a></h2>
+
+
+
+<p>A scenario is one version of the experiment, made of the shocks
+(<code><a href="abm_shock.html">abm_shock()</a></code>) that change globals partway through a run. The model in
+<code><a href="abm_go.html">abm_go()</a></code> is the same in all of them, which is what makes them comparable:</p>
+<p></p><div class="sourceCode r"><pre><code><span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">m</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">400</span>, reps <span class="op">=</span> <span class="fl">50</span>, seed <span class="op">=</span> <span class="fl">1</span>,</span>
+<span>        scenarios <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span>
+<span>          baseline <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>          zakat    <span class="op">=</span> <span class="fu"><a href="../reference/abm_shock.html">abm_shock</a></span><span class="op">(</span><span class="va">zakat</span> <span class="op">~</span> <span class="fl">1</span>, start <span class="op">=</span> <span class="fl">200</span><span class="op">)</span>,</span>
+<span>          both     <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_shock.html">abm_shock</a></span><span class="op">(</span><span class="va">zakat</span> <span class="op">~</span> <span class="fl">1</span>, start <span class="op">=</span> <span class="fl">200</span><span class="op">)</span>,</span>
+<span>                          <span class="fu"><a href="../reference/abm_shock.html">abm_shock</a></span><span class="op">(</span><span class="va">G0</span> <span class="op">~</span> <span class="fl">25</span>, start <span class="op">=</span> <span class="fl">250</span>, end <span class="op">=</span> <span class="fl">270</span><span class="op">)</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></code></pre><p></p></div>
+<p>The results are stacked with a <code>.scenario</code> column in front. Every scenario
+uses the same seed (one is drawn if <code>seed</code> is <code>NULL</code>), so run <code>.run</code> of each
+draws the same numbers and the runs are paired: up to the first shock they
+are identical, and afterwards the difference between two of them is the
+effect of the shocks rather than of different draws. That pairing lasts as
+long as the shocks leave the number of draws per tick unchanged; a shock that
+changes, say, how many agents draw a random number moves the later draws.</p>
     </div>
     <div class="section level2">
     <h2 id="measures">Measures<a class="anchor" aria-label="anchor" href="#measures"></a></h2>

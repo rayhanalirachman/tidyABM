@@ -13,7 +13,8 @@ abm_space(
   dims,
   diagonals = NULL,
   torus = TRUE,
-  on = NULL
+  on = NULL,
+  patches = NULL
 )
 ```
 
@@ -44,7 +45,14 @@ abm_space(
   For `"grid"` only: optional name of an agent group to wire as patches.
   When omitted, a lone group without `n` is wired automatically; when
   every group specifies `n`, the grid is patchless (cells exist as
-  coordinate/occupancy slots without a patch group).
+  coordinate/occupancy slots without a patch group). With `patches`, the
+  name of the patch group (default `"patches"`).
+
+- patches:
+
+  For `"continuous"` only: optional number of patches along each axis,
+  to lay a grid of patch agents under the continuous box. `diagonals`
+  and `on` then apply to that grid.
 
 ## Value
 

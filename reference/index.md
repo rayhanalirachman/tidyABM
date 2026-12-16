@@ -115,6 +115,13 @@ Replaying a block of the steps above within a single tick.
 - [`abm_repeat()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_repeat.md)
   : Repeat a block of steps until a condition holds
 
+## Scenarios
+
+Changing globals partway through a run, for `abm_run(scenarios =)`.
+
+- [`abm_shock()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_shock.md)
+  : Change globals from one tick to another
+
 ## Working with results
 
 - [`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md)

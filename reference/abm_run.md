@@ -23,7 +23,8 @@ abm_run(
   seed = NULL,
   record = "all",
   progress = NULL,
-  cores = NULL
+  cores = NULL,
+  scenarios = NULL
 )
 ```
 
@@ -134,6 +135,15 @@ abm_run(
   ([`parallel::makePSOCKcluster()`](https://rdrr.io/r/parallel/makeCluster.html)),
   each with the caller's attached packages, `tidyABM` options and global
   workspace, which costs a second or two to start.
+
+- scenarios:
+
+  Optional named list of scenarios to compare, each `NULL` (no change),
+  an
+  [`abm_shock()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_shock.md)
+  or a list of them. Every scenario runs the whole experiment – each
+  `params` combination, `reps` times – under the same `seed`. See
+  *Scenarios* below.
 
 ## Value
 
@@ -266,6 +276,30 @@ the setup's. A function given a single run gets `seed` for the world,
 and the run uses a seed derived from it, which is not `seed`: a model
 pinned to a number with a built world will not return that number if it
 is rebuilt as a function, nor as a one-value sweep without a setup seed.
+
+## Scenarios
+
+A scenario is one version of the experiment, made of the shocks
+([`abm_shock()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_shock.md))
+that change globals partway through a run. The model in
+[`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
+is the same in all of them, which is what makes them comparable:
+
+    abm_run(m, go, ticks = 400, reps = 50, seed = 1,
+            scenarios = list(
+              baseline = NULL,
+              zakat    = abm_shock(zakat ~ 1, start = 200),
+              both     = list(abm_shock(zakat ~ 1, start = 200),
+                              abm_shock(G0 ~ 25, start = 250, end = 270))))
+
+The results are stacked with a `.scenario` column in front. Every
+scenario uses the same seed (one is drawn if `seed` is `NULL`), so run
+`.run` of each draws the same numbers and the runs are paired: up to the
+first shock they are identical, and afterwards the difference between
+two of them is the effect of the shocks rather than of different draws.
+That pairing lasts as long as the shocks leave the number of draws per
+tick unchanged; a shock that changes, say, how many agents draw a random
+number moves the later draws.
 
 ## Measures
 

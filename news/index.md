@@ -2,6 +2,15 @@
 
 ## tidyABM (development version)
 
+- New
+  [`abm_shock()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_shock.md)
+  and `abm_run(scenarios =)`: change globals partway through a run
+  without writing the change into
+  [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md),
+  as `sfcr_shock()` does in sfcr. Each named scenario is a list of
+  shocks; every scenario runs the whole experiment under the same seed,
+  so its runs are paired with the others’, and the results come back
+  stacked with a `.scenario` column.
 - `abm_run(seed =)` now reproduces a single run end to end, its starting
   world included, as one seed does in NetLogo, Mesa and Agents.jl. A
   world that
@@ -23,6 +32,19 @@
   parse error, and a rule with an empty index, such as `m[[1]][, j]`,
   could not be used in
   [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md).
+- Fixed: under the default generator, a seeded run with a rule such as
+  `x ~ if_else(state == "S" & runif(n()) < p, new, x)` could give
+  different numbers depending on whether the same
+  [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
+  had been run before in the session, so one set of parameters could
+  give one result alone and another within a sweep. Such a model gives
+  different numbers for the same seed than before (with
+  `options(tidyABM.rng = "r")` it does not).
+- Faster: rules evaluated per pair or per `.by` group, rules with
+  [`{ }`](https://rdrr.io/r/base/Paren.html) blocks,
+  [`pmin()`](https://rdrr.io/r/base/Extremes.html)/[`pmax()`](https://rdrr.io/r/base/Extremes.html)
+  of columns with missing values, vector-valued globals, and sweeps of
+  many short runs (compiled measures are kept between runs).
 - Faster: births that attach to the network, deaths that drop edges,
   network matches,
   [`any()`](https://rdrr.io/r/base/any.html)/[`all()`](https://rdrr.io/r/base/all.html)

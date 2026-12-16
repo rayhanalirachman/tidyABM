@@ -58,7 +58,8 @@
 <span>  <span class="va">dims</span>,</span>
 <span>  diagonals <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  torus <span class="op">=</span> <span class="cn">TRUE</span>,</span>
-<span>  on <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  on <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  patches <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -90,7 +91,14 @@ or a logical vector of length <code>length(dims)</code> (per-axis wrapping).</p>
 <dd><p>For <code>"grid"</code> only: optional name of an agent group to wire as
 patches. When omitted, a lone group without <code>n</code> is wired automatically;
 when every group specifies <code>n</code>, the grid is patchless (cells exist as
-coordinate/occupancy slots without a patch group).</p></dd>
+coordinate/occupancy slots without a patch group). With <code>patches</code>, the name
+of the patch group (default <code>"patches"</code>).</p></dd>
+
+
+<dt id="arg-patches">patches<a class="anchor" aria-label="anchor" href="#arg-patches"></a></dt>
+<dd><p>For <code>"continuous"</code> only: optional number of patches along each
+axis, to lay a grid of patch agents under the continuous box. <code>diagonals</code> and
+<code>on</code> then apply to that grid.</p></dd>
 
 </dl></div>
     <div class="section level2">

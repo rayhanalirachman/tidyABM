@@ -25,6 +25,8 @@ Useful links:
 
 - <https://rayhanalirachman.github.io/tidyABM/>
 
+- <https://rayhanalirachman.r-universe.dev/tidyABM>
+
 - <https://github.com/rayhanalirachman/tidyABM>
 
 - Report bugs at <https://github.com/rayhanalirachman/tidyABM/issues>

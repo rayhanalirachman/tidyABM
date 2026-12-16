@@ -42,6 +42,10 @@ jobs:
           r-version: ${{ matrix.config.r }}
           http-user-agent: ${{ matrix.config.http-user-agent }}
           use-public-rspm: true
+      # --as-cran warns without it (the package has a configure script)
+      - name: Install checkbashisms
+        if: runner.os == 'macOS'
+        run: which checkbashisms || brew install checkbashisms
       - uses: dtolnay/rust-toolchain@stable
       - name: Toolchain and platform
         shell: bash

@@ -623,34 +623,37 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             });
         }
         // If hybrid continuous-on-grid, read patch ids and patch dims once
-        let hybrid_patches: Option<(&[i32], usize, usize)> =
-            if let Some(on_nm) = mv.on {
-                if mv.x != rapi_nil() {
-                    let Some(pdims) = store::numbers_of::<i32>(mv.x, INTSXP)? else {
-                        return decline("non-integer hybrid patch dims");
-                    };
-                    let Some(pk) = find(names_of(groups)?, on_nm) else {
-                        return decline("hybrid patch group not found");
-                    };
-                    let pg = elt(groups, pk);
-                    let Some(idj) = find_str(pg, b".id")? else {
-                        return decline("hybrid patch group missing .id");
-                    };
-                    let Some(pids) = store::numbers_of::<i32>(elt(pg, idj), INTSXP)? else {
-                        return decline("hybrid patch .id not integer");
-                    };
-                    let pnx = pdims[0] as usize;
-                    let pny = if pdims.len() >= 2 { pdims[1] as usize } else { 1 };
-                    if pids.len() < pnx * pny {
-                        return decline("hybrid patch ids shorter than grid");
-                    }
-                    Some((pids, pnx, pny))
+        let hybrid_patches: Option<(&[i32], usize, usize)> = if let Some(on_nm) = mv.on {
+            if mv.x != rapi_nil() {
+                let Some(pdims) = store::numbers_of::<i32>(mv.x, INTSXP)? else {
+                    return decline("non-integer hybrid patch dims");
+                };
+                let Some(pk) = find(names_of(groups)?, on_nm) else {
+                    return decline("hybrid patch group not found");
+                };
+                let pg = elt(groups, pk);
+                let Some(idj) = find_str(pg, b".id")? else {
+                    return decline("hybrid patch group missing .id");
+                };
+                let Some(pids) = store::numbers_of::<i32>(elt(pg, idj), INTSXP)? else {
+                    return decline("hybrid patch .id not integer");
+                };
+                let pnx = pdims[0] as usize;
+                let pny = if pdims.len() >= 2 {
+                    pdims[1] as usize
                 } else {
-                    None
+                    1
+                };
+                if pids.len() < pnx * pny {
+                    return decline("hybrid patch ids shorter than grid");
                 }
+                Some((pids, pnx, pny))
             } else {
                 None
-            };
+            }
+        } else {
+            None
+        };
         // commit (all groups evaluated without declining)
         let mut cur: Option<H> = None;
         for cm in moves {
@@ -668,13 +671,16 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     if let Some(ref ny_v) = cm.ny_vals {
                         let scale_y = (pny as f64) / mv.dims[1];
                         for (&xv, &yv) in cm.nx_vals.iter().zip(ny_v.iter()) {
-                            let ix = ((xv * scale_x).floor() as isize).clamp(0, pnx as isize - 1) as usize;
-                            let iy = ((yv * scale_y).floor() as isize).clamp(0, pny as isize - 1) as usize;
+                            let ix = ((xv * scale_x).floor() as isize).clamp(0, pnx as isize - 1)
+                                as usize;
+                            let iy = ((yv * scale_y).floor() as isize).clamp(0, pny as isize - 1)
+                                as usize;
                             out.push(pids[iy * pnx + ix]);
                         }
                     } else {
                         for &xv in &cm.nx_vals {
-                            let ix = ((xv * scale_x).floor() as isize).clamp(0, pnx as isize - 1) as usize;
+                            let ix = ((xv * scale_x).floor() as isize).clamp(0, pnx as isize - 1)
+                                as usize;
                             out.push(pids[ix]);
                         }
                     }

@@ -2038,7 +2038,9 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         )))
     }
 
-    let has_dx_dy = geo_vars.iter().any(|&g| matches!(g, GeoVar::Dx | GeoVar::Dy));
+    let has_dx_dy = geo_vars
+        .iter()
+        .any(|&g| matches!(g, GeoVar::Dx | GeoVar::Dy));
     #[inline]
     fn space_disp_pair(a: f64, b: f64, dim: f64, is_torus: bool) -> f64 {
         let mut d = a - b;
@@ -2075,8 +2077,13 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         let (cx, _) = cxy.as_ref().expect("has_dx");
                         let fx = cx[i];
                         let dv: Vec<f64> = match rows {
-                            None => (0..n).map(|j| space_disp_pair(cx[j], fx, geo.w, geo.tx)).collect(),
-                            Some(rs) => rs.iter().map(|&j| space_disp_pair(cx[j], fx, geo.w, geo.tx)).collect(),
+                            None => (0..n)
+                                .map(|j| space_disp_pair(cx[j], fx, geo.w, geo.tx))
+                                .collect(),
+                            Some(rs) => rs
+                                .iter()
+                                .map(|&j| space_disp_pair(cx[j], fx, geo.w, geo.tx))
+                                .collect(),
                         };
                         Vals::Dbl(Cow::Owned(dv))
                     }
@@ -2085,8 +2092,13 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         let cy = cy.as_ref().expect("has_dy_y");
                         let fy = cy[i];
                         let dv: Vec<f64> = match rows {
-                            None => (0..n).map(|j| space_disp_pair(cy[j], fy, geo.h, geo.ty)).collect(),
-                            Some(rs) => rs.iter().map(|&j| space_disp_pair(cy[j], fy, geo.h, geo.ty)).collect(),
+                            None => (0..n)
+                                .map(|j| space_disp_pair(cy[j], fy, geo.h, geo.ty))
+                                .collect(),
+                            Some(rs) => rs
+                                .iter()
+                                .map(|&j| space_disp_pair(cy[j], fy, geo.h, geo.ty))
+                                .collect(),
                         };
                         Vals::Dbl(Cow::Owned(dv))
                     }
@@ -3129,7 +3141,9 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         Vals::Str(_) => Vals::Str(Cow::Owned(Vec::with_capacity(512))),
                     }),
                     (None, None) => match geo_vars[col_k] {
-                        GeoVar::Dx | GeoVar::Dy => Some(Vals::Dbl(Cow::Owned(Vec::with_capacity(512)))),
+                        GeoVar::Dx | GeoVar::Dy => {
+                            Some(Vals::Dbl(Cow::Owned(Vec::with_capacity(512))))
+                        }
                         _ => None,
                     },
                 })
@@ -3187,8 +3201,11 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 return Ok(Some(()));
             }
             {
-                for (col_k, ((c, o), buf)) in
-                    cand.iter().zip(&own).zip(gather_bufs.iter_mut()).enumerate()
+                for (col_k, ((c, o), buf)) in cand
+                    .iter()
+                    .zip(&own)
+                    .zip(gather_bufs.iter_mut())
+                    .enumerate()
                 {
                     match (c, o, buf.as_mut()) {
                         (Some(v), _, Some(b)) => gather_into(v, pj, b),
@@ -4851,7 +4868,11 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         continue;
                     }
                     if best_idx[fl] == usize::MAX
-                        || (if is_max { k > best_k[fl] } else { k < best_k[fl] })
+                        || (if is_max {
+                            k > best_k[fl]
+                        } else {
+                            k < best_k[fl]
+                        })
                     {
                         best_k[fl] = k;
                         best_idx[fl] = src;
@@ -4867,7 +4888,11 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         continue;
                     }
                     if best_idx[fl] == usize::MAX
-                        || (if is_max { k > best_k[fl] } else { k < best_k[fl] })
+                        || (if is_max {
+                            k > best_k[fl]
+                        } else {
+                            k < best_k[fl]
+                        })
                     {
                         best_k[fl] = k;
                         best_idx[fl] = src;
@@ -4884,22 +4909,46 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         Some(match val {
             Vals::Lgl(vs) => Vals::Lgl(Cow::Owned(
                 (0..n)
-                    .map(|i| if best_idx[i] == usize::MAX { NA_INT } else { vs[best_idx[i]] })
+                    .map(|i| {
+                        if best_idx[i] == usize::MAX {
+                            NA_INT
+                        } else {
+                            vs[best_idx[i]]
+                        }
+                    })
                     .collect(),
             )),
             Vals::Int(vs) => Vals::Int(Cow::Owned(
                 (0..n)
-                    .map(|i| if best_idx[i] == usize::MAX { NA_INT } else { vs[best_idx[i]] })
+                    .map(|i| {
+                        if best_idx[i] == usize::MAX {
+                            NA_INT
+                        } else {
+                            vs[best_idx[i]]
+                        }
+                    })
                     .collect(),
             )),
             Vals::Dbl(vs) => Vals::Dbl(Cow::Owned(
                 (0..n)
-                    .map(|i| if best_idx[i] == usize::MAX { na_real } else { vs[best_idx[i]] })
+                    .map(|i| {
+                        if best_idx[i] == usize::MAX {
+                            na_real
+                        } else {
+                            vs[best_idx[i]]
+                        }
+                    })
                     .collect(),
             )),
             Vals::Str(vs) => Vals::Str(Cow::Owned(
                 (0..n)
-                    .map(|i| if best_idx[i] == usize::MAX { na_str } else { vs[best_idx[i]] })
+                    .map(|i| {
+                        if best_idx[i] == usize::MAX {
+                            na_str
+                        } else {
+                            vs[best_idx[i]]
+                        }
+                    })
                     .collect(),
             )),
         })

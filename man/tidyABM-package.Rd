@@ -22,6 +22,7 @@ a sweep) are described in \code{\link[=abm_run]{abm_run()}}.
 Useful links:
 \itemize{
   \item \url{https://rayhanalirachman.github.io/tidyABM/}
+  \item \url{https://rayhanalirachman.r-universe.dev/tidyABM}
   \item \url{https://github.com/rayhanalirachman/tidyABM}
   \item Report bugs at \url{https://github.com/rayhanalirachman/tidyABM/issues}
 }

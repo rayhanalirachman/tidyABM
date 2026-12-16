@@ -28,7 +28,11 @@ new_abm_space <- function(type, dims, diagonals = NULL, torus = TRUE,
 #' @param on For `"grid"` only: optional name of an agent group to wire as
 #'   patches. When omitted, a lone group without `n` is wired automatically;
 #'   when every group specifies `n`, the grid is patchless (cells exist as
-#'   coordinate/occupancy slots without a patch group).
+#'   coordinate/occupancy slots without a patch group). With `patches`, the name
+#'   of the patch group (default `"patches"`).
+#' @param patches For `"continuous"` only: optional number of patches along each
+#'   axis, to lay a grid of patch agents under the continuous box. `diagonals` and
+#'   `on` then apply to that grid.
 #'
 #' @return An `abm_space` specification object.
 #' @export

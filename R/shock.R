@@ -173,3 +173,4 @@ run_scenarios <- function(scenarios, model, go, seed, args) {
                  attr(outs[[1]], "record"),
                  sum(vapply(outs, function(r) as.integer(attr(r, "runs")), 1L)))
 }
+utils::globalVariables(".tick") # shock_steps(): a pronoun inside rlang::expr()

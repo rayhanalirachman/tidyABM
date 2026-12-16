@@ -9,7 +9,8 @@ abm_space(
   dims,
   diagonals = NULL,
   torus = TRUE,
-  on = NULL
+  on = NULL,
+  patches = NULL
 )
 }
 \arguments{
@@ -28,7 +29,12 @@ or a logical vector of length \code{length(dims)} (per-axis wrapping).}
 \item{on}{For \code{"grid"} only: optional name of an agent group to wire as
 patches. When omitted, a lone group without \code{n} is wired automatically;
 when every group specifies \code{n}, the grid is patchless (cells exist as
-coordinate/occupancy slots without a patch group).}
+coordinate/occupancy slots without a patch group). With \code{patches}, the name
+of the patch group (default \code{"patches"}).}
+
+\item{patches}{For \code{"continuous"} only: optional number of patches along each
+axis, to lay a grid of patch agents under the continuous box. \code{diagonals} and
+\code{on} then apply to that grid.}
 }
 \value{
 An \code{abm_space} specification object.

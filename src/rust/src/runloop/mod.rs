@@ -5229,6 +5229,7 @@ impl RunLoop {
 
     /// Rebind per-run R callbacks and reset per-run counters, keeping compiled `slots`,
     /// and `mslots` too if the run's measures, checks and `until` are the last one's.
+    #[allow(clippy::too_many_arguments)]
     fn rebind(
         &mut self,
         prep: Sexp,

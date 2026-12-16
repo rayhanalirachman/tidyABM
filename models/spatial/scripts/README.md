@@ -33,6 +33,19 @@ full runs.
 | `sp-10-ising.R` | [10. Ising, temperature sweep](../sp-10-ising.md) | L0 | 12 s | `sp-10-ising.png`, `sp-10-ising-lattice.png` | |
 | `sp-11-daisyworld.R` | [11. Daisyworld, luminosity sweep](../sp-11-daisyworld.md) | L0 | 110 s | `sp-11-daisyworld.png` | |
 | `sp-13-rebellion.R` | [13. Rebellion, legitimacy sweep](../sp-13-rebellion.md) | L2+ | 55 s | `sp-13-rebellion.png`, `sp-13-rebellion-lattice.png` | `13-rebellion.html` |
+| `sp-14-vicsek-flocking.R` | [14. Vicsek Flocking, noise sweep](../sp-14-vicsek-flocking.md) | L2+ | 2 s | `sp-14-vicsek-flocking.png` | |
+| `sp-15-nagel-schreckenberg-traffic.R` | [15. Nagel–Schreckenberg Traffic, fundamental diagram](../sp-15-nagel-schreckenberg-traffic.md) | L2+ | 3 s | `sp-15-nagel-schreckenberg-traffic.png` | |
+| `sp-16-rock-paper-scissors-lattice.R` | [16. Rock–Paper–Scissors Lattice, local vs well-mixed](../sp-16-rock-paper-scissors-lattice.md) | L0 | 2 s | `sp-16-rock-paper-scissors-lattice.png`, `sp-16-rock-paper-scissors-lattice-grid.png` | |
+| `sp-17-boids.R` | [17. Boids Flocking, alignment vs separation](../sp-17-boids.md) | L2+ | 2 s | `sp-17-boids.png` | |
+| `sp-18-helbing-pedestrians.R` | [18. Social Force Pedestrians, lane formation](../sp-18-helbing-pedestrians.md) | L2+ | 2 s | `sp-18-helbing-pedestrians.png` | |
+| `sp-19-gray-scott.R` | [19. Gray–Scott Reaction–Diffusion, k sweep](../sp-19-gray-scott.md) | L0 | 2 s | `sp-19-gray-scott.png` | |
+| `sp-20-sandpile.R` | [20. Bak–Tang–Wiesenfeld Sandpile, avalanches](../sp-20-sandpile.md) | L0 | 1 s | `sp-20-sandpile.png` | |
+| `sp-21-dla.R` | [21. Diffusion-Limited Aggregation, fractal cluster](../sp-21-dla.md) | L2 | 1 s | `sp-21-dla.png` | |
+| `sp-22-spatial-pd.R` | [22. Spatial Prisoner's Dilemma, b sweep](../sp-22-spatial-pd.md) | L0 | 5 s | `sp-22-spatial-pd.png` | |
+| `sp-23-sir-spatial.R` | [23. Spatial SIR Epidemic, percolation sweep](../sp-23-sir-spatial.md) | L0 | 2 s | `sp-23-sir-spatial.png` | |
+| `sp-24-voter-lattice.R` | [24. 2-D Voter Model Coarsening](../sp-24-voter-lattice.md) | L0 | 1 s | `sp-24-voter-lattice.png` | |
+| `sp-25-slime-mold.R` | [25. Slime Mold Aggregation, density sweep](../sp-25-slime-mold.md) | L2 | 2 s | `sp-25-slime-mold.png` | |
+| `sp-26-levy-foraging.R` | [26. Lévy Flight Foraging, mu sweep](../sp-26-levy-foraging.md) | L2+ | 2 s | `sp-26-levy-foraging.png` | |
 
 Runtimes are wall-clock on a two-core container and include the figures, which
 in a few cases means one extra run at the headline parameters (Langton's Ant

@@ -127,4 +127,4 @@ populations themselves are only in the way.*
 
 ---
 
-← [55. Deferred acceptance](ns-55-deferred-acceptance.md) · [all models](README.md)
+← [55. Deferred acceptance](ns-55-deferred-acceptance.md) · [all models](README.md) · [57. Bass Diffusion](ns-57-bass-diffusion.md) →

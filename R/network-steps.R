@@ -499,13 +499,22 @@ pair_view <- function(combined, focal_idx, cand_idx, relations = NULL,
                     sprintf("own_%s", own_cols)),
     list(.of = combined$.id[focal_idx])
   )
-  if ((is.null(vars) || ".dist" %in% vars) && !is.null(space) &&
-      ".x" %in% names(cols)) {
-    view$.dist <- space_distance(
-      cols$.x[cand_idx], if (".y" %in% names(cols)) cols$.y[cand_idx] else NULL,
-      cols$.x[focal_idx], if (".y" %in% names(cols)) cols$.y[focal_idx] else NULL,
-      space
-    )
+  if (!is.null(space) && ".x" %in% names(cols)) {
+    if (is.null(vars) || ".dist" %in% vars) {
+      view$.dist <- space_distance(
+        cols$.x[cand_idx], if (".y" %in% names(cols)) cols$.y[cand_idx] else NULL,
+        cols$.x[focal_idx], if (".y" %in% names(cols)) cols$.y[focal_idx] else NULL,
+        space
+      )
+    }
+    dims <- space$dims
+    torus <- if (is.logical(space$torus)) rep_len(space$torus, length(dims)) else rep(FALSE, length(dims))
+    if (is.null(vars) || ".dx" %in% vars) {
+      view$.dx <- space_displacement(cols$.x[cand_idx], cols$.x[focal_idx], dims[[1]], torus[[1]])
+    }
+    if ((is.null(vars) || ".dy" %in% vars) && length(dims) >= 2L && ".y" %in% names(cols)) {
+      view$.dy <- space_displacement(cols$.y[cand_idx], cols$.y[focal_idx], dims[[2]], torus[[2]])
+    }
   }
   view <- attach_relation_columns(view, relations, view$.of, view$.id)
   new_tbl(view, length(cand_idx))

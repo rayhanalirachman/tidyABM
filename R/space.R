@@ -2,9 +2,11 @@
 
 .space_cache <- new.env(parent = emptyenv())
 
-new_abm_space <- function(type, dims, diagonals = NULL, torus = TRUE, on = NULL) {
+new_abm_space <- function(type, dims, diagonals = NULL, torus = TRUE,
+                          on = NULL, patches = NULL) {
   structure(
-    list(type = type, dims = dims, diagonals = diagonals, torus = torus, on = on),
+    list(type = type, dims = dims, diagonals = diagonals, torus = torus,
+         on = on, patches = patches),
     class = "abm_space"
   )
 }
@@ -34,7 +36,7 @@ new_abm_space <- function(type, dims, diagonals = NULL, torus = TRUE, on = NULL)
 #' abm_space(type = "grid", dims = c(20, 20), diagonals = FALSE, torus = TRUE)
 #' abm_space(type = "continuous", dims = c(100, 100), torus = c(TRUE, FALSE))
 abm_space <- function(type = c("grid", "continuous"), dims, diagonals = NULL,
-                      torus = TRUE, on = NULL) {
+                      torus = TRUE, on = NULL, patches = NULL) {
   type <- rlang::arg_match(type)
   if (missing(dims) || is.null(dims) || !is.numeric(dims) ||
       !length(dims) %in% 1:2 || anyNA(dims) || !all(is.finite(dims)) ||
@@ -46,6 +48,10 @@ abm_space <- function(type = c("grid", "continuous"), dims, diagonals = NULL,
     )
   }
   if (type == "grid") {
+    if (!is.null(patches)) {
+      abm_abort('{.arg patches} is only used when {.code type = "continuous"}.',
+                class = "tidyABM_irrelevant_arg")
+    }
     if (any(dims != as.integer(dims)) || any(dims < 1)) {
       abm_abort("{.arg dims} must be positive whole numbers for {.code type = \"grid\"}.",
                 class = "tidyABM_bad_dims")
@@ -69,13 +75,36 @@ abm_space <- function(type = c("grid", "continuous"), dims, diagonals = NULL,
     diagonals <- if (length(dims) == 2L) diagonals %||% TRUE else NULL
   } else {
     dims <- as.double(dims)
-    if (!is.null(diagonals)) {
-      abm_abort('{.arg diagonals} is not used when {.code type = "continuous"}.',
-                class = "tidyABM_irrelevant_arg")
-    }
-    if (!is.null(on)) {
-      abm_abort('{.arg on} is not used when {.code type = "continuous"}.',
-                class = "tidyABM_irrelevant_arg")
+    if (!is.null(patches)) {
+      if (!is.numeric(patches) || length(patches) != length(dims) ||
+          anyNA(patches) || any(patches != as.integer(patches)) || any(patches < 1)) {
+        abm_abort("{.arg patches} must be {length(dims)} positive whole number{?s}.",
+                  class = "tidyABM_bad_dims")
+      }
+      patches <- as.integer(patches)
+      if (length(dims) == 1L && !is.null(diagonals)) {
+        abm_abort("{.arg diagonals} only applies to 2-D patch grids.",
+                  class = "tidyABM_irrelevant_arg")
+      }
+      if (!is.null(diagonals) && !rlang::is_bool(diagonals)) {
+        abm_abort("{.arg diagonals} must be {.code TRUE} or {.code FALSE}.",
+                  class = "tidyABM_bad_arg")
+      }
+      if (!is.null(on) && !rlang::is_string(on)) {
+        abm_abort("{.arg on} must be a single group name.",
+                  class = "tidyABM_bad_arg")
+      }
+      diagonals <- if (length(dims) == 2L) diagonals %||% TRUE else NULL
+      on <- on %||% "patches"
+    } else {
+      if (!is.null(diagonals)) {
+        abm_abort('{.arg diagonals} is not used when {.code type = "continuous"}.',
+                  class = "tidyABM_irrelevant_arg")
+      }
+      if (!is.null(on)) {
+        abm_abort('{.arg on} is not used when {.code type = "continuous"}.',
+                  class = "tidyABM_irrelevant_arg")
+      }
     }
   }
   if (!is.logical(torus) || anyNA(torus) || !length(torus) %in% c(1L, length(dims))) {
@@ -87,11 +116,13 @@ abm_space <- function(type = c("grid", "continuous"), dims, diagonals = NULL,
   }
   torus <- rep_len(torus, length(dims))
   skey <- paste(type, typeof(dims), paste(dims, collapse = "x"),
+                if (is.null(patches)) "" else paste(patches, collapse = "x"),
                 if (is.null(diagonals)) "" else diagonals,
                 paste(torus, collapse = ","), on %||% "", sep = "|")
   hit <- .space_cache[[skey]]
   if (!is.null(hit)) return(hit)
-  out <- new_abm_space(type, dims, diagonals = diagonals, torus = torus, on = on)
+  out <- new_abm_space(type, dims, diagonals = diagonals, torus = torus,
+                       on = on, patches = patches)
   if (length(.space_cache) >= 64L) rm(list = ls(.space_cache), envir = .space_cache)
   assign(skey, out, envir = .space_cache)
   out
@@ -109,30 +140,88 @@ print.abm_space <- function(x, ...) {
 
 # --- continuous space setup ----------------------------------------------
 
-#' Set up a model in continuous 1-D or 2-D space
+#' Map continuous `(x, y)` coordinates in `[0, dims)` to patch `.id`s on a hybrid space
+#' @noRd
+continuous_to_cell <- function(x, y, space, patch_ids) {
+  p <- space$patches
+  d <- space$dims
+  ix <- pmin(p[[1]], pmax(1L, as.integer(floor(as.double(x) * p[[1]] / d[[1]])) + 1L))
+  if (length(p) == 1L || is.null(y)) return(patch_ids[ix])
+  iy <- pmin(p[[2]], pmax(1L, as.integer(floor(as.double(y) * p[[2]] / d[[2]])) + 1L))
+  patch_ids[(iy - 1L) * p[[1]] + ix]
+}
+
+#' Set up a model in continuous 1-D or 2-D space (optionally over a discrete patch grid)
 #' @noRd
 setup_continuous <- function(specs, space, network, globals,
                              call = rlang::caller_env()) {
   groups <- list()
   offset <- 0L
+  lat <- NULL
+  space_edges <- NULL
+  patch_ids <- NULL
+  on <- if (!is.null(space$patches)) space$on else NULL
+  if (!is.null(on)) {
+    if (!on %in% names(specs)) {
+      abm_abort(
+        c("{.arg on} names a patch group that is not in {.arg agents}.",
+          "x" = "No group {.field {on}}.",
+          "i" = "Groups: {.field {names(specs)}}."),
+        class = "tidyABM_bad_arg", call = call
+      )
+    }
+    lat <- build_lattice(list(type = if (length(space$patches) == 1L) "line" else "grid",
+                              dims = space$patches, diagonals = space$diagonals,
+                              torus = space$torus, on = on), on)
+    pspec <- specs[[on]]
+    if (!is.null(pspec$n) && pspec$n != lat$ncell) {
+      abm_abort("Patch group {.field {on}} has {.code n = {pspec$n}}, expected {lat$ncell}.",
+                class = "tidyABM_bad_n", call = call)
+    }
+    pspec$n <- lat$ncell
+    pcoords <- if (length(space$patches) == 1L) list(.x = lat$x) else list(.x = lat$x, .y = lat$y)
+    groups[[on]] <- materialise_agents(pspec, on, id_offset = offset, globals = globals,
+                                       coords = pcoords, call = call)
+    patch_ids <- groups[[on]]$.id
+    space_edges <- lattice_edges(lat)
+    offset <- offset + lat$ncell
+  }
   for (nm in names(specs)) {
+    if (!is.null(on) && identical(nm, on)) next
     s <- specs[[nm]]
     if (is.null(s$n)) {
       abm_abort(
         c("Group {.field {nm}} needs an {.arg n}.",
-          "i" = 'Continuous space has no patches, so every group specifies {.arg n}.'),
+          "i" = 'Continuous space has no patches, so every non-patch group specifies {.arg n}.'),
         class = "tidyABM_bad_n", call = call
       )
     }
-    g <- materialise_agents(s, nm, id_offset = offset, globals = globals,
-                            call = call)
-    g <- place_in_continuous(g, s, nm, space, globals, call = call)
+    if (is.null(s$at)) {
+      coords <- list(.x = stats::runif(s$n, 0, space$dims[[1]]))
+      if (length(space$dims) == 2L) coords$.y <- stats::runif(s$n, 0, space$dims[[2]])
+      if (!is.null(patch_ids)) {
+        coords$.cell <- continuous_to_cell(coords$.x, coords$.y, space, patch_ids)
+      }
+      g <- materialise_agents(s, nm, id_offset = offset, globals = globals,
+                              coords = coords, call = call)
+    } else {
+      g <- materialise_agents(s, nm, id_offset = offset, globals = globals,
+                              call = call)
+      g <- place_in_continuous(g, s, nm, space, globals, call = call)
+      if (!is.null(patch_ids)) {
+        g$.cell <- continuous_to_cell(g$.x, if (".y" %in% names(g)) g$.y else NULL,
+                                      space, patch_ids)
+      }
+    }
     groups[[nm]] <- g
     offset <- offset + s$n
   }
+  # Preserve user group order
+  groups <- groups[names(specs)]
   edges <- materialise_network(network, n = offset, groups = groups, call = call)
   model <- new_abm_model(groups, as.list(globals), edges, network,
-                         lattice = NULL, relations = NULL, space = space)
+                         lattice = lat, relations = NULL,
+                         space = space, space_edges = space_edges)
   model
 }
 
@@ -215,6 +304,17 @@ space_distance <- function(x1, y1, x2, y2, space) {
   dy <- abs(as.double(y1) - as.double(y2))
   if (torus[[2]]) dy <- pmin(dy, dims[[2]] - dy)
   sqrt(dx * dx + dy * dy)
+}
+
+#' Signed displacement `x1 - x2` along one axis, wrapped to `(-dim/2, dim/2]` on a torus
+#' @noRd
+space_displacement <- function(x1, x2, dim, is_torus) {
+  d <- as.double(x1) - as.double(x2)
+  if (isTRUE(is_torus)) {
+    half <- dim * 0.5
+    d <- ifelse(d > half, d - dim, ifelse(d < -half, d + dim, d))
+  }
+  d
 }
 
 #' Recognise `.dist <= r` or `.dist < r` among `&`-conjuncts for cell bucketing

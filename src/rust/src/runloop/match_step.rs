@@ -1273,7 +1273,7 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
     let mut cost_cols: Vec<(i32, Option<Vals<'_>>, Option<CostRelData<'_>>)> = Vec::new();
     let mut cost_rest: Vec<Vals> = Vec::new();
     let mut cost_xy: Option<(Vec<f64>, Option<Vec<f64>>)> = None;
-    if mt.pair == 6 && n > 0 {
+    if (mt.pair == 6 || mt.pair == 7) && n > 0 {
         let gp2 = plan.groups.get(1).ok_or_else(|| bad("no cost program"))?;
         if gp2.prog.is_null() || gp2.wslot.len() != gp2.cols.len() {
             return Err(bad("malformed cost program"));
@@ -1923,65 +1923,32 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                             // SAFETY: reading R statics.
                             let (na_real, na_str) =
                                 unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-                            let cell_of = |r: usize| -> Option<usize> {
-                                let (fid, tid) = if rd.back {
-                                    (rd.et[r], rd.ef[r])
-                                } else {
-                                    (rd.ef[r], rd.et[r])
-                                };
-                                let fs = row_of.get(fid)?;
-                                let ts = row_of.get(tid)?;
-                                let s_i = sp[fs];
-                                let c_i = cp[ts];
-                                (s_i != NO_ROW && c_i != NO_ROW)
-                                    .then_some(s_i as usize * nc + c_i as usize)
+                            let (from, to) = if rd.back {
+                                (&rd.et, &rd.ef)
+                            } else {
+                                (&rd.ef, &rd.et)
                             };
+                            let place = |id: i32, at: &[u32]| {
+                                row_of.get(id).map(|s| at[s]).filter(|&p| p != NO_ROW)
+                            };
+                            // the last tie of a pair stands
+                            macro_rules! fill {
+                                ($ty:ident, $init:expr, $val:expr) => {{
+                                    let mut out = vec![$init; nv];
+                                    for (r, (&f, &t)) in from.iter().zip(to.iter()).enumerate() {
+                                        let Some(s_i) = place(f, sp) else { continue };
+                                        let Some(c_i) = place(t, cp) else { continue };
+                                        out[s_i as usize * nc + c_i as usize] = $val(r);
+                                    }
+                                    Vals::$ty(std::borrow::Cow::Owned(out))
+                                }};
+                            }
                             let out_v = match &rd.val {
-                                None => {
-                                    let mut out = vec![0i32; nv];
-                                    for r in 0..rd.ef.len() {
-                                        if let Some(pos) = cell_of(r) {
-                                            out[pos] = 1;
-                                        }
-                                    }
-                                    Vals::Lgl(std::borrow::Cow::Owned(out))
-                                }
-                                Some(Vals::Dbl(x)) => {
-                                    let mut out = vec![na_real; nv];
-                                    for r in 0..rd.ef.len() {
-                                        if let Some(pos) = cell_of(r) {
-                                            out[pos] = x[r];
-                                        }
-                                    }
-                                    Vals::Dbl(std::borrow::Cow::Owned(out))
-                                }
-                                Some(Vals::Int(x)) => {
-                                    let mut out = vec![NA_INT; nv];
-                                    for r in 0..rd.ef.len() {
-                                        if let Some(pos) = cell_of(r) {
-                                            out[pos] = x[r];
-                                        }
-                                    }
-                                    Vals::Int(std::borrow::Cow::Owned(out))
-                                }
-                                Some(Vals::Lgl(x)) => {
-                                    let mut out = vec![NA_INT; nv];
-                                    for r in 0..rd.ef.len() {
-                                        if let Some(pos) = cell_of(r) {
-                                            out[pos] = x[r];
-                                        }
-                                    }
-                                    Vals::Lgl(std::borrow::Cow::Owned(out))
-                                }
-                                Some(Vals::Str(x)) => {
-                                    let mut out = vec![na_str; nv];
-                                    for r in 0..rd.ef.len() {
-                                        if let Some(pos) = cell_of(r) {
-                                            out[pos] = x[r];
-                                        }
-                                    }
-                                    Vals::Str(std::borrow::Cow::Owned(out))
-                                }
+                                None => fill!(Lgl, 0i32, |_| 1),
+                                Some(Vals::Dbl(x)) => fill!(Dbl, na_real, |r: usize| x[r]),
+                                Some(Vals::Int(x)) => fill!(Int, NA_INT, |r: usize| x[r]),
+                                Some(Vals::Lgl(x)) => fill!(Lgl, NA_INT, |r: usize| x[r]),
+                                Some(Vals::Str(x)) => fill!(Str, na_str, |r: usize| x[r]),
                             };
                             cins.push(out_v);
                         }
@@ -2035,6 +2002,114 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                     out_id.push(sid);
                     out_partner.push(cid);
                     out_cost.push(bv);
+                }
+                out_gid = (1..=out_id.len() as i32).collect();
+            }
+            8 => {
+                // O(N) hash-bucketed `one_of` for `among = col == own_col [& .id != own_.id]`
+                if pool.is_empty() || n == 0 || mt.by.is_empty() {
+                    return Ok(Some(()));
+                }
+                let Some(col_v) = stacked_pad(groups, mt.by[0], &sizes)? else {
+                    return Ok(None);
+                };
+                let mut picked = match &col_v {
+                    Vals::Int(xs) | Vals::Lgl(xs) => {
+                        one_of_same(xs, NA_INT, &ids, &pool, &row_of, r)
+                    }
+                    Vals::Str(xs) => {
+                        // SAFETY: reading a static of R's.
+                        let na_str = unsafe { rapi::R_NaString as usize };
+                        one_of_same(xs, na_str, &ids, &pool, &row_of, r)
+                    }
+                    Vals::Dbl(_) => return Ok(None),
+                };
+                out_id.append(&mut picked.0);
+                out_partner.append(&mut picked.1);
+                out_gid = (1..=out_id.len() as i32).collect();
+            }
+            7 => {
+                // `one_of` with per-chooser `among` program (own_<col>, .dist, etc.)
+                if pool.is_empty() || n == 0 || cost_prog.is_null() {
+                    return Ok(Some(()));
+                }
+                let prog = unsafe { &*cost_prog };
+                let mut cins: Vec<Vals> = Vec::with_capacity(cost_cols.len() + cost_rest.len());
+                let mut cands_i: Vec<i32> = Vec::new();
+                for &pid in pool.iter() {
+                    let Some(s) = row_of.get(pid) else {
+                        continue;
+                    };
+                    cins.clear();
+                    for (vk, v_opt, rel_opt) in &cost_cols {
+                        match *vk {
+                            0 => {
+                                let v = v_opt.as_ref().expect("among col");
+                                cins.push(match v {
+                                    Vals::Lgl(x) => Vals::Lgl(std::borrow::Cow::Borrowed(&x[..])),
+                                    Vals::Int(x) => Vals::Int(std::borrow::Cow::Borrowed(&x[..])),
+                                    Vals::Dbl(x) => Vals::Dbl(std::borrow::Cow::Borrowed(&x[..])),
+                                    Vals::Str(x) => Vals::Str(std::borrow::Cow::Borrowed(&x[..])),
+                                });
+                            }
+                            1 => {
+                                let v = v_opt.as_ref().expect("among own col");
+                                cins.push(tidyabm_core::expr::take(v, &[s]));
+                            }
+                            2 => {
+                                cins.push(Vals::Int(std::borrow::Cow::Owned(vec![pid])));
+                            }
+                            3 => {
+                                let (cx, cy) = cost_xy.as_ref().expect("among .dist");
+                                let fx = cx[s];
+                                let fy = cy.as_ref().map(|y| y[s]);
+                                let dv: Vec<f64> = (0..n)
+                                    .map(|j| {
+                                        space_dist_pair(
+                                            cx[j],
+                                            cy.as_ref().map(|y| y[j]),
+                                            fx,
+                                            fy,
+                                            &mt.dims,
+                                            &mt.torus,
+                                        )
+                                    })
+                                    .collect();
+                                cins.push(Vals::Dbl(std::borrow::Cow::Owned(dv)));
+                            }
+                            _ => {
+                                let _ = rel_opt;
+                                return Ok(None);
+                            }
+                        }
+                    }
+                    cins.extend(cost_rest.iter().cloned());
+                    let val = {
+                        let mut ev = expr::Evaluator::new(Some(r));
+                        match ev.eval(prog, 0, &cins, n)? {
+                            Ok(v) => recycle(v, n),
+                            Err(d) => {
+                                expr::note_decline(&d);
+                                return Ok(None);
+                            }
+                        }
+                    };
+                    let Vals::Lgl(mask) = val else {
+                        return Ok(None);
+                    };
+                    cands_i.clear();
+                    for j in 0..n {
+                        if mask[j] == 1 && ids[j] != pid {
+                            cands_i.push(ids[j]);
+                        }
+                    }
+                    if cands_i.is_empty() {
+                        continue;
+                    }
+                    let pick =
+                        tidyabm_core::sample::RDraws::unif_index(r, cands_i.len() as f64) as usize;
+                    out_id.push(pid);
+                    out_partner.push(cands_i[pick]);
                 }
                 out_gid = (1..=out_id.len() as i32).collect();
             }
@@ -2482,6 +2557,52 @@ struct Paired {
     role: Vec<SEXP>,
     direct: Option<PairRows>,
     agent_role: Vec<usize>,
+}
+
+/// Each chooser of `pool` with one other agent of the same value in `xs`, drawn
+/// uniformly: the choosers and their partners. One whose value is `na`, or that no
+/// other agent shares, is left out and draws nothing.
+fn one_of_same<K: Copy + Eq + std::hash::Hash>(
+    xs: &[K],
+    na: K,
+    ids: &[i32],
+    pool: &[i32],
+    row_of: &IdIndex,
+    r: &mut crate::rng::RRng,
+) -> (Vec<i32>, Vec<i32>) {
+    // the rows of each value, and where each row stands among them (ids are in
+    // row order only, not sorted, once agents have been born in several groups)
+    let mut value_at: std::collections::HashMap<K, usize> = std::collections::HashMap::new();
+    let mut same: Vec<Vec<i32>> = Vec::new();
+    let mut place = vec![(usize::MAX, 0usize); xs.len()];
+    for (j, &x) in xs.iter().enumerate() {
+        if x == na {
+            continue;
+        }
+        let g = *value_at.entry(x).or_insert_with(|| {
+            same.push(Vec::new());
+            same.len() - 1
+        });
+        place[j] = (g, same[g].len());
+        same[g].push(ids[j]);
+    }
+    let (mut choosers, mut partners) = (
+        Vec::with_capacity(pool.len()),
+        Vec::with_capacity(pool.len()),
+    );
+    for &id in pool {
+        let Some((g, at)) = row_of.get(id).map(|s| place[s]) else {
+            continue;
+        };
+        if g == usize::MAX || same[g].len() < 2 {
+            continue;
+        }
+        let others = (same[g].len() - 1) as f64;
+        let pick = tidyabm_core::sample::RDraws::unif_index(r, others) as usize;
+        choosers.push(id);
+        partners.push(same[g][pick + usize::from(pick >= at)]);
+    }
+    (choosers, partners)
 }
 
 /// The match columns for the consecutive pairs of `p` (`p[2i]`, `p[2i+1]`), laid out as

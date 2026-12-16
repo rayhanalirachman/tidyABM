@@ -179,10 +179,11 @@ setup_env_cache <- function(n, globals) {
 #' Build the tibble for one agent group
 #' @noRd
 materialise_agents <- function(spec, group_name, id_offset = 0L,
-                               globals = list(), call = rlang::caller_env()) {
+                               globals = list(), coords = NULL,
+                               call = rlang::caller_env()) {
   n <- spec$n
   # a plain list while the columns are added, one tibble at the end
-  out <- list(.id = id_offset + seq_len(n))
+  out <- c(list(.id = id_offset + seq_len(n)), coords)
   mask_extra <- list(n = n)
   with_env <- setup_env_cache(n, globals)
 
@@ -199,12 +200,13 @@ materialise_agents <- function(spec, group_name, id_offset = 0L,
     } else {
       value <- val
     }
-    if (length(value) == 1L) {
-      value <- rep(value, n)
-    } else if (length(value) != n) {
+    sz <- vctrs::vec_size(value)
+    if (sz == 1L) {
+      value <- vctrs::vec_rep(value, n)
+    } else if (sz != n) {
       abm_abort(
         c("Column {.field {nm}} has the wrong length.",
-          "x" = "It returned {length(value)} value{?s}, but there {?is/are} {n} agent{?s}.",
+          "x" = "It returned {sz} value{?s}, but there {?is/are} {n} agent{?s}.",
           "i" = "A column must return one value (to recycle) or exactly {n}."),
         class = "tidyABM_bad_column_length", call = call
       )

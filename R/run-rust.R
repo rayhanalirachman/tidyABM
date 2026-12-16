@@ -120,7 +120,8 @@ run_once_rust <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     space_edges = model$space_edges,
     relations   = model$relations,
     match       = NULL,
-    next_id     = n_agents(model) + 1L
+    next_id     = n_agents(model) + 1L,
+    agent_specs = model$agent_specs
   )
   # "both" exports fresh copies, so every step tests the conversion itself
   store <- rust_call(AgentStore$new(state$groups, store_special, !both))
@@ -337,7 +338,12 @@ rust_step_both <- function(step, state, store, at, kernels) {
   where <- if (inherits(state_s, "error")) {
     paste0("The Rust path failed where the R engine did not: ", conditionMessage(state_s))
   } else {
-    diff_where(state_r, state_s, "state") %||%
+    sr_cmp <- state_r; ss_cmp <- state_s
+    if (is.list(sr_cmp$nb_cache)) sr_cmp$nb_cache$ix <- NULL
+    if (is.list(ss_cmp$nb_cache)) ss_cmp$nb_cache$ix <- NULL
+    if (is.list(sr_cmp$space_nb_cache)) sr_cmp$space_nb_cache$ix <- NULL
+    if (is.list(ss_cmp$space_nb_cache)) ss_cmp$space_nb_cache$ix <- NULL
+    diff_where(sr_cmp, ss_cmp, "state") %||%
       diff_where(cond_digest(conds_r), cond_digest(conds_s), "warnings and messages") %||%
       diff_where(seed_r, seed_s, ".Random.seed")
   }

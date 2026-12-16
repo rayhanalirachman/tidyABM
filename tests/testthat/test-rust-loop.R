@@ -1180,3 +1180,170 @@ test_that("nearest match with cost = reading relation columns runs natively and 
   run_in("rust", m, go_rel, ticks = 3, seed = 7)
   expect_identical(loop_stats()[["declined"]], 0L)
 })
+
+test_that("blindspot fixes: .dx/.dy, nb_view expr & multi-group, one_of own_ among, .x/.y setup, birth(n=~), hybrid space, abm_repeat(~), matrix cols", {
+  # 1. .dx/.dy signed torus displacements in abm_neighbours()
+  m_dx <- abm_setup(
+    agents  = abm_agents(n = 25L, mx = 0, my = 0),
+    space   = abm_space(type = "continuous", dims = c(10, 10), torus = TRUE),
+    globals = list(r = 3.0), seed = 1
+  )
+  go_dx <- abm_go(
+    abm_neighbours(mx ~ mean(.dx), my ~ mean(.dy),
+                   within = .id != own_.id & .dist <= r, .default = 0),
+    abm_move(to = offset(0.1 * mx, 0.1 * my))
+  )
+  expect_engines_agree(m_dx, go_dx, ticks = 4, seed = 1, what = ".dx/.dy torus")
+  run_in("rust", m_dx, go_dx, ticks = 4, seed = 1)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 2a. col[which.max(other)] in abm_neighbours() on grid
+  m_am <- abm_setup(
+    agents = abm_agents(coop = ~runif(n) < 0.5, pay = ~runif(n), best = FALSE),
+    space  = abm_space(type = "grid", dims = c(6, 6), diagonals = TRUE, torus = TRUE),
+    seed = 2
+  )
+  go_am <- abm_go(
+    abm_neighbours(best ~ coop[which.max(pay)]),
+    abm_rules(coop ~ best)
+  )
+  expect_engines_agree(m_am, go_am, ticks = 4, seed = 2, what = "neighbours argmax")
+  run_in("rust", m_am, go_am, ticks = 4, seed = 2)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 2b. multi-group on="patches" abm_neighbours()
+  m_mg <- abm_setup(
+    agents = list(patches = abm_agents(v = ~runif(n), vb = 0), bugs = abm_agents(n = 5L)),
+    space  = abm_space(type = "grid", dims = c(5, 5), on = "patches"),
+    seed = 3
+  )
+  go_mg <- abm_go(abm_neighbours(vb ~ mean(v), .default = 0))
+  expect_engines_agree(m_mg, go_mg, ticks = 3, seed = 3, what = "multi-group patch neighbours")
+  run_in("rust", m_mg, go_mg, ticks = 3, seed = 3)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 2c. pair = "one_of" with own_<col> in among =
+  m_oo <- abm_setup(
+    agents  = abm_agents(n = 20L, op = ~sample.int(3L, n, replace = TRUE), pick = NA_integer_),
+    network = abm_network(type = "empty"), seed = 4
+  )
+  go_oo <- abm_go(
+    abm_match(pair = "one_of", among = op == own_op & .id != own_.id,
+              abm_rules(pick ~ .partner))
+  )
+  expect_engines_agree(m_oo, go_oo, ticks = 3, seed = 4, what = "one_of own_ among")
+  run_in("rust", m_oo, go_oo, ticks = 3, seed = 4)
+  expect_identical(loop_stats()[["declined"]], 0L)
+
+  # 3. .x/.y in abm_agents() on continuous space
+  m_xy <- abm_setup(
+    agents = abm_agents(n = 15L, side = ~if_else(.x < 5, "L", "R")),
+    space  = abm_space(type = "continuous", dims = c(10, 10)), seed = 5
+  )
+  expect_identical(m_xy$groups$agents$side == "L", m_xy$groups$agents$.x < 5)
+
+  # 4. empty-group schema spawning + formula abm_birth(n = ~rate)
+  m_b <- abm_setup(agents = abm_agents(n = 0L, x = ~rnorm(n)), globals = list(rate = 3L))
+  go_b <- abm_go(abm_birth(n = ~rate))
+  expect_engines_agree(m_b, go_b, ticks = 3, seed = 6, what = "empty-group formula birth")
+
+  # 5. hybrid continuous-on-grid space
+  m_hyb <- abm_setup(
+    agents = list(patches = abm_agents(p = 0, pb = 0),
+                  turtles = abm_agents(n = 10L, th = ~runif(n, -pi, pi), s = 0)),
+    space  = abm_space(type = "continuous", dims = c(10, 10), patches = c(5, 5),
+                       on = "patches", diagonals = FALSE, torus = TRUE),
+    seed = 7
+  )
+  go_hyb <- abm_go(
+    abm_tell(p ~ 1, to = .cell, .resolve = "add", when = .group == "turtles"),
+    abm_neighbours(pb ~ mean(p), .default = 0),
+    abm_rules(s ~ cell_p, when = .group == "turtles"),
+    abm_move(to = offset(0.5 * cos(th), 0.5 * sin(th)), who = "turtles")
+  )
+  expect_engines_agree(m_hyb, go_hyb, ticks = 4, seed = 7, what = "hybrid continuous-on-grid")
+
+  # 6. abm_repeat() with formula until = ~...
+  m_rep <- abm_setup(agents = abm_agents(n = 10L, x = 0L))
+  go_rep <- abm_go(abm_repeat(abm_rules(x ~ x + 1L), until = ~all(x >= 3L), max = 10L))
+  expect_engines_agree(m_rep, go_rep, ticks = 1, seed = 8, what = "abm_repeat formula until")
+  r_rep <- run_in("rust", m_rep, go_rep, ticks = 1, seed = 8)
+  expect_identical(loop_stats()[["declined"]], 0L)
+  expect_true(all(r_rep$agents$x[r_rep$agents$tick == 1L] == 3L))
+
+  # 7. fixed-width matrix columns
+  m_mat <- abm_setup(
+    agents  = abm_agents(n = 12L, w = ~matrix(runif(n * 3), n, 3), s = 0),
+    globals = list(v = c(1, 2, 3)), seed = 9
+  )
+  go_mat <- abm_go(
+    abm_rules(s ~ as.double(w %*% v)),
+    abm_rules(w ~ w + 0.1, when = s > 2)
+  )
+  expect_engines_agree(m_mat, go_mat, ticks = 3, seed = 9, what = "matrix columns")
+})
+
+test_that("one_of among the same value finds partners once births leave the ids unsorted", {
+  # births in the first group: its new ids stand before the second group's
+  m <- abm_setup(agents = list(a = abm_agents(n = 6, k = ~rep(1:2, 3)),
+                               b = abm_agents(n = 4, k = ~rep(1:2, 2))), seed = 1)
+  go <- abm_go(abm_birth(when = .group == "a" & runif(n()) < .5),
+               abm_match(pair = "one_of", among = k == own_k & .id != own_.id),
+               abm_rules(p ~ partner_k, alone ~ is.na(.partner)))
+  expect_engines_agree(m, go, ticks = 3, seed = 2, what = "one_of same value after births")
+})
+
+test_that("the globals log of natively closed ticks is global_table()'s", {
+  f <- function(x) x
+  rows <- list(list(s = 1, v = 1:3, m = diag(2), l = list(1:2), e = NULL, f = f),
+               list(s = 2, v = 4L, m = diag(2), l = list("a"), e = NULL, f = f))
+  fast <- function(rows) rl_globals_fast(rows, list(NULL, NULL), rows[[1]])
+  slow <- function(rows) global_table(lapply(seq_along(rows), function(t) global_cells(list(globals = rows[[t]]), t - 1L)))
+  for (k in c("s", "m", "l", "e")) {
+    r <- lapply(rows, `[`, k)
+    expect_identical(fast(r), slow(r), info = k)
+  }
+  # a vector that is one value at some tick, a function: left to global_table()
+  expect_null(fast(lapply(rows, `[`, "v")))
+  expect_null(fast(lapply(rows, `[`, "f")))
+  # no globals at all
+  none <- list(list(), list())
+  expect_identical(fast(none), slow(none))
+})
+
+test_that("a kept loop recompiles its measures and until when they change", {
+  m <- abm_setup(agents = abm_agents(n = 20, x = ~runif(n)), seed = 1)
+  go <- abm_go(abm_rules(x ~ x + runif(n())))
+  run <- function(ms, until = NULL) {
+    args <- list(m, go, ticks = 6, seed = 3, measures = ms, record = "globals", progress = FALSE)
+    if (!is.null(until)) args$until <- until
+    do.call(abm_run, args)$model
+  }
+  a <- run(list(z = ~sum(x)))
+  b <- run(list(z = ~max(x)))
+  expect_identical(a, run(list(z = ~sum(x))))
+  expect_false(identical(a$z, b$z))
+  expect_lt(nrow(run(list(z = ~sum(x)), ~mean(x) > 1.5)), nrow(a))
+  expect_identical(nrow(run(list(z = ~sum(x)), ~mean(x) > 99)), nrow(a))
+})
+
+test_that("a seeded run does not depend on the runs before it or on its measures", {
+  # a conditional update with a gated `runif()` draws for the rows its gate lets
+  # through: that choice once hung on whether the column was private at that moment
+  withr::local_options(tidyABM.engine = "rust", tidyABM.rng = "fast")
+  m <- abm_setup(agents = abm_agents(n = 400, s = ~if_else(seq_len(n) <= 40, "I", "S"), z = 0),
+                 seed = 1)
+  rule <- abm_rules(z ~ if_else(s == "I" & runif(n()) < .3, z + 1, z))
+  gos <- list(plain = abm_go(rule),
+              # the first step makes the column private, compiling the second undoes it
+              after = abm_go(abm_rules(z ~ z + 1), rule),
+              pairs = abm_go(abm_match(pair = "one_of", abm_rules(
+                z ~ if_else(partner_s == "I" & runif(n()) < .3, z + 1, z)))))
+  for (k in names(gos)) {
+    run <- function(ms) abm_run(m, gos[[k]], ticks = 8, seed = 1, measures = ms, progress = FALSE)
+    ms <- list(a = ~sum(z))
+    cold <- run(ms)
+    expect_identical(run(ms)$agents, cold$agents, info = k)
+    expect_identical(run(list(a = ~sum(z), b = ~max(z)))$agents, cold$agents, info = k)
+  }
+})

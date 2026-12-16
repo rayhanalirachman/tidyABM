@@ -20,7 +20,7 @@ rule_applies <- function(rule, g, all_cols, globals) {
   vars <- vars[vars %in% all_cols & !startsWith(vars, "partner_") &
                  !startsWith(vars, "cell_") &
                  !vars %in% c(".id", ".group", ".group_id", ".partner", ".role",
-                              ".cost", ".tick", ".dist", names(globals))]
+                              ".cost", ".tick", ".dist", ".dx", ".dy", names(globals))]
   if (!all(vars %in% names(g))) return(FALSE)
   if (rule$target %in% all_cols && !(rule$target %in% names(g))) return(FALSE)
   TRUE
@@ -42,7 +42,7 @@ condition_applies <- function(quo, g, all_cols, globals) {
   vars <- vars[vars %in% all_cols & !startsWith(vars, "partner_") &
                  !startsWith(vars, "cell_") &
                  !vars %in% c(".id", ".group", ".group_id", ".partner", ".role",
-                              ".cost", ".tick", ".dist", names(globals))]
+                              ".cost", ".tick", ".dist", ".dx", ".dy", names(globals))]
   all(vars %in% names(g))
 }
 
@@ -228,7 +228,8 @@ eval_rule <- function(rule, aug, globals, grouped, by = NULL, cache = NULL) {
     if (base) {
       n <- vctrs::vec_size(aug)
       out <- eval(expr, aug, eval_env_cached(quo, globals, n))
-      if (length(out) == n || length(out) == 1L) return(out)
+      sz <- vctrs::vec_size(out)
+      if (sz == n || sz == 1L) return(out)
     } else if (!needs_mask(expr)) {
       n <- vctrs::vec_size(aug)
       env <- if (isTRUE(attr(quo, "abm_scope", exact = TRUE))) {
@@ -237,7 +238,8 @@ eval_rule <- function(rule, aug, globals, grouped, by = NULL, cache = NULL) {
         abm_eval_env(quo, globals, n = n)
       }
       out <- rlang::eval_tidy(expr, data = aug, env = env)
-      if (length(out) == n || length(out) == 1L) return(out)
+      sz <- vctrs::vec_size(out)
+      if (sz == n || sz == 1L) return(out)
     }
   }
   if (!is.null(by) || grouped) {
@@ -467,9 +469,9 @@ assign_rule <- function(g, target, value, rows) {
   # a value looked up out of a named global (`price[good]`) arrives carrying the
   # global's names; an agent column is not a lookup table, so they come off here
   # rather than travelling through the whole run and into the result.
-  if (!is.list(value) && !is.null(names(value))) value <- unname(value)
+  if (!is.list(value) && !is.matrix(value) && !is.null(names(value))) value <- unname(value)
   n <- vctrs::vec_size(g)
-  if (length(value) == 1L) value <- rep(value, n)
+  if (vctrs::vec_size(value) == 1L) value <- vctrs::vec_rep(value, n)
   # written with the class off: `[[<-.tbl_df` re-checks the whole tibble, once
   # per rule per group per tick, and a column of `n` values keeps it a tibble
   cls <- oldClass(g)
@@ -480,7 +482,11 @@ assign_rule <- function(g, target, value, rows) {
   } else {
     g[[target]] <- vctrs::vec_cast_common(g[[target]], value)[[1]]
     value <- vctrs::vec_cast(value, g[[target]])
-    g[[target]][rows] <- value[rows]
+    if (is.matrix(g[[target]])) {
+      g[[target]] <- vctrs::vec_assign(g[[target]], rows, vctrs::vec_slice(value, rows))
+    } else {
+      g[[target]][rows] <- value[rows]
+    }
   }
   oldClass(g) <- cls
   g
@@ -489,16 +495,20 @@ assign_rule <- function(g, target, value, rows) {
 #' Write a vector computed over `rows` only (`length(value) %in% c(1, sum(rows))`)
 #' @noRd
 assign_rule_subset <- function(g, target, value, rows) {
-  if (!is.list(value) && !is.null(names(value))) value <- unname(value)
+  if (!is.list(value) && !is.matrix(value) && !is.null(names(value))) value <- unname(value)
   n <- vctrs::vec_size(g)
   k <- sum(rows)
-  if (length(value) == 1L) value <- rep(value, k)
+  if (vctrs::vec_size(value) == 1L) value <- vctrs::vec_rep(value, k)
   cls <- oldClass(g)
   g <- unclass(g)
   if (is.null(g[[target]])) g[[target]] <- vctrs::vec_init(value, n)
   common <- vctrs::vec_cast_common(g[[target]], value)
-  g[[target]] <- common[[1]]
-  g[[target]][rows] <- common[[2]]
+  if (is.matrix(common[[1]])) {
+    g[[target]] <- vctrs::vec_assign(common[[1]], rows, common[[2]])
+  } else {
+    g[[target]] <- common[[1]]
+    g[[target]][rows] <- common[[2]]
+  }
   oldClass(g) <- cls
   g
 }
@@ -827,6 +837,8 @@ run_global <- function(step, state) {
         class = "tidyABM_bad_global"
       )
     }
+    # one value: names a lookup gave it (`price[1]`) come off, as in [assign_rule()]
+    if (!is.list(val) && !is.null(names(val))) val <- unname(val)
     state$globals[[r$target]] <- val
     if (!is.null(ev)) ev$set(r$target, val)
   }
@@ -892,6 +904,7 @@ run_global_narrow <- function(step, state, np) {
         class = "tidyABM_bad_global"
       )
     }
+    if (!is.list(val) && !is.null(names(val))) val <- unname(val)
     state$globals[[r$target]] <- val
     ev$set(r$target, val)
   }

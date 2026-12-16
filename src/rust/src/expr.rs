@@ -1977,6 +1977,28 @@ impl<'r> Evaluator<'r> {
         self.h.rng.as_deref_mut()
     }
 
+    /// Rule `k` of `prog` for one row without the heap ([`ce::eval1`]): `None` where
+    /// that gives up, and then [`Evaluator::eval`] gives the value.
+    pub(crate) fn eval1(
+        &self,
+        prog: &RxProgram,
+        k: usize,
+        ins: &[Vals],
+        over: &[Option<ce::Sc>],
+    ) -> Option<ce::Sc> {
+        ce::eval1(prog.rules.get(k)?, ins, over, self.h.na_real)
+    }
+
+    /// [`Evaluator::eval1`] reading input `j` as `input(j)` ([`ce::eval1_by`]).
+    pub(crate) fn eval1_by<F: Fn(usize) -> Option<ce::Sc>>(
+        &self,
+        prog: &RxProgram,
+        k: usize,
+        input: &F,
+    ) -> Option<ce::Sc> {
+        ce::eval1_by(prog.rules.get(k)?, input, self.h.na_real)
+    }
+
     /// Rule `k` of `prog` over `n` rows of `ins`: as [`RxProgram::compute_one`]
     /// (a result of the wrong length declines; an R condition is the outer `Err`).
     pub(crate) fn eval<'a>(

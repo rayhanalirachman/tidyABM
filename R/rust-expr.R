@@ -4,7 +4,7 @@
 # evaluates over the group's own column vectors. A formula the compiler does not
 # cover is left to the R engine with a recorded reason (`rx_coverage()`); a
 # formula it covers can still decline at run time (an integer overflow, `log()` of
-# a negative number, a NaN reaching `pmin()`, ...), and the step then runs on the R
+# a negative number, ...), and the step then runs on the R
 # path from the state and `.Random.seed` it started from (the loop's replay,
 # R/run-loop.R), so whatever R says, it says itself. The compiled steps run
 # natively inside the Rust tick loop (`rl_prep()`, src/rust/src/runloop.rs).

@@ -118,7 +118,17 @@ offspring_counts <- function(step, pg, globals) {
 }
 
 birth_by_count <- function(step, state) {
-  if (step$n == 0L) return(state)
+  n_new <- if (is_formula1(step$n)) {
+    q <- rlang::as_quosure(step$n)
+    val <- rlang::eval_tidy(q, data = c(state$globals, list(.tick = state$tick %||% 0L)))
+    if (!is.numeric(val) || length(val) != 1L) {
+      abm_abort("{.arg n} formula must return a single number.", class = "tidyABM_bad_n")
+    }
+    if (is.na(val) || val <= 0) 0L else as.integer(round(val))
+  } else {
+    as.integer(step$n)
+  }
+  if (n_new == 0L) return(state)
   wired_on <- if (!is.null(state$lattice)) state$lattice$on else NULL
   if (!is.null(step$group)) {
     if (!step$group %in% names(state$groups)) {
@@ -159,20 +169,47 @@ birth_by_count <- function(step, state) {
   g <- state$groups[[nm]]
 
   if (nrow(g) == 0L) {
-    abm_abort("{.fn abm_birth} cannot add agents to an empty group.",
-              class = "tidyABM_empty_group")
+    spec <- state$agent_specs[[nm]]
+    if (is.null(spec)) {
+      abm_abort("{.fn abm_birth} cannot add agents to an empty group.",
+                class = "tidyABM_empty_group")
+    }
+    spec$n <- n_new
+    sp <- state$space
+    if (!is.null(sp) && identical(sp$type, "continuous") && is.null(spec$at)) {
+      coords <- list(.x = stats::runif(n_new, 0, sp$dims[[1]]))
+      if (length(sp$dims) == 2L) coords$.y <- stats::runif(n_new, 0, sp$dims[[2]])
+      template <- materialise_agents(spec, nm, id_offset = state$next_id - 1L,
+                                     globals = state$globals, coords = coords)
+    } else {
+      template <- materialise_agents(spec, nm, id_offset = state$next_id - 1L,
+                                     globals = state$globals)
+      if (!is.null(sp) && identical(sp$type, "continuous")) {
+        template <- place_in_continuous(template, spec, nm, sp, state$globals)
+      } else if (!is.null(state$lattice) && !is.null(state$lattice$on)) {
+        patches <- state$groups[[state$lattice$on]]
+        if (nrow(patches) > 0L) {
+          ci <- sample.int(nrow(patches), n_new, replace = TRUE)
+          template$.cell <- patches$.id[ci]
+          template$.x <- patches$.x[ci]
+          if (".y" %in% names(patches)) template$.y <- patches$.y[ci]
+        }
+      }
+    }
+    state$next_id <- state$next_id + n_new
+  } else {
+    template <- g[sample.int(nrow(g), n_new, replace = TRUE), , drop = FALSE]
+    template$.id <- state$next_id + seq_len(n_new) - 1L
+    template$.group <- nm
+    state$next_id <- state$next_id + n_new
   }
-  template <- g[sample.int(nrow(g), step$n, replace = TRUE), , drop = FALSE]
-  template$.id <- state$next_id + seq_len(step$n) - 1L
-  template$.group <- nm
-  state$next_id <- state$next_id + step$n
 
   for (r in c(step$cost, step$inherit)) {
     val <- eval_rule(r, template, state$globals, grouped = FALSE)
     template[[r$target]] <- val
   }
   state$groups[[nm]] <- vctrs::vec_rbind(g, template)
-  attach_newborns(step, state, template$.id, rep(NA_integer_, step$n))
+  attach_newborns(step, state, template$.id, rep(NA_integer_, n_new))
 }
 
 #' Connect newborn agents to the network, if the step asked for it

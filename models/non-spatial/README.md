@@ -155,6 +155,23 @@ of them found bugs rather than gaps.
 | 55 | [Deferred acceptance (Gale & Shapley 1962)](ns-55-deferred-acceptance.md) |
 | 56 | [Predator and prey without space (Lotka 1925; Volterra 1926)](ns-56-predator-prey.md) |
 
+### Part 7: classic additions
+
+| # | model |
+|---|---|
+| 57 | [Bass Diffusion (Bass 1969)](ns-57-bass-diffusion.md) |
+| 58 | [Pólya Urn & Increasing Returns (Pólya 1930; Arthur 1989)](ns-58-polya-urn.md) |
+| 59 | [Kuramoto Coupled Oscillators (Kuramoto 1975; Strogatz 2000)](ns-59-kuramoto.md) |
+| 60 | [Moran Evolutionary Process (Moran 1958; Nowak 2006)](ns-60-moran-process.md) |
+| 61 | [Altruistic Punishment in Public Goods (Fehr & Gächter 2002)](ns-61-altruistic-punishment.md) |
+| 62 | [Lux–Marchesi Financial Market (Lux & Marchesi 1999)](ns-62-lux-marchesi.md) |
+| 63 | [Scale-Free Epidemic Threshold (Pastor-Satorras & Vespignani 2001)](ns-63-epidemic-scale-free.md) |
+| 64 | [Coevolutionary Voter Model (Holme & Newman 2006)](ns-64-coevolutionary-voter.md) |
+| 65 | [Bush–Mosteller Learning in PD (Macy & Flache 2002)](ns-65-reinforcement-pd.md) |
+| 66 | [Yard-Sale Wealth Condensation (Chakraborti 2002; Boghosian 2014)](ns-66-yard-sale.md) |
+| 67 | [Galam Majority Rule (Galam 2002)](ns-67-galam-majority.md) |
+| 68 | [Maslov Limit Order Book (Maslov 2000)](ns-68-limit-order-book.md) |
+
 ## Reproducing the numbers
 
 Every table in these files came from a script in

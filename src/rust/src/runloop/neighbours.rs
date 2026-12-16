@@ -1017,16 +1017,30 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     }
     // SAFETY: reading statics of R's.
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-    // candidate columns, `own_<col>`, and `.dist` (both None)
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum GeoVar {
+        None,
+        Dist,
+        Dx,
+        Dy,
+    }
+    // candidate columns, `own_<col>`, and `.dist` / `.dx` / `.dy` (both None)
     let mut cand: Vec<Option<Vals>> = Vec::with_capacity(gp.cols.len());
     let mut own: Vec<Option<Vals>> = Vec::with_capacity(gp.cols.len());
+    let mut geo_vars: Vec<GeoVar> = Vec::with_capacity(gp.cols.len());
     for &c in &gp.cols {
         let b = bytes(c);
-        if b == b".dist" {
+        if b == b".dist" || b == b".dx" || b == b".dy" {
             cand.push(None);
             own.push(None);
+            geo_vars.push(match b {
+                b".dx" => GeoVar::Dx,
+                b".dy" => GeoVar::Dy,
+                _ => GeoVar::Dist,
+            });
             continue;
         }
+        geo_vars.push(GeoVar::None);
         let (name, is_own) = match b.strip_prefix(b"own_") {
             Some(x) => (x, true),
             None => (b, false),
@@ -2024,13 +2038,27 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         )))
     }
 
+    let has_dx_dy = geo_vars.iter().any(|&g| matches!(g, GeoVar::Dx | GeoVar::Dy));
+    #[inline]
+    fn space_disp_pair(a: f64, b: f64, dim: f64, is_torus: bool) -> f64 {
+        let mut d = a - b;
+        if is_torus {
+            let half = 0.5 * dim;
+            if d > half {
+                d -= dim;
+            } else if d < -half {
+                d += dim;
+            }
+        }
+        d
+    }
     let build_at = |i: usize,
                     rows: Option<&[usize]>,
                     dists: Option<&[f64]>,
                     cxy: &Option<(Vec<f64>, Option<Vec<f64>>)>|
      -> Vec<Vals> {
         let mut ins = Vec::with_capacity(cand.len() + rest.len());
-        for (c, o) in cand.iter().zip(&own) {
+        for (col_k, (c, o)) in cand.iter().zip(&own).enumerate() {
             ins.push(match (c, o) {
                 (Some(v), _) => match rows {
                     None => match v {
@@ -2042,49 +2070,70 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     Some(r) => tidyabm_core::expr::take(v, r),
                 },
                 (None, Some(v)) => tidyabm_core::expr::take(v, &[i]),
-                (None, None) => {
-                    if let Some(d) = dists {
-                        Vals::Dbl(Cow::Owned(d.to_vec()))
-                    } else if cxy.is_none() && !cp.rules_need_dist {
-                        // Only the rules' inputs arrive without distances or coordinates
-                        // (a grid index measures `.dist` from cells, not `.x` / `.y`), and
-                        // then only `within` reads `.dist`, never the rules.
-                        Vals::Dbl(Cow::Borrowed(&[0.0]))
-                    } else {
-                        // `.dist` is read here, so the caller passed distances (a spatial
-                        // index) or ensured the coordinates (no index).
-                        let (cx, cy) = cxy.as_ref().expect("has_dist");
-                        let fy = cy.as_ref().map(|y| y[i]);
+                (None, None) => match geo_vars[col_k] {
+                    GeoVar::Dx => {
+                        let (cx, _) = cxy.as_ref().expect("has_dx");
+                        let fx = cx[i];
                         let dv: Vec<f64> = match rows {
-                            None => (0..n)
-                                .map(|j| {
-                                    space_dist_pair(
-                                        cx[j],
-                                        cy.as_ref().map(|y| y[j]),
-                                        cx[i],
-                                        fy,
-                                        &cp.dims,
-                                        &cp.torus,
-                                    )
-                                })
-                                .collect(),
-                            Some(rs) => rs
-                                .iter()
-                                .map(|&j| {
-                                    space_dist_pair(
-                                        cx[j],
-                                        cy.as_ref().map(|y| y[j]),
-                                        cx[i],
-                                        fy,
-                                        &cp.dims,
-                                        &cp.torus,
-                                    )
-                                })
-                                .collect(),
+                            None => (0..n).map(|j| space_disp_pair(cx[j], fx, geo.w, geo.tx)).collect(),
+                            Some(rs) => rs.iter().map(|&j| space_disp_pair(cx[j], fx, geo.w, geo.tx)).collect(),
                         };
                         Vals::Dbl(Cow::Owned(dv))
                     }
-                }
+                    GeoVar::Dy => {
+                        let (_, cy) = cxy.as_ref().expect("has_dy");
+                        let cy = cy.as_ref().expect("has_dy_y");
+                        let fy = cy[i];
+                        let dv: Vec<f64> = match rows {
+                            None => (0..n).map(|j| space_disp_pair(cy[j], fy, geo.h, geo.ty)).collect(),
+                            Some(rs) => rs.iter().map(|&j| space_disp_pair(cy[j], fy, geo.h, geo.ty)).collect(),
+                        };
+                        Vals::Dbl(Cow::Owned(dv))
+                    }
+                    _ => {
+                        if let Some(d) = dists {
+                            Vals::Dbl(Cow::Owned(d.to_vec()))
+                        } else if cxy.is_none() && !cp.rules_need_dist {
+                            // Only the rules' inputs arrive without distances or coordinates
+                            // (a grid index measures `.dist` from cells, not `.x` / `.y`), and
+                            // then only `within` reads `.dist`, never the rules.
+                            Vals::Dbl(Cow::Borrowed(&[0.0]))
+                        } else {
+                            // `.dist` is read here, so the caller passed distances (a spatial
+                            // index) or ensured the coordinates (no index).
+                            let (cx, cy) = cxy.as_ref().expect("has_dist");
+                            let fy = cy.as_ref().map(|y| y[i]);
+                            let dv: Vec<f64> = match rows {
+                                None => (0..n)
+                                    .map(|j| {
+                                        space_dist_pair(
+                                            cx[j],
+                                            cy.as_ref().map(|y| y[j]),
+                                            cx[i],
+                                            fy,
+                                            &cp.dims,
+                                            &cp.torus,
+                                        )
+                                    })
+                                    .collect(),
+                                Some(rs) => rs
+                                    .iter()
+                                    .map(|&j| {
+                                        space_dist_pair(
+                                            cx[j],
+                                            cy.as_ref().map(|y| y[j]),
+                                            cx[i],
+                                            fy,
+                                            &cp.dims,
+                                            &cp.torus,
+                                        )
+                                    })
+                                    .collect(),
+                            };
+                            Vals::Dbl(Cow::Owned(dv))
+                        }
+                    }
+                },
             });
         }
         ins.extend(rest.iter().cloned());
@@ -3026,7 +3075,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             (outs.into_iter().map(OutCol::into_vals).collect(), seen)
         }
     } else {
-        if matches!(spatial, SpatialIndex::None) && cp.has_dist {
+        if (matches!(spatial, SpatialIndex::None) && cp.has_dist) || has_dx_dy {
             ensure_coord_xy(&mut coord_xy)?;
         }
         // Pair mode: every rule an aggregate of an elementwise argument (or `n()`)
@@ -3071,14 +3120,18 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         let mut gather_bufs: Vec<Option<Vals<'static>>> = if pair_mode {
             cand.iter()
                 .zip(&own)
-                .map(|(c, o)| match (c, o) {
+                .enumerate()
+                .map(|(col_k, (c, o))| match (c, o) {
                     (Some(v), _) | (None, Some(v)) => Some(match v {
                         Vals::Dbl(_) => Vals::Dbl(Cow::Owned(Vec::with_capacity(512))),
                         Vals::Int(_) => Vals::Int(Cow::Owned(Vec::with_capacity(512))),
                         Vals::Lgl(_) => Vals::Lgl(Cow::Owned(Vec::with_capacity(512))),
                         Vals::Str(_) => Vals::Str(Cow::Owned(Vec::with_capacity(512))),
                     }),
-                    (None, None) => None,
+                    (None, None) => match geo_vars[col_k] {
+                        GeoVar::Dx | GeoVar::Dy => Some(Vals::Dbl(Cow::Owned(Vec::with_capacity(512)))),
+                        _ => None,
+                    },
                 })
                 .collect()
         } else {
@@ -3134,10 +3187,42 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 return Ok(Some(()));
             }
             {
-                for ((c, o), buf) in cand.iter().zip(&own).zip(gather_bufs.iter_mut()) {
+                for (col_k, ((c, o), buf)) in
+                    cand.iter().zip(&own).zip(gather_bufs.iter_mut()).enumerate()
+                {
                     match (c, o, buf.as_mut()) {
                         (Some(v), _, Some(b)) => gather_into(v, pj, b),
                         (None, Some(v), Some(b)) => fill_own(v, seg_agent, seg_end, b),
+                        (None, None, Some(Vals::Dbl(Cow::Owned(d)))) => {
+                            d.clear();
+                            d.reserve(np);
+                            match geo_vars[col_k] {
+                                GeoVar::Dx => {
+                                    let (cx, _) = coord_xy.as_ref().expect("has_dx");
+                                    let mut a = 0;
+                                    for (&i, &b) in seg_agent.iter().zip(seg_end.iter()) {
+                                        let fx = cx[i];
+                                        for &j in &pj[a..b] {
+                                            d.push(space_disp_pair(cx[j], fx, geo.w, geo.tx));
+                                        }
+                                        a = b;
+                                    }
+                                }
+                                GeoVar::Dy => {
+                                    let (_, cy) = coord_xy.as_ref().expect("has_dy");
+                                    let cy = cy.as_ref().expect("has_dy_y");
+                                    let mut a = 0;
+                                    for (&i, &b) in seg_agent.iter().zip(seg_end.iter()) {
+                                        let fy = cy[i];
+                                        for &j in &pj[a..b] {
+                                            d.push(space_disp_pair(cy[j], fy, geo.h, geo.ty));
+                                        }
+                                        a = b;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -3589,6 +3674,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         }
 
         let sym_buckets = if pair_mode
+            && !has_dx_dy
             && excl_on
             && excl_ref.is_none()
             && !cp.dist_has_rest
@@ -4679,7 +4765,149 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     };
     // SAFETY: reading a static of R's (its NA_real_, not a Rust constant).
     let na_real = unsafe { rapi::R_NaReal };
-    let fast_cand = !is_rel
+    // Zero-allocation min/max and argmax/argmin folds over (focal, src) pairs
+    let fold_minmax = |x: &Vals,
+                       is_max: bool,
+                       narm: bool,
+                       n: usize,
+                       na_real: f64,
+                       iter: &mut dyn Iterator<Item = (usize, usize)>|
+     -> Option<Vals<'static>> {
+        match x {
+            Vals::Dbl(xs) => {
+                let mut best = vec![na_real; n];
+                let mut has_val = vec![false; n];
+                let mut has_na = vec![false; n];
+                let mut seen = vec![false; n];
+                for (fl, src) in iter {
+                    seen[fl] = true;
+                    let v = xs[src];
+                    if v.is_nan() {
+                        if !narm {
+                            has_na[fl] = true;
+                        }
+                    } else if !has_val[fl] || (if is_max { v > best[fl] } else { v < best[fl] }) {
+                        best[fl] = v;
+                        has_val[fl] = true;
+                    }
+                }
+                for i in 0..n {
+                    if seen[i] && narm && !has_val[i] {
+                        return None;
+                    }
+                    if !seen[i] || has_na[i] {
+                        best[i] = na_real;
+                    }
+                }
+                Some(Vals::Dbl(Cow::Owned(best)))
+            }
+            Vals::Int(xs) | Vals::Lgl(xs) => {
+                let mut best = vec![NA_INT; n];
+                let mut has_val = vec![false; n];
+                let mut has_na = vec![false; n];
+                let mut seen = vec![false; n];
+                for (fl, src) in iter {
+                    seen[fl] = true;
+                    let v = xs[src];
+                    if v == NA_INT {
+                        if !narm {
+                            has_na[fl] = true;
+                        }
+                    } else if !has_val[fl] || (if is_max { v > best[fl] } else { v < best[fl] }) {
+                        best[fl] = v;
+                        has_val[fl] = true;
+                    }
+                }
+                for i in 0..n {
+                    if seen[i] && narm && !has_val[i] {
+                        return None;
+                    }
+                    if !seen[i] || has_na[i] {
+                        best[i] = NA_INT;
+                    }
+                }
+                Some(Vals::Int(Cow::Owned(best)))
+            }
+            Vals::Str(_) => None,
+        }
+    };
+    let fold_argext = |key: &Vals,
+                       val: &Vals,
+                       is_max: bool,
+                       n: usize,
+                       na_real: f64,
+                       na_str: usize,
+                       iter: &mut dyn Iterator<Item = (usize, usize)>|
+     -> Option<Vals<'static>> {
+        let mut best_idx = vec![usize::MAX; n];
+        let mut seen = vec![false; n];
+        match key {
+            Vals::Dbl(ks) => {
+                let mut best_k = vec![0.0f64; n];
+                for (fl, src) in iter {
+                    seen[fl] = true;
+                    let k = ks[src];
+                    if k.is_nan() {
+                        continue;
+                    }
+                    if best_idx[fl] == usize::MAX
+                        || (if is_max { k > best_k[fl] } else { k < best_k[fl] })
+                    {
+                        best_k[fl] = k;
+                        best_idx[fl] = src;
+                    }
+                }
+            }
+            Vals::Int(ks) | Vals::Lgl(ks) => {
+                let mut best_k = vec![0i32; n];
+                for (fl, src) in iter {
+                    seen[fl] = true;
+                    let k = ks[src];
+                    if k == NA_INT {
+                        continue;
+                    }
+                    if best_idx[fl] == usize::MAX
+                        || (if is_max { k > best_k[fl] } else { k < best_k[fl] })
+                    {
+                        best_k[fl] = k;
+                        best_idx[fl] = src;
+                    }
+                }
+            }
+            Vals::Str(_) => return None,
+        }
+        for i in 0..n {
+            if seen[i] && best_idx[i] == usize::MAX {
+                return None;
+            }
+        }
+        Some(match val {
+            Vals::Lgl(vs) => Vals::Lgl(Cow::Owned(
+                (0..n)
+                    .map(|i| if best_idx[i] == usize::MAX { NA_INT } else { vs[best_idx[i]] })
+                    .collect(),
+            )),
+            Vals::Int(vs) => Vals::Int(Cow::Owned(
+                (0..n)
+                    .map(|i| if best_idx[i] == usize::MAX { NA_INT } else { vs[best_idx[i]] })
+                    .collect(),
+            )),
+            Vals::Dbl(vs) => Vals::Dbl(Cow::Owned(
+                (0..n)
+                    .map(|i| if best_idx[i] == usize::MAX { na_real } else { vs[best_idx[i]] })
+                    .collect(),
+            )),
+            Vals::Str(vs) => Vals::Str(Cow::Owned(
+                (0..n)
+                    .map(|i| if best_idx[i] == usize::MAX { na_str } else { vs[best_idx[i]] })
+                    .collect(),
+            )),
+        })
+    };
+    let na_str = unsafe { rapi::R_NaString as usize };
+    let has_expr = nbv.fns.contains(&5);
+    let fast_cand = !has_expr
+        && !is_rel
         && !nbv.vkind.iter().any(|&vk| vk != 0)
         && ids_are_rows(groups)?.is_some()
         && more.iter().all(|v| v.len() == 1);
@@ -4887,6 +5115,26 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                             .collect(),
                     ))
                 }
+                6 | 7 => {
+                    let mut it = (0..m)
+                        .map(|j| (ef[j] as usize - 1, et[j] as usize - 1))
+                        .chain((0..m).map(|j| (et[j] as usize - 1, ef[j] as usize - 1)));
+                    match fold_minmax(&x, f == 7, nbv.narm[r], n, na_real, &mut it) {
+                        Some(v) => v,
+                        None => return decline("min/max over strings or all-NA with na.rm"),
+                    }
+                }
+                8 | 9 => {
+                    let y = recycle(res[pi].clone(), n);
+                    pi += 1;
+                    let mut it = (0..m)
+                        .map(|j| (ef[j] as usize - 1, et[j] as usize - 1))
+                        .chain((0..m).map(|j| (et[j] as usize - 1, ef[j] as usize - 1)));
+                    match fold_argext(&x, &y, f == 8, n, na_real, na_str, &mut it) {
+                        Some(v) => v,
+                        None => return decline("argmax/argmin over strings or all-NA keys"),
+                    }
+                }
                 _ => return Err(bad("nbv fn")),
             };
             vals.push(out);
@@ -5066,19 +5314,46 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
         }
         ins.extend(more);
-        let res: Vec<Vals> = if !gp.prog.is_null() {
+        let prog_opt: Option<&expr::RxProgram> = if !gp.prog.is_null() {
             // SAFETY: the program is kept alive by the plan's descriptor.
-            let prog = unsafe { &*gp.prog };
-            match prog.compute(ins, nv, nv)? {
-                Ok(r) => r,
-                Err(d) => {
-                    expr::note_decline(&d);
-                    return Ok(None);
+            Some(unsafe { &*gp.prog })
+        } else {
+            None
+        };
+        let res: Vec<Vals> = if !has_expr {
+            if let Some(prog) = prog_opt {
+                match prog.compute(ins.clone(), nv, nv)? {
+                    Ok(r) => r,
+                    Err(d) => {
+                        expr::note_decline(&d);
+                        return Ok(None);
+                    }
                 }
+            } else {
+                Vec::new()
             }
         } else {
             Vec::new()
         };
+        let (csr_head, csr_perm) = if has_expr {
+            let mut cnt = vec![0usize; n + 1];
+            for &fl in &fi {
+                cnt[fl + 1] += 1;
+            }
+            for i in 1..=n {
+                cnt[i] += cnt[i - 1];
+            }
+            let mut cur = cnt[..n].to_vec();
+            let mut perm = vec![0usize; nv];
+            for (j, &fl) in fi.iter().enumerate() {
+                perm[cur[fl]] = j;
+                cur[fl] += 1;
+            }
+            (cnt, perm)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let n_col_ins = nbv.vkind.len();
         let mut vals: Vec<Vals<'static>> = Vec::with_capacity(nbv.fns.len());
         let mut pi = 0;
         for (r, &f) in nbv.fns.iter().enumerate() {
@@ -5090,7 +5365,67 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 vals.push(Vals::Int(Cow::Owned(cnt)));
                 continue;
             }
-            let x = recycle(res[pi].clone(), nv);
+            if f == 5 {
+                let prog = prog_opt.ok_or_else(|| bad("no program for expr rule"))?;
+                let na_str = unsafe { rapi::R_NaString as usize };
+                let mut out_col: Option<Vals<'static>> = None;
+                let mut slice_ins: Vec<Vals> = Vec::with_capacity(ins.len());
+                for i in 0..n {
+                    let s0 = csr_head[i];
+                    let s1 = csr_head[i + 1];
+                    let deg = s1 - s0;
+                    if deg == 0 {
+                        continue;
+                    }
+                    let rows_i = &csr_perm[s0..s1];
+                    slice_ins.clear();
+                    for v in &ins[..n_col_ins] {
+                        slice_ins.push(tidyabm_core::expr::take(v, rows_i));
+                    }
+                    slice_ins.extend(ins[n_col_ins..].iter().cloned());
+                    let rv = match prog.compute_one(pi, &slice_ins, deg)? {
+                        Ok(v) => v,
+                        Err(d) => {
+                            expr::note_decline(&d);
+                            return Ok(None);
+                        }
+                    };
+                    if rv.len() != 1 {
+                        return decline("neighbour expression did not return length 1");
+                    }
+                    let oc = out_col.get_or_insert_with(|| match &rv {
+                        Vals::Lgl(_) => Vals::Lgl(Cow::Owned(vec![NA_INT; n])),
+                        Vals::Int(_) => Vals::Int(Cow::Owned(vec![NA_INT; n])),
+                        Vals::Dbl(_) => Vals::Dbl(Cow::Owned(vec![na_real; n])),
+                        Vals::Str(_) => Vals::Str(Cow::Owned(vec![na_str; n])),
+                    });
+                    match (oc, &rv) {
+                        (Vals::Lgl(Cow::Owned(dst)), Vals::Lgl(src)) => dst[i] = src[0],
+                        (Vals::Int(Cow::Owned(dst)), Vals::Int(src)) => dst[i] = src[0],
+                        (Vals::Dbl(Cow::Owned(dst)), Vals::Dbl(src)) => dst[i] = src[0],
+                        (Vals::Str(Cow::Owned(dst)), Vals::Str(src)) => dst[i] = src[0],
+                        _ => return decline("neighbour expression changed type across agents"),
+                    }
+                }
+                pi += 1;
+                let Some(oc) = out_col else {
+                    return decline("no neighbours for expr rule");
+                };
+                vals.push(oc);
+                continue;
+            }
+            let x = if !has_expr {
+                recycle(res[pi].clone(), nv)
+            } else {
+                let prog = prog_opt.ok_or_else(|| bad("no program"))?;
+                match prog.compute_one(pi, &ins, nv)? {
+                    Ok(v) => recycle(v, nv),
+                    Err(d) => {
+                        expr::note_decline(&d);
+                        return Ok(None);
+                    }
+                }
+            };
             pi += 1;
             let out = match f {
                 1 | 2 => {
@@ -5240,6 +5575,33 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                             })
                             .collect(),
                     ))
+                }
+                6 | 7 => {
+                    let mut it = (0..nv).map(|j| (fi[j], j));
+                    match fold_minmax(&x, f == 7, nbv.narm[r], n, na_real, &mut it) {
+                        Some(v) => v,
+                        None => return decline("min/max over strings or all-NA with na.rm"),
+                    }
+                }
+                8 | 9 => {
+                    let y = if !has_expr {
+                        recycle(res[pi].clone(), nv)
+                    } else {
+                        let prog = prog_opt.ok_or_else(|| bad("no program"))?;
+                        match prog.compute_one(pi, &ins, nv)? {
+                            Ok(v) => recycle(v, nv),
+                            Err(d) => {
+                                expr::note_decline(&d);
+                                return Ok(None);
+                            }
+                        }
+                    };
+                    pi += 1;
+                    let mut it = (0..nv).map(|j| (fi[j], j));
+                    match fold_argext(&x, &y, f == 8, n, na_real, na_str, &mut it) {
+                        Some(v) => v,
+                        None => return decline("argmax/argmin over strings or all-NA keys"),
+                    }
                 }
                 _ => return Err(bad("nbv fn")),
             };

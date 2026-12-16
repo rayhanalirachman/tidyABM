@@ -2388,7 +2388,9 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     if gp.wslot.len() != gp.cols.len() {
         return Err(bad("pairs vkind length"));
     }
-    let need_agents = gp.wslot.iter().any(|&k| k != 0);
+    let need_from = gp.wslot.contains(&1);
+    let need_to = gp.wslot.contains(&2);
+    let need_agents = need_from || need_to;
     let mut fi: Vec<usize> = Vec::new();
     let mut ti: Vec<usize> = Vec::new();
     let mut groups_sexp = nil;
@@ -2404,9 +2406,7 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 None => return decline("a group without columns"),
             }
         }
-        let Some(Vals::Int(all_ids)) = stacked_col_named(groups_sexp, b".id", &sizes)? else {
-            return decline("ids that are not integers");
-        };
+        let n_ag: usize = sizes.iter().sum();
         let (Some(fc), Some(tc)) = (find_str(edges, b"from")?, find_str(edges, b"to")?) else {
             return decline("relation edges without from/to");
         };
@@ -2423,15 +2423,48 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if ef.len() != m || et.len() != m {
             return decline("malformed relation edges");
         }
-        let at_id = IdIndex::new(&all_ids);
-        fi.reserve(m);
-        ti.reserve(m);
-        for r in 0..m {
-            let (Some(a), Some(b)) = (at_id.get(ef[r]), at_id.get(et[r])) else {
-                return decline("relation endpoint not in population");
+        if ids_are_rows(groups_sexp)?.is_some() {
+            if need_from {
+                fi.reserve(m);
+                for &f in ef {
+                    if f < 1 || (f as usize) > n_ag {
+                        return decline("relation endpoint not in population");
+                    }
+                    fi.push(f as usize - 1);
+                }
+            }
+            if need_to {
+                ti.reserve(m);
+                for &t in et {
+                    if t < 1 || (t as usize) > n_ag {
+                        return decline("relation endpoint not in population");
+                    }
+                    ti.push(t as usize - 1);
+                }
+            }
+        } else {
+            let Some(Vals::Int(all_ids)) = stacked_col_named(groups_sexp, b".id", &sizes)? else {
+                return decline("ids that are not integers");
             };
-            fi.push(a);
-            ti.push(b);
+            let at_id = IdIndex::new(&all_ids);
+            if need_from {
+                fi.reserve(m);
+                for &f in ef {
+                    let Some(a) = at_id.get(f) else {
+                        return decline("relation endpoint not in population");
+                    };
+                    fi.push(a);
+                }
+            }
+            if need_to {
+                ti.reserve(m);
+                for &t in et {
+                    let Some(b) = at_id.get(t) else {
+                        return decline("relation endpoint not in population");
+                    };
+                    ti.push(b);
+                }
+            }
         }
     }
     let enms = names_of(edges)?;
@@ -2495,7 +2528,9 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     if vals.len() != gp.targets.len() {
         return Err(bad("pairs rule count"));
     }
+    let mask_ref: Option<&[bool]> = if has_when { Some(&keep_row) } else { None };
     let mut out = OwnedListSexp::new(vals.len(), false)?;
+    let mut allocs: Vec<(usize, SEXP)> = Vec::new();
     for (i, (&tg, v)) in gp.targets.iter().zip(vals).enumerate() {
         let Some(ej) = find(enms, tg) else {
             return decline("new relation column (R updates rel$cols/defaults)");
@@ -2504,19 +2539,28 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if !st_all_bare(&[old_c])? {
             return decline("relation target column with attributes");
         }
+        if write_col_in_place(old_c, v, None, mask_ref, m)? {
+            continue;
+        }
         let Some(old) = expr::vals_of(old_c, false)? else {
             return decline("relation target column of another type");
         };
-        match expr::assign_rows(Some(old), v, &keep_row)? {
-            Ok(col) => out.set_value(i, expr::to_r(&col, m)?)?,
+        let col = match expr::assign_rows(Some(old), v, &keep_row)? {
+            Ok(col) => col,
             Err(d) => {
                 expr::note_decline(&d);
                 return Ok(None);
             }
-        }
+        };
+        out.set_value(i, expr::to_r(&col, m)?)?;
+        private_insert_atomic(elt(out.inner(), i));
+        allocs.push((i, tg));
+    }
+    if allocs.is_empty() {
+        return Ok(Some(keep(st)?));
     }
     let mut e2: Option<H> = None;
-    for (i, &tg) in gp.targets.iter().enumerate() {
+    for &(i, tg) in &allocs {
         let base = e2.as_ref().map_or(edges, |h| h.get());
         e2 = Some(set_named(base, tg, elt(out.inner(), i))?);
     }

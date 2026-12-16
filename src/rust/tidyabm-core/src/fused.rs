@@ -5,7 +5,7 @@
 //! is left to the tree evaluator, which is told so by [`Fallback`].
 
 use crate::calls::Fun;
-use crate::expr::{any_of, libm_into, libm_warns, Bin, Host, Konst, Libm, Node, Un, Vals};
+use crate::expr::{libm_into, libm_warns, pminmax_takes, Bin, Host, Konst, Libm, Node, Un, Vals};
 use crate::sample::NA_INT;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -1014,7 +1014,7 @@ impl FusedProg {
         }
         let na_str = h.na_str();
         let op_infallible = |op: &Op| match op.k {
-            K::IntArith(_) | K::D2I | K::Libm(_) | K::PMinMaxD(_) => false,
+            K::IntArith(_) | K::D2I | K::Libm(_) => false,
             K::CmpS(_) => {
                 // infallible when one operand is a known ASCII non-NA string constant
                 op.s.iter()
@@ -1556,21 +1556,13 @@ impl<'a, 'v> Run<'a, 'v> {
                 let mut vs = [Vw::S(0f64); 8];
                 for (j, a) in s.iter().enumerate() {
                     vs[j] = st.v::<f64>(*a, c0, len);
-                    let nan_in = match vs[j] {
-                        Vw::S(x) => x.is_nan(),
-                        Vw::V(x) => any_of(x, f64::is_nan),
-                    };
-                    if nan_in {
-                        st.bad.set(true);
-                    }
                 }
                 let vs = &vs[..s.len()];
                 for (i, d) in o[..len].iter_mut().enumerate() {
-                    // the first of equal values is kept
                     let mut r = at(vs[0], i);
                     for v in &vs[1..] {
                         let q = at(*v, i);
-                        if (max && q > r) || (!max && q < r) {
+                        if pminmax_takes(max, r, q) {
                             r = q;
                         }
                     }

@@ -106,6 +106,23 @@ the suite stays quick. These scripts are what reproduce the published tables.
 | `ns-55-deferred-acceptance.R` | 55. Deferred acceptance, 4 sizes × 5 seeds | 4 min |
 | `ns-56-predator-prey.R` | 56. Predator–prey, both functional responses | 2 min |
 
+## Part 7: classic additions
+
+| script | model | approx. runtime |
+|---|---|---|
+| `ns-57-bass-diffusion.R` | 57. Bass Diffusion, 3 imitation rates × 20 seeds | 1 s |
+| `ns-58-polya-urn.R` | 58. Pólya Urn & Increasing Returns, 3 exponents × 300 seeds | 1 s |
+| `ns-59-kuramoto.R` | 59. Kuramoto Coupled Oscillators, 7 couplings × 3 seeds | 2 s |
+| `ns-60-moran-process.R` | 60. Moran Evolutionary Process, 5 fitnesses × 400 seeds | 2 s |
+| `ns-61-altruistic-punishment.R` | 61. Altruistic Punishment in Public Goods, 4 fines × 10 seeds | 1 s |
+| `ns-62-lux-marchesi.R` | 62. Lux–Marchesi Financial Market, 2500 ticks | 1 s |
+| `ns-63-epidemic-scale-free.R` | 63. Scale-Free vs Poisson SIS Epidemic, 6 betas × 10 seeds | 2 s |
+| `ns-64-coevolutionary-voter.R` | 64. Holme–Newman Coevolutionary Voter, 5 phis × 5 seeds | 2 s |
+| `ns-65-reinforcement-pd.R` | 65. Bush–Mosteller Learning in PD, 5 aspirations × 5 seeds | 1 s |
+| `ns-66-yard-sale.R` | 66. Yard-Sale Wealth Condensation, 4 taxes × 5 seeds | 1 s |
+| `ns-67-galam-majority.R` | 67. Galam Majority Rule, 6 initial shares × 40 seeds | 1 s |
+| `ns-68-limit-order-book.R` | 68. Maslov Limit Order Book, 4000 ticks | 1 s |
+
 `ns-39-sznajd-model.R` takes the starting densities as command-line arguments, so
 `Rscript ns-39-sznajd-model.R 0.5` runs just the one column. `ns-52-bank-runs.R` and
 `ns-54-image-scoring.R` do the same with the impatience shock and the observation

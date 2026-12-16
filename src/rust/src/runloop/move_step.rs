@@ -515,6 +515,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             nx_vals: Vec<f64>,
             yj: Option<usize>,
             ny_vals: Option<Vec<f64>>,
+            cj: Option<usize>,
         }
         let mut moves: Vec<ContMove> = Vec::with_capacity(ks.len());
         let mut off = 0usize;
@@ -605,6 +606,11 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             } else {
                 (None, None)
             };
+            let cj = if mv.on.is_some() && mv.x != rapi_nil() {
+                find_str(g, b".cell")?
+            } else {
+                None
+            };
             moves.push(ContMove {
                 k,
                 sz,
@@ -613,8 +619,38 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 nx_vals: dx,
                 yj,
                 ny_vals,
+                cj,
             });
         }
+        // If hybrid continuous-on-grid, read patch ids and patch dims once
+        let hybrid_patches: Option<(&[i32], usize, usize)> =
+            if let Some(on_nm) = mv.on {
+                if mv.x != rapi_nil() {
+                    let Some(pdims) = store::numbers_of::<i32>(mv.x, INTSXP)? else {
+                        return decline("non-integer hybrid patch dims");
+                    };
+                    let Some(pk) = find(names_of(groups)?, on_nm) else {
+                        return decline("hybrid patch group not found");
+                    };
+                    let pg = elt(groups, pk);
+                    let Some(idj) = find_str(pg, b".id")? else {
+                        return decline("hybrid patch group missing .id");
+                    };
+                    let Some(pids) = store::numbers_of::<i32>(elt(pg, idj), INTSXP)? else {
+                        return decline("hybrid patch .id not integer");
+                    };
+                    let pnx = pdims[0] as usize;
+                    let pny = if pdims.len() >= 2 { pdims[1] as usize } else { 1 };
+                    if pids.len() < pnx * pny {
+                        return decline("hybrid patch ids shorter than grid");
+                    }
+                    Some((pids, pnx, pny))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
         // commit (all groups evaluated without declining)
         let mut cur: Option<H> = None;
         for cm in moves {
@@ -624,6 +660,27 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 Some(cm.active.as_slice())
             } else {
                 None
+            };
+            let new_cells: Option<Vec<i32>> = match (cm.cj, hybrid_patches) {
+                (Some(_), Some((pids, pnx, pny))) => {
+                    let mut out = Vec::with_capacity(cm.nx_vals.len());
+                    let scale_x = (pnx as f64) / mv.dims[0];
+                    if let Some(ref ny_v) = cm.ny_vals {
+                        let scale_y = (pny as f64) / mv.dims[1];
+                        for (&xv, &yv) in cm.nx_vals.iter().zip(ny_v.iter()) {
+                            let ix = ((xv * scale_x).floor() as isize).clamp(0, pnx as isize - 1) as usize;
+                            let iy = ((yv * scale_y).floor() as isize).clamp(0, pny as isize - 1) as usize;
+                            out.push(pids[iy * pnx + ix]);
+                        }
+                    } else {
+                        for &xv in &cm.nx_vals {
+                            let ix = ((xv * scale_x).floor() as isize).clamp(0, pnx as isize - 1) as usize;
+                            out.push(pids[ix]);
+                        }
+                    }
+                    Some(out)
+                }
+                _ => None,
             };
             let mut g_cur: Option<H> = None;
             let cx = elt(g, cm.xj);
@@ -671,6 +728,31 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     private_insert_atomic(col_s);
                     private_insert_list(g2.get());
                     g_cur = Some(g2);
+                }
+            }
+            if let (Some(cj), Some(nc_vals)) = (cm.cj, new_cells) {
+                let base_g = g_cur.as_ref().map_or(g, |h| h.get());
+                let cc = elt(base_g, cj);
+                if !write_col_in_place(cc, &Vals::Int(Cow::Borrowed(&nc_vals)), sub, None, cm.sz)? {
+                    let full_c = if sub.is_some() {
+                        let old_c = store::numbers_of::<i32>(cc, INTSXP)?
+                            .ok_or_else(|| bad("old .cell"))?;
+                        let mut nc = old_c.to_vec();
+                        for (q, &row_i) in cm.active.iter().enumerate() {
+                            nc[row_i] = nc_vals[q];
+                        }
+                        nc
+                    } else {
+                        nc_vals
+                    };
+                    let mut hold = OwnedListSexp::new(1, false)?;
+                    hold.set_value(0, expr::to_r(&Vals::Int(Cow::Owned(full_c)), cm.sz)?)?;
+                    let cn = unsafe { build(|| rapi::Rf_mkChar(c".cell".as_ptr())) }?;
+                    let col_s = elt(hold.inner(), 0);
+                    let g3 = set_named(base_g, cn.get(), col_s)?;
+                    private_insert_atomic(col_s);
+                    private_insert_list(g3.get());
+                    g_cur = Some(g3);
                 }
             }
             if let Some(g2) = g_cur {

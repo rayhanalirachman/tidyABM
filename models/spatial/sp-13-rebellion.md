@@ -81,4 +81,4 @@ quiet again.
 
 ---
 
-← [11. Daisyworld](sp-11-daisyworld.md) · [all spatial models](README.md)
+← [11. Daisyworld](sp-11-daisyworld.md) · [all spatial models](README.md) · [14. Vicsek Flocking](sp-14-vicsek-flocking.md) →

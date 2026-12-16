@@ -51,7 +51,7 @@ f_lhs_name <- function(x, arg = "rule", call = rlang::caller_env()) {
   # the engine owns these: `.id` and `.group` say who an agent is, `.tick` is
   # the current tick, `.dist` is spatial distance, and the rest are set by match
   if (name %in% c(".id", ".group", ".group_id", ".partner", ".role",
-                  ".cost", ".tick", ".dist")) {
+                  ".cost", ".tick", ".dist", ".dx", ".dy")) {
     abm_abort(
       c("{.code {name}} is managed by tidyABM and cannot be written by a {arg}.",
         "i" = "{.code .id} and {.code .group} identify an agent; {.code .tick} is the current tick; {.code .role}, {.code .partner}, {.code .cost} and {.code .group_id} are set by {.fn abm_match}.",
@@ -371,7 +371,7 @@ read_vars <- function(quos) {
   pre <- startsWith(nms, "partner_") | startsWith(nms, "own_")
   out <- if (any(pre)) c(nms, sub("^(partner|own)_", "", nms[pre])) else nms
   if (any(startsWith(nms, "cell_"))) out <- c(out, ".cell")
-  if (".dist" %in% nms) out <- c(out, ".x", ".y", ".cell")
+  if (any(c(".dist", ".dx", ".dy") %in% nms)) out <- c(out, ".x", ".y", ".cell")
   out
 }
 

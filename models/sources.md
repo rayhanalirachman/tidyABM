@@ -88,3 +88,38 @@ occasionally a simplification of it.
 | 54 | Indirect reciprocity by image scoring | Nowak, M. A. & Sigmund, K. (1998). Evolution of indirect reciprocity by image scoring. *Nature* 393(6685): 573–577. The `q > c/b` condition is from Nowak, M. A. & Sigmund, K. (1998). The Dynamics of Indirect Reciprocity. *Journal of Theoretical Biology* 194(4): 561–574. |
 | 55 | Deferred acceptance | Gale, D. & Shapley, L. S. (1962). College Admissions and the Stability of Marriage. *American Mathematical Monthly* 69(1): 9–15. The asymptotics checked against are Pittel, B. (1989). The average number of stable matchings. *SIAM Journal on Discrete Mathematics* 2(4): 530–549. |
 | 56 | Predator and prey without space | Lotka, A. J. (1925). *Elements of Physical Biology*. Williams & Wilkins. Volterra, V. (1926). Fluctuations in the abundance of a species considered mathematically. *Nature* 118: 558–560. The agent formulation follows Wilensky, U. (1997). NetLogo Wolf Sheep Predation model. <http://ccl.northwestern.edu/netlogo/models/WolfSheepPredation> with the grid removed. |
+
+## Part 7: classic additions (non-spatial)
+
+| # | Model | Source |
+|---|---|---|
+| 57 | Bass Diffusion | Bass, F. M. (1969). A new product growth for model consumer durables. *Management Science* 15(5): 215–227. |
+| 58 | Pólya Urn & Increasing Returns | Pólya, G. (1930). Sur quelques points de la théorie des probabilités. *Annales de l'Institut Henri Poincaré* 1(2): 117–161. Arthur, W. B., Ermoliev, Y. M., & Kaniovski, Y. M. (1987). Path-dependent processes and the emergence of macro-structure. *European Journal of Operational Research* 30(3): 294–303. Arthur, W. B. (1989). Competing technologies, increasing returns, and lock-in by historical events. *Economic Journal* 99(394): 116–131. |
+| 59 | Kuramoto Coupled Oscillators | Kuramoto, Y. (1975). Self-entrainment of a population of coupled non-linear oscillators. *Lecture Notes in Physics* 39: 420–422. Strogatz, S. H. (2000). From Kuramoto to Crawford: exploring the onset of synchronization in populations of coupled oscillators. *Physica D* 143(1–4): 1–20. |
+| 60 | Moran Evolutionary Process | Moran, P. A. P. (1958). Random processes in genetics. *Mathematical Proceedings of the Cambridge Philosophical Society* 54(1): 60–71. Nowak, M. A. (2006). *Evolutionary Dynamics*. Harvard University Press. |
+| 61 | Altruistic Punishment in Public Goods | Fehr, E., & Gächter, S. (2002). Altruistic punishment in humans. *Nature* 415: 137–140. Boyd, R., Gintis, H., Bowles, S., & Richerson, P. J. (2003). The evolution of altruistic punishment. *PNAS* 100(6): 3531–3535. |
+| 62 | Lux–Marchesi Financial Market | Lux, T., & Marchesi, M. (1999). Scaling and criticality in a stochastic multi-agent model of a financial market. *Nature* 397: 498–500. |
+| 63 | Scale-Free Epidemic Threshold | Pastor-Satorras, R., & Vespignani, A. (2001). Epidemic spreading in scale-free networks. *Physical Review Letters* 86(14): 3200–3203. |
+| 64 | Coevolutionary Voter Model | Holme, P., & Newman, M. E. J. (2006). Nonequilibrium phase transition in the coevolution of networks and opinions. *Physical Review E* 74(5): 056108. |
+| 65 | Bush–Mosteller Learning in PD | Bush, R. R., & Mosteller, F. (1955). *Stochastic Models for Learning*. Wiley. Macy, M. W., & Flache, A. (2002). Learning dynamics in social dilemmas. *PNAS* 99(Suppl 3): 7229–7236. |
+| 66 | Yard-Sale Wealth Condensation | Chakraborti, A. (2002). Distributions of money in model markets of economy. *International Journal of Modern Physics C* 13(10): 1315–1321. Boghosian, B. M. (2014). Kinetics of wealth and the Pareto law. *Physical Review E* 89(4): 042804. |
+| 67 | Galam Majority Rule | Galam, S. (2002). Minority opinion spreading in random geometry. *European Physical Journal B* 25(4): 403–406. |
+| 68 | Maslov Limit Order Book | Maslov, S. (2000). Simple model of a limit order-driven market. *Physica A* 278(3–4): 571–578. |
+
+## Spatial additions
+
+| # | Model | Source |
+|---|---|---|
+| 14 | Vicsek Flocking | Vicsek, T., Czirók, A., Ben-Jacob, E., Cohen, I., & Shochet, O. (1995). Novel type of phase transition in a system of self-driven particles. *Physical Review Letters* 75(6): 1226–1229. |
+| 15 | Nagel–Schreckenberg Traffic | Nagel, K., & Schreckenberg, M. (1992). A cellular automaton model for freeway traffic. *Journal de Physique I* 2(12): 2221–2229. |
+| 16 | Rock–Paper–Scissors Lattice | Kerr, B., Riley, M. A., Feldman, M. W., & Bohannan, B. J. M. (2002). Local dispersal promotes biodiversity in a real-life game of rock–paper–scissors. *Nature* 418: 171–174. Reichenbach, T., Mobilia, M., & Frey, E. (2007). Mobility promotes and jeopardizes biodiversity in rock–paper–scissors games. *Nature* 448: 1046–1049. |
+| 17 | Boids Flocking | Reynolds, C. W. (1987). Flocks, herds and schools: a distributed behavioral model. *Computer Graphics* 21(4): 25–34. |
+| 18 | Social Force Pedestrians | Helbing, D., & Molnár, P. (1995). Social force model for pedestrian dynamics. *Physical Review E* 51(5): 4282–4286. Helbing, D., Farkas, I., & Vicsek, T. (2000). Simulating dynamical features of escape panic. *Nature* 407: 487–490. |
+| 19 | Gray–Scott Reaction–Diffusion | Gray, P., & Scott, S. K. (1984). Autocatalytic reactions in the isothermal, continuous stirred tank reactor. *Chemical Engineering Science* 39(6): 1087–1097. Pearson, J. E. (1993). Complex patterns in a simple system. *Science* 261(5118): 189–192. |
+| 20 | Bak–Tang–Wiesenfeld Sandpile | Bak, P., Tang, C., & Wiesenfeld, K. (1987). Self-organized criticality: an explanation of the $1/f$ noise. *Physical Review Letters* 59(4): 381–384. |
+| 21 | Diffusion-Limited Aggregation | Witten, T. A., & Sander, L. M. (1981). Diffusion-limited aggregation, a kinetic critical phenomenon. *Physical Review Letters* 47(19): 1400–1403. |
+| 22 | Spatial Prisoner's Dilemma | Nowak, M. A., & May, R. M. (1992). Evolutionary games and spatial chaos. *Nature* 359: 826–829. |
+| 23 | Spatial SIR Epidemic | Grassberger, P. (1983). On the critical behavior of the general epidemic process and dynamical percolation. *Mathematical Biosciences* 63(2): 157–172. Rhodes, C. J., & Anderson, R. M. (1996). Power laws governing epidemics in isolated populations. *Nature* 381: 600–602. |
+| 24 | 2-D Voter Model Coarsening | Clifford, P., & Sudbury, A. (1973). A model for spatial conflict. *Biometrika* 60(3): 581–588. Holley, R. A., & Liggett, T. M. (1975). Ergodic theorems for weakly interacting infinite systems and the voter model. *Annals of Probability* 3(4): 643–663. |
+| 25 | Slime Mold Aggregation | Resnick, M. (1994). *Turtles, Termites, and Traffic Jams*. MIT Press. Wilensky, U. (1997). NetLogo Slime model. <http://ccl.northwestern.edu/netlogo/models/Slime>. |
+| 26 | Lévy Flight Foraging | Viswanathan, G. M., Buldyrev, S. V., Havlin, S., da Luz, M. G. E., Raposo, E. P., & Stanley, H. E. (1999). Optimizing the success of random searches. *Nature* 401: 911–914. |

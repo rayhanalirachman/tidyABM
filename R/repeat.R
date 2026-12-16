@@ -69,7 +69,14 @@ abm_repeat <- function(..., until = NULL, max) {
               class = "tidyABM_bad_max")
   }
   validate_steps(steps, "abm_repeat")
-  new_abm_repeat(steps, enquo_or_null(rlang::enquo(until)), as.integer(max))
+  until_q <- enquo_or_null(rlang::enquo(until))
+  if (!is.null(until_q)) {
+    ue <- rlang::quo_get_expr(until_q)
+    if (rlang::is_call(ue, "~", n = 1L)) {
+      until_q <- rlang::new_quosure(ue[[2]], env = rlang::quo_get_env(until_q))
+    }
+  }
+  new_abm_repeat(steps, until_q, as.integer(max))
 }
 
 #' @noRd

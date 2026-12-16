@@ -34,3 +34,38 @@ test_that("n() works inside abm_global", {
   r <- abm_run(m, abm_go(abm_global(k ~ n())), ticks = 1, seed = 1)
   expect_equal(r$model$k[2], 7L)
 })
+
+test_that("a sequential queue matches a plain R loop (types, NA, if, .order)", {
+  n <- 30
+  cd <- (seq_len(n) %% 7) / 2
+  pos <- (seq_len(n) * 7L) %% 31L   # a permutation of 1:30
+  m <- abm_setup(
+    agents = abm_agents(n = n, cd = cd, pos = pos, c = 0, k = 0L, got = FALSE),
+    globals = list(stock = 12, cnt = 0L)
+  )
+  go <- abm_go(abm_sequential(
+    c ~ min(cd, stock),
+    stock ~ stock - c,
+    k ~ if (c > 0) k + 1L else k,
+    got ~ if_else(c > 0, TRUE, NA),
+    cnt ~ cnt + k,
+    .order = pos
+  ))
+  r <- abm_run(m, go, ticks = 2, seed = 1)
+
+  c <- rep(0, n); k <- rep(0L, n); got <- rep(FALSE, n); stock <- 12; cnt <- 0L
+  for (t in 1:2) for (i in order(pos)) {
+    c[i] <- min(cd[i], stock)
+    stock <- stock - c[i]
+    k[i] <- if (c[i] > 0) k[i] + 1L else k[i]
+    got[i] <- if (c[i] > 0) TRUE else NA
+    cnt <- cnt + k[i]
+  }
+  final <- r$agents[r$agents$tick == 2, ]
+  final <- final[order(final$.id), ]
+  expect_equal(final$c, c)
+  expect_identical(final$k, k)
+  expect_identical(final$got, got)
+  expect_equal(r$model$stock[3], stock)
+  expect_identical(r$model$cnt[3], cnt)
+})

@@ -434,6 +434,7 @@ measure_row <- function(quos, state, t, reads = read_vars(quos), plan = NULL) {
         class = "tidyABM_bad_measures"
       )
     }
+    if (!is.list(val) && !is.null(names(val))) val <- unname(val)
     if (is.null(dim(val)) && length(val) == 1L) val else list(val)
   })
   names(vals) <- names(quos)
@@ -484,10 +485,9 @@ check_row <- function(quos, state, t, reads = read_vars(quos), plan = NULL) {
 #' @noRd
 with_meta <- function(x, meta) {
   if (is.null(x)) return(NULL)
-  meta <- meta[, !names(meta) %in% names(x), drop = FALSE]
-  if (!ncol(meta)) return(x)
-  if (!nrow(x)) return(dplyr::bind_cols(meta[0, , drop = FALSE], x))
-  dplyr::bind_cols(meta[rep(1L, nrow(x)), , drop = FALSE], x)
+  meta <- unclass(meta)[!names(meta) %in% names(x)]
+  if (!length(meta)) return(x)
+  new_tbl(c(lapply(meta, vctrs::vec_rep, nrow(x)), unclass(x)), nrow(x))
 }
 
 #' The cores a sweep uses when `cores` is not given

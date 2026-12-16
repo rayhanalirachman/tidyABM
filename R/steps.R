@@ -407,8 +407,9 @@ abm_birth <- function(when = NULL, n = NULL, times = NULL, cost = NULL,
                 class = "tidyABM_bad_arg")
     }
   }
-  if (!is.null(n) && (!rlang::is_scalar_integerish(n) || is.na(n) || n < 0)) {
-    abm_abort("{.arg n} must be a single non-negative whole number.",
+  if (!is.null(n) && !is_formula1(n) &&
+      (!rlang::is_scalar_integerish(n) || is.na(n) || n < 0)) {
+    abm_abort("{.arg n} must be a single non-negative whole number or a one-sided formula.",
               class = "tidyABM_bad_n")
   }
   if (!is.null(cost)) {
@@ -459,8 +460,8 @@ abm_birth <- function(when = NULL, n = NULL, times = NULL, cost = NULL,
     }
     links <- as.integer(links)
   }
-  new_abm_birth(when, if (is.null(n)) NULL else as.integer(n), times, cost,
-                inherit, attach_via, links, group = group)
+  new_abm_birth(when, if (is.null(n)) NULL else if (is_formula1(n)) n else as.integer(n),
+                times, cost, inherit, attach_via, links, group = group)
 }
 
 new_abm_death <- function(when, prune_edges) {
@@ -548,7 +549,7 @@ print.abm_birth <- function(x, ...) {
   cli::cli_text("{.cls abm_birth}")
   bits <- c(
     if (!is.null(x$when)) "when = {.code {deparse1(rlang::quo_get_expr(x$when))}}",
-    if (!is.null(x$n)) "n = {x$n}",
+    if (!is.null(x$n)) if (is_formula1(x$n)) "n = {.code {deparse1(x$n)}}" else "n = {x$n}",
     if (!is.null(x$group)) "group = {.field {x$group}}",
     if (!is.null(x$times)) "times = {.code {deparse1(rlang::quo_get_expr(x$times))}}",
     if (!is.null(x$cost)) "cost = {.code {rule_labels(list(rules = x$cost))}}",

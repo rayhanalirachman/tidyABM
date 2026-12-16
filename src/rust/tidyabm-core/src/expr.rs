@@ -528,6 +528,357 @@ pub fn eval_cse<'a>(
     eval_with(node, inputs, n, h, Some(cache), &mut locals)
 }
 
+/// One logical, integer or double value: a rule evaluated for one row by [`eval1`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sc {
+    Lgl(i32),
+    Int(i32),
+    Dbl(f64),
+}
+
+impl Sc {
+    /// The value as a vector of length one.
+    pub fn to_vals(self) -> Vals<'static> {
+        match self {
+            Sc::Lgl(x) => Vals::Lgl(Cow::Owned(vec![x])),
+            Sc::Int(x) => Vals::Int(Cow::Owned(vec![x])),
+            Sc::Dbl(x) => Vals::Dbl(Cow::Owned(vec![x])),
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Sc::Lgl(_) => 0,
+            Sc::Int(_) => 1,
+            Sc::Dbl(_) => 2,
+        }
+    }
+
+    /// [`as_dbl()`] of the value.
+    fn dbl(self, na: f64) -> f64 {
+        match self {
+            Sc::Dbl(x) => x,
+            Sc::Int(x) | Sc::Lgl(x) => {
+                if x == NA_INT {
+                    na
+                } else {
+                    f64::from(x)
+                }
+            }
+        }
+    }
+
+    /// [`cast()`] to rank `to`, the value an unspecified `NA` (logical) becoming
+    /// `NA` of `to`; `None` for a cast down.
+    fn cast(self, to: u8, na: f64) -> Option<Sc> {
+        match (self, to) {
+            (s, t) if s.rank() == t => Some(s),
+            (Sc::Lgl(x), 1) => Some(Sc::Int(x)),
+            (Sc::Lgl(_) | Sc::Int(_), 2) => Some(Sc::Dbl(self.dbl(na))),
+            _ => None,
+        }
+    }
+}
+
+/// `node` for one row (an agent of a sequential step) without the heap: `inputs`
+/// of length one, `over[k]`, when set, standing for input `k` (a value an
+/// earlier rule of the agent wrote). `None` when the node, or a value it meets,
+/// is outside what is handled here, and wherever [`eval()`] would decline: the
+/// caller then evaluates the rule with [`eval()`], which gives what R gives.
+/// Never draws, so giving up costs nothing but the time spent.
+pub fn eval1(node: &Node, inputs: &[Vals], over: &[Option<Sc>], na: f64) -> Option<Sc> {
+    eval1_by(
+        node,
+        &|k| match over.get(k) {
+            Some(Some(s)) => Some(*s),
+            _ => sc_of(inputs.get(k)?),
+        },
+        na,
+    )
+}
+
+/// The value of `v` when it has exactly one ([`Sc`]); `None` for strings.
+pub fn sc_of(v: &Vals) -> Option<Sc> {
+    if v.len() != 1 {
+        return None;
+    }
+    sc_at(v, 0)
+}
+
+/// Element `i` of `v` as an [`Sc`]; `None` for strings.
+pub fn sc_at(v: &Vals, i: usize) -> Option<Sc> {
+    Some(match v {
+        Vals::Lgl(x) => Sc::Lgl(*x.get(i)?),
+        Vals::Int(x) => Sc::Int(*x.get(i)?),
+        Vals::Dbl(x) => Sc::Dbl(*x.get(i)?),
+        Vals::Str(_) => return None,
+    })
+}
+
+/// [`eval1()`] reading input `k` as `input(k)` (`None`: give up), so a caller
+/// with the values in its own store need not lay them out as vectors.
+pub fn eval1_by<F: Fn(usize) -> Option<Sc>>(node: &Node, input: &F, na: f64) -> Option<Sc> {
+    let e = |x: &Node| eval1_by(x, input, na);
+    match node {
+        Node::Cse(_, _, inner) => e(inner),
+        Node::Input(k) => input(*k),
+        Node::Const(k) => konst1(*k),
+        Node::Unary(op, x) => un1(*op, e(x)?),
+        Node::Bin(op, a, b) => bin1(*op, e(a)?, e(b)?, na),
+        Node::Extreme(want_max, na_rm, args) => {
+            if args.is_empty() || args.len() > 8 {
+                return None;
+            }
+            let mut vals = [Sc::Lgl(0); 8];
+            for (slot, a) in vals.iter_mut().zip(args) {
+                *slot = e(a)?;
+            }
+            ext1(*want_max, *na_rm, &vals[..args.len()], na)
+        }
+        Node::If(c, t, f) => {
+            if if1(e(c)?)? {
+                e(t)
+            } else {
+                e(f.as_deref()?)
+            }
+        }
+        Node::IfElse(c, t, f) => ifelse1(e(c)?, e(t)?, e(f)?, na),
+        _ => None,
+    }
+}
+
+/// `node` when it is one number made of single numbers, without the heap: locals,
+/// `n()`, `x[[i]]`, arithmetic, comparisons and `&&`/`||`. It neither draws nor
+/// writes, so on `None` (anything else, and wherever [`eval()`] would decline) the
+/// caller evaluates `node` from the start.
+fn scalar(node: &Node, inputs: &[Vals], n: usize, locals: &[Option<Vals>], na: f64) -> Option<Sc> {
+    let e = |x: &Node| scalar(x, inputs, n, locals, na);
+    match node {
+        Node::Const(k) => konst1(*k),
+        Node::N => i32::try_from(n).ok().map(Sc::Int),
+        Node::Input(_) | Node::Local(_) => sc_of(leaf(node, inputs, locals)?),
+        Node::Elem(x, i) => {
+            let x = leaf(x, inputs, locals)?;
+            sc_at(x, elem_index(e(i), x.len()).ok()?)
+        }
+        Node::Unary(op, x) => un1(*op, e(x)?),
+        Node::Bin(op, a, b) => bin1(*op, e(a)?, e(b)?, na),
+        Node::ShortLogic(is_and, a, b) => {
+            let tri = |s: Sc| if1(s).map_or(NA_INT, i32::from);
+            let a = tri(e(a)?);
+            // decided by the left side: the right one is not evaluated
+            if a == i32::from(!*is_and) {
+                return Some(Sc::Lgl(a));
+            }
+            let op = if *is_and { Bin::And } else { Bin::Or };
+            bin1(op, Sc::Lgl(a), Sc::Lgl(tri(e(b)?)), na)
+        }
+        _ => None,
+    }
+}
+
+/// The vector an input or a local stands for, where it is.
+fn leaf<'b, 'a>(
+    node: &Node,
+    inputs: &'b [Vals<'a>],
+    locals: &'b [Option<Vals<'a>>],
+) -> Option<&'b Vals<'a>> {
+    match node {
+        Node::Input(k) => inputs.get(*k),
+        Node::Local(k) => locals.get(*k)?.as_ref(),
+        _ => None,
+    }
+}
+
+fn konst1(k: Konst) -> Option<Sc> {
+    match k {
+        Konst::Lgl(x) => Some(Sc::Lgl(x)),
+        Konst::Int(x) => Some(Sc::Int(x)),
+        Konst::Dbl(x) => Some(Sc::Dbl(x)),
+        Konst::Str(_) => None,
+    }
+}
+
+/// [`unary()`] of one value (`-`, `!`, `is.na()`).
+fn un1(op: Un, x: Sc) -> Option<Sc> {
+    match (op, x) {
+        (Un::Neg, Sc::Dbl(v)) => Some(Sc::Dbl(-v)),
+        (Un::Neg, Sc::Int(v) | Sc::Lgl(v)) => Some(Sc::Int(if v == NA_INT { NA_INT } else { -v })),
+        (Un::Not, Sc::Lgl(v)) => Some(Sc::Lgl(if v == NA_INT { NA_INT } else { (v == 0) as i32 })),
+        (Un::IsNa, Sc::Dbl(v)) => Some(Sc::Lgl(v.is_nan() as i32)),
+        (Un::IsNa, Sc::Int(v) | Sc::Lgl(v)) => Some(Sc::Lgl((v == NA_INT) as i32)),
+        _ => None,
+    }
+}
+
+/// `min()` / `max()` of one value per argument, as [`Node::Extreme`] computes it.
+fn ext1(want_max: bool, na_rm: bool, vals: &[Sc], na: f64) -> Option<Sc> {
+    if vals.is_empty() || vals.len() > 8 {
+        return None;
+    }
+    if vals.iter().any(|v| matches!(v, Sc::Dbl(_))) {
+        let mut buf = [0.0f64; 8];
+        for (b, v) in buf.iter_mut().zip(vals) {
+            *b = v.dbl(na);
+        }
+        let buf = &buf[..vals.len()];
+        if !buf.iter().any(|v| v.is_nan()) {
+            // `extreme_f64()` without a NaN: the first of the extreme values, the
+            // first zero when that is a zero (-0 and 0 are equal)
+            let mut best = buf[0];
+            for &v in &buf[1..] {
+                if (want_max && v > best) || (!want_max && v < best) {
+                    best = v;
+                }
+            }
+            if best == 0.0 {
+                best = buf.iter().copied().find(|&v| v == 0.0).unwrap_or(best);
+            }
+            return Some(Sc::Dbl(best));
+        }
+        let na_low = na.to_bits() & 0xFFFF_FFFF;
+        crate::reduce::extreme_f64(buf, want_max, na_rm, |v| {
+            v.is_nan() && (v.to_bits() & 0xFFFF_FFFF) == na_low
+        })
+        .map(Sc::Dbl)
+    } else {
+        let mut buf = [0i32; 8];
+        for (b, v) in buf.iter_mut().zip(vals) {
+            let (Sc::Int(x) | Sc::Lgl(x)) = *v else {
+                return None;
+            };
+            *b = x;
+        }
+        crate::reduce::extreme_int(&buf[..vals.len()], want_max, na_rm).map(Sc::Int)
+    }
+}
+
+/// `if_cond()`: one value, not `NA`.
+fn if1(c: Sc) -> Option<bool> {
+    match c {
+        Sc::Lgl(x) | Sc::Int(x) if x != NA_INT => Some(x != 0),
+        Sc::Dbl(x) if !x.is_nan() => Some(x != 0.0),
+        _ => None,
+    }
+}
+
+/// [`if_else()`] of one value each.
+fn ifelse1(c: Sc, t: Sc, f: Sc, na: f64) -> Option<Sc> {
+    let Sc::Lgl(c) = c else { return None };
+    // `common_type()`: an `NA` logical is unspecified and takes the other's type
+    let unspec = |s: Sc| s == Sc::Lgl(NA_INT);
+    let to = [t, f]
+        .iter()
+        .filter(|s| !unspec(**s))
+        .map(|s| s.rank())
+        .max()
+        .unwrap_or(0);
+    let (t, f) = (t.cast(to, na)?, f.cast(to, na)?);
+    // `pick2()`
+    Some(if c == NA_INT {
+        match to {
+            0 => Sc::Lgl(NA_INT),
+            1 => Sc::Int(NA_INT),
+            _ => Sc::Dbl(na),
+        }
+    } else if c == 0 {
+        f
+    } else {
+        t
+    })
+}
+
+/// [`binary()`] of one value each.
+fn bin1(op: Bin, a: Sc, b: Sc, na: f64) -> Option<Sc> {
+    let ints = |s: Sc| match s {
+        Sc::Int(x) | Sc::Lgl(x) => Some(x),
+        Sc::Dbl(_) => None,
+    };
+    match op {
+        Bin::And | Bin::Or => {
+            let (Sc::Lgl(p), Sc::Lgl(q)) = (a, b) else {
+                return None;
+            };
+            Some(Sc::Lgl(if op == Bin::And {
+                if p == 0 || q == 0 {
+                    0
+                } else if p == NA_INT || q == NA_INT {
+                    NA_INT
+                } else {
+                    1
+                }
+            } else if p == 1 || q == 1 {
+                1
+            } else if p == NA_INT || q == NA_INT {
+                NA_INT
+            } else {
+                0
+            }))
+        }
+        Bin::Eq | Bin::Ne | Bin::Lt | Bin::Gt | Bin::Le | Bin::Ge => {
+            // `cmp_vec()`, on integers when both are, else on doubles
+            let r = match (ints(a), ints(b)) {
+                (Some(p), Some(q)) => {
+                    if p == NA_INT || q == NA_INT {
+                        return Some(Sc::Lgl(NA_INT));
+                    }
+                    cmp1(op, p, q)
+                }
+                _ => {
+                    let (p, q) = (a.dbl(na), b.dbl(na));
+                    if p.is_nan() || q.is_nan() {
+                        return Some(Sc::Lgl(NA_INT));
+                    }
+                    cmp1(op, p, q)
+                }
+            };
+            Some(Sc::Lgl(r as i32))
+        }
+        Bin::Add | Bin::Sub | Bin::Mul | Bin::Div => match (ints(a), ints(b)) {
+            (Some(p), Some(q)) if op == Bin::Div => Some(Sc::Dbl(if p == NA_INT || q == NA_INT {
+                na
+            } else {
+                p as f64 / q as f64
+            })),
+            (Some(p), Some(q)) => {
+                if p == NA_INT || q == NA_INT {
+                    return Some(Sc::Int(NA_INT));
+                }
+                let r = match op {
+                    Bin::Add => p as i64 + q as i64,
+                    Bin::Sub => p as i64 - q as i64,
+                    _ => p as i64 * q as i64,
+                };
+                // an overflow warns in R: [`eval()`] declines it
+                match i32::try_from(r) {
+                    Ok(r) if r != NA_INT => Some(Sc::Int(r)),
+                    _ => None,
+                }
+            }
+            _ => {
+                let (p, q) = (a.dbl(na), b.dbl(na));
+                Some(Sc::Dbl(match op {
+                    Bin::Add => p + q,
+                    Bin::Sub => p - q,
+                    Bin::Mul => p * q,
+                    _ => p / q,
+                }))
+            }
+        },
+    }
+}
+
+fn cmp1<T: PartialOrd>(op: Bin, p: T, q: T) -> bool {
+    match op {
+        Bin::Lt => p < q,
+        Bin::Gt => p > q,
+        Bin::Le => p <= q,
+        Bin::Ge => p >= q,
+        Bin::Eq => p == q,
+        _ => p != q,
+    }
+}
+
 fn eval_with<'a>(
     node: &Node,
     inputs: &[Vals<'a>],
@@ -566,8 +917,16 @@ fn eval_with<'a>(
             let n = i32::try_from(n).map_err(|_| Decline("n() too large"))?;
             Ok(Vals::Int(Cow::Owned(vec![n])))
         }
-        Node::Unary(op, x) => unary(*op, eval_with(x, inputs, n, h, cse, locals)?, h),
+        Node::Unary(op, x) => {
+            if let Some(v) = scalar(node, inputs, n, locals, h.na_real()) {
+                return Ok(v.to_vals());
+            }
+            unary(*op, eval_with(x, inputs, n, h, cse, locals)?, h)
+        }
         Node::Bin(op, a, b) => {
+            if let Some(v) = scalar(node, inputs, n, locals, h.na_real()) {
+                return Ok(v.to_vals());
+            }
             // R evaluates both sides, left first (also for `&` and `|`)
             let a = eval_with(a, inputs, n, h, cse.as_deref_mut(), locals)?;
             let b = eval_with(b, inputs, n, h, cse, locals)?;
@@ -717,7 +1076,11 @@ fn eval_stmt<'a>(
             Ok(())
         }
         Node::If(c, t, f) => {
-            if if_cond(&eval_with(c, inputs, n, h, cse.as_deref_mut(), locals)?)? {
+            let c = match scalar(c, inputs, n, locals, h.na_real()).and_then(if1) {
+                Some(c) => c,
+                None => if_cond(&eval_with(c, inputs, n, h, cse.as_deref_mut(), locals)?)?,
+            };
+            if c {
                 eval_stmt(t, inputs, n, h, cse, locals)
             } else if let Some(e) = f {
                 eval_stmt(e, inputs, n, h, cse, locals)
@@ -755,7 +1118,11 @@ fn eval_fr8<'a>(
 ) -> R<Vals<'a>> {
     match node {
         Node::If(c, t, f) => {
-            if if_cond(&eval_with(c, inputs, n, h, cse.as_deref_mut(), locals)?)? {
+            let c = match scalar(c, inputs, n, locals, h.na_real()).and_then(if1) {
+                Some(c) => c,
+                None => if_cond(&eval_with(c, inputs, n, h, cse.as_deref_mut(), locals)?)?,
+            };
+            if c {
                 eval_with(t, inputs, n, h, cse, locals)
             } else if let Some(e) = f {
                 eval_with(e, inputs, n, h, cse, locals)
@@ -800,6 +1167,9 @@ fn eval_fr8<'a>(
             Ok(ret)
         }
         Node::ShortLogic(is_and, a, b) => {
+            if let Some(v) = scalar(node, inputs, n, locals, h.na_real()) {
+                return Ok(v.to_vals());
+            }
             let av = scalar_tri(&eval_with(a, inputs, n, h, cse.as_deref_mut(), locals)?)?;
             if *is_and && av == Some(false) {
                 return Ok(Vals::Lgl(Cow::Owned(vec![0])));
@@ -826,9 +1196,14 @@ fn eval_fr8<'a>(
             Ok(Vals::Lgl(Cow::Owned(vec![out])))
         }
         Node::Elem(x, i) => {
+            if let Some(xv) = leaf(x, inputs, locals) {
+                if let Some(iv) = scalar(i, inputs, n, locals, h.na_real()) {
+                    return elem(xv, Some(iv));
+                }
+            }
             let xv = eval_with(x, inputs, n, h, cse.as_deref_mut(), locals)?;
             let iv = eval_with(i, inputs, n, h, cse, locals)?;
-            elem(&xv, &iv)
+            elem(&xv, sc_of(&iv))
         }
         Node::Draw1(norm, a, b) => {
             let a = scalar_dbl(eval_with(a, inputs, n, h, cse.as_deref_mut(), locals)?, h)?;
@@ -2295,18 +2670,10 @@ fn scalar_tri(v: &Vals) -> R<Option<bool>> {
 }
 
 /// 0-based index for `x[[i]]` / `x[[i]] <- v`: length-1 positive whole number in `1..=len`.
-fn elem_index(i: &Vals, len: usize) -> R<usize> {
+fn elem_index(i: Option<Sc>, len: usize) -> R<usize> {
     let idx = match i {
-        Vals::Int(v) if v.len() == 1 && v[0] != NA_INT && v[0] >= 1 => v[0] as usize,
-        Vals::Dbl(v)
-            if v.len() == 1
-                && v[0].is_finite()
-                && v[0] >= 1.0
-                && v[0].fract() == 0.0
-                && v[0] <= len as f64 =>
-        {
-            v[0] as usize
-        }
+        Some(Sc::Int(v)) if v >= 1 => v as usize,
+        Some(Sc::Dbl(v)) if v >= 1.0 && v.fract() == 0.0 && v <= len as f64 => v as usize,
         _ => {
             return Err(Decline(
                 "`[[` index must be a single valid positive whole number",
@@ -2320,13 +2687,19 @@ fn elem_index(i: &Vals, len: usize) -> R<usize> {
 }
 
 /// `x[[i]]`: extract single element as a length-1 vector.
-fn elem<'a>(x: &Vals, i: &Vals) -> R<Vals<'a>> {
+fn elem<'a>(x: &Vals<'a>, i: Option<Sc>) -> R<Vals<'a>> {
+    fn one<'a, T: Copy>(v: &Cow<'a, [T]>, k: usize) -> Cow<'a, [T]> {
+        match v {
+            Cow::Borrowed(s) => Cow::Borrowed(&s[k..k + 1]),
+            Cow::Owned(s) => Cow::Owned(vec![s[k]]),
+        }
+    }
     let k = elem_index(i, x.len())?;
     Ok(match x {
-        Vals::Lgl(v) => Vals::Lgl(Cow::Owned(vec![v[k]])),
-        Vals::Int(v) => Vals::Int(Cow::Owned(vec![v[k]])),
-        Vals::Dbl(v) => Vals::Dbl(Cow::Owned(vec![v[k]])),
-        Vals::Str(v) => Vals::Str(Cow::Owned(vec![v[k]])),
+        Vals::Lgl(v) => Vals::Lgl(one(v, k)),
+        Vals::Int(v) => Vals::Int(one(v, k)),
+        Vals::Dbl(v) => Vals::Dbl(one(v, k)),
+        Vals::Str(v) => Vals::Str(one(v, k)),
     })
 }
 
@@ -2351,7 +2724,7 @@ fn set_local_elem<'a>(
         .get_mut(slot)
         .and_then(|o| o.take())
         .ok_or(Decline("unbound local"))?;
-    let idx = elem_index(i, cur.len())?;
+    let idx = elem_index(sc_of(i), cur.len())?;
     let to = subassign_rank(&cur, &v)?;
     let mut cur = cast(cur, to, h)?;
     let v = cast(v, to, h)?;
@@ -2665,49 +3038,55 @@ pub fn take<'a>(v: &Vals, rows: &[usize]) -> Vals<'a> {
     }
 }
 
+/// `v`, or its elements `rows`, without copying them.
+pub fn lend<'a>(v: &'a Vals, rows: Option<std::ops::Range<usize>>) -> Vals<'a> {
+    let r = rows.unwrap_or(0..v.len());
+    match v {
+        Vals::Lgl(x) => Vals::Lgl(Cow::Borrowed(&x[r])),
+        Vals::Int(x) => Vals::Int(Cow::Borrowed(&x[r])),
+        Vals::Dbl(x) => Vals::Dbl(Cow::Borrowed(&x[r])),
+        Vals::Str(x) => Vals::Str(Cow::Borrowed(&x[r])),
+    }
+}
+
 /// Per-group values (each of length 1 or its group's size) put back at their
 /// rows of an `n`-row result, in vctrs' common type of all of them
-/// (`list_unchop(indices =)`).
-pub fn unchop(parts: Vec<Vals>, groups: &[Vec<usize>], n: usize, h: &dyn Host) -> R<Vals<'static>> {
+/// (`list_unchop(indices =)`). `order` and `sizes`: the groups, as [`group_csr`]
+/// gives them.
+pub fn unchop(
+    parts: Vec<Vals>,
+    order: &[usize],
+    sizes: &[usize],
+    n: usize,
+    h: &dyn Host,
+) -> R<Vals<'static>> {
     let to = common_type(&parts.iter().collect::<Vec<_>>())?;
     let mut cast_parts = Vec::with_capacity(parts.len());
     for p in parts {
         cast_parts.push(cast(p, to, h)?);
     }
-    fn fill<T: Copy>(parts: &[&[T]], groups: &[Vec<usize>], n: usize, init: T) -> Vec<T> {
-        let mut out = vec![init; n];
-        for (p, rows) in parts.iter().zip(groups) {
-            for (j, &i) in rows.iter().enumerate() {
-                out[i] = at(p, j);
+    let fill_rows = |f: &mut dyn FnMut(usize, usize, usize)| {
+        let mut start = 0;
+        for (g, &ng) in sizes.iter().enumerate() {
+            for (j, &i) in order[start..start + ng].iter().enumerate() {
+                f(g, j, i);
             }
+            start += ng;
         }
-        out
+    };
+    macro_rules! fill {
+        ($ty:ident, $init:expr) => {{
+            let parts = typed!(cast_parts, $ty);
+            let mut out = vec![$init; n];
+            fill_rows(&mut |g, j, i| out[i] = at(parts[g], j));
+            Vals::$ty(Cow::Owned(out))
+        }};
     }
     Ok(match to {
-        0 => Vals::Lgl(Cow::Owned(fill(
-            &typed!(cast_parts, Lgl),
-            groups,
-            n,
-            NA_INT,
-        ))),
-        1 => Vals::Int(Cow::Owned(fill(
-            &typed!(cast_parts, Int),
-            groups,
-            n,
-            NA_INT,
-        ))),
-        2 => Vals::Dbl(Cow::Owned(fill(
-            &typed!(cast_parts, Dbl),
-            groups,
-            n,
-            h.na_real(),
-        ))),
-        _ => Vals::Str(Cow::Owned(fill(
-            &typed!(cast_parts, Str),
-            groups,
-            n,
-            h.na_str(),
-        ))),
+        0 => fill!(Lgl, NA_INT),
+        1 => fill!(Int, NA_INT),
+        2 => fill!(Dbl, h.na_real()),
+        _ => fill!(Str, h.na_str()),
     })
 }
 
@@ -3516,20 +3895,14 @@ fn pminmax<'a>(max: bool, vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
     let na = h.na_real();
     let mut ds = Vec::with_capacity(vals.len());
     for v in vals {
-        let d = as_dbl(v, na)?;
-        // which NaN R returns depends on the argument order and payloads
-        if d.iter().any(|x| x.is_nan()) {
-            return Err(Decline("NA or NaN in pmin()/pmax()"));
-        }
-        ds.push(d);
+        ds.push(as_dbl(v, na)?);
     }
-    // the first of equal values is kept (pmin(0, -0) is 0, pmin(-0, 0) is -0)
     let out = (0..n)
         .map(|i| {
             let mut r = at(&ds[0], i);
             for d in &ds[1..] {
                 let q = at(d, i);
-                if (max && q > r) || (!max && q < r) {
+                if pminmax_takes(max, r, q) {
                     r = q;
                 }
             }
@@ -3537,6 +3910,14 @@ fn pminmax<'a>(max: bool, vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
         })
         .collect();
     Ok(Vals::Dbl(Cow::Owned(out)))
+}
+
+/// Does `pmax()` / `pmin()` move on from `r` to the next argument's `q`? The first
+/// of equal values is kept (pmin(0, -0) is 0, pmin(-0, 0) is -0) and the last
+/// missing one (pmax(NA, NaN) is NaN, pmax(NaN, NA) is NA).
+#[inline(always)]
+pub(crate) fn pminmax_takes(max: bool, r: f64, q: f64) -> bool {
+    q.is_nan() || (max && q > r) || (!max && q < r)
 }
 
 /// Reusable buffer arena for [`FastDblProg`], eliminating per-chunk allocations.
@@ -4309,15 +4690,12 @@ impl FastDblProg {
                         let first = resolve_dbl(srcs[0], ins, scratch, &mut a0, &mut a1);
                         let mut m = first.len();
                         match first {
-                            DblSlice::F64(x) => {
-                                if any_of(x, f64::is_nan) {
-                                    return Err(Decline("NA or NaN in pmin()/pmax()"));
-                                }
-                                out.extend_from_slice(x);
-                            }
+                            DblSlice::F64(x) => out.extend_from_slice(x),
                             DblSlice::Lgl(x) => {
                                 if x.contains(&NA_INT) {
-                                    return Err(Decline("NA or NaN in pmin()/pmax()"));
+                                    return Err(Decline(
+                                        "NA in a logical argument of pmin()/pmax()",
+                                    ));
                                 }
                                 out.extend(x.iter().map(|&c| c as f64));
                             }
@@ -4333,19 +4711,16 @@ impl FastDblProg {
                             }
                             match nxt {
                                 DblSlice::F64(y) => {
-                                    if any_of(y, f64::is_nan) {
-                                        return Err(Decline("NA or NaN in pmin()/pmax()"));
-                                    }
                                     if y.len() == 1 {
                                         let q = y[0];
                                         for r in out.iter_mut() {
-                                            if (*is_max && q > *r) || (!*is_max && q < *r) {
+                                            if pminmax_takes(*is_max, *r, q) {
                                                 *r = q;
                                             }
                                         }
                                     } else {
                                         for (r, &q) in out.iter_mut().zip(y) {
-                                            if (*is_max && q > *r) || (!*is_max && q < *r) {
+                                            if pminmax_takes(*is_max, *r, q) {
                                                 *r = q;
                                             }
                                         }
@@ -4353,19 +4728,21 @@ impl FastDblProg {
                                 }
                                 DblSlice::Lgl(y) => {
                                     if y.contains(&NA_INT) {
-                                        return Err(Decline("NA or NaN in pmin()/pmax()"));
+                                        return Err(Decline(
+                                            "NA in a logical argument of pmin()/pmax()",
+                                        ));
                                     }
                                     if y.len() == 1 {
                                         let q = y[0] as f64;
                                         for r in out.iter_mut() {
-                                            if (*is_max && q > *r) || (!*is_max && q < *r) {
+                                            if pminmax_takes(*is_max, *r, q) {
                                                 *r = q;
                                             }
                                         }
                                     } else {
                                         for (r, &c) in out.iter_mut().zip(y) {
                                             let q = c as f64;
-                                            if (*is_max && q > *r) || (!*is_max && q < *r) {
+                                            if pminmax_takes(*is_max, *r, q) {
                                                 *r = q;
                                             }
                                         }
@@ -4745,7 +5122,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pmin_keeps_the_first_of_ties_and_declines_on_nan() {
+    fn pmin_keeps_the_first_of_ties_and_the_last_nan() {
         let mut h = Plain { draws: vec![] };
         let ins = [dbl(&[0.0, 2.0]), dbl(&[-0.0, 1.0])];
         let Vals::Dbl(v) = eval(
@@ -4758,14 +5135,21 @@ pub(crate) mod tests {
             panic!()
         };
         assert!(v[0].is_sign_positive() && v[1] == 1.0);
-        let ins = [dbl(&[f64::NAN]), dbl(&[1.0])];
-        assert!(eval(
+        let other = f64::from_bits(f64::NAN.to_bits() | 7);
+        let ins = [
+            dbl(&[f64::NAN, 1.0, f64::NAN]),
+            dbl(&[1.0, f64::NAN, other]),
+        ];
+        let Vals::Dbl(v) = eval(
             &Node::PMinMax(true, vec![Node::Input(0), Node::Input(1)]),
             &ins,
-            1,
-            &mut h
+            3,
+            &mut h,
         )
-        .is_err());
+        .unwrap() else {
+            panic!()
+        };
+        assert!(v[0].is_nan() && v[1].is_nan() && v[2].to_bits() == other.to_bits());
     }
 
     #[test]

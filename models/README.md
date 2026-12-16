@@ -1,6 +1,6 @@
 # ABM model corpus: tidyABM
 
-Sixty-five models implemented in tidyABM (68 runnable scripts across two halves),
+Ninety models implemented in tidyABM (93 runnable scripts across two halves),
 each with the concept, a NetLogo-style sketch where one exists, the working
 package code, the numbers the run produced, and a figure. Every model runs, and
 every behavioural claim is pinned by a test in `tests/testthat/`.
@@ -26,8 +26,8 @@ The corpus is divided by whether the model uses explicit spatial geometry
 
 | Half | Directory | Models | What lives here |
 | --- | --- | ---: | --- |
-| **Non-spatial** | [`non-spatial/`](non-spatial/README.md) | 54 pages (57 scripts) | Well-mixed populations, networks (`abm_network()`), directed pairwise state (`abm_relation()`), markets, games, epidemics, cultural & evolutionary dynamics |
-| **Spatial** | [`spatial/`](spatial/README.md) | 11 pages (11 scripts) | 1-D and 2-D discrete grids (`abm_space(type = "grid")`), cellular automata, patch-only lattices, and mobile agents on patches (`abm_move()`, `cell_<col>`, `abm_tell(to = .cell)`) |
+| **Non-spatial** | [`non-spatial/`](non-spatial/README.md) | 66 pages (69 scripts) | Well-mixed populations, networks (`abm_network()`), directed pairwise state (`abm_relation()`), markets, games, epidemics, cultural & evolutionary dynamics |
+| **Spatial** | [`spatial/`](spatial/README.md) | 24 pages (24 scripts) | 1-D and 2-D discrete grids (`abm_space(type = "grid")`), 1-D/2-D continuous spaces (`abm_space(type = "continuous")`), cellular automata, patch-only lattices, and mobile agents on patches (`abm_move()`, `cell_<col>`, `abm_tell(to = .cell)`) |
 
 ## The rule for a model
 
@@ -40,7 +40,7 @@ page in both halves.
 
 ---
 
-## Spatial models (11)
+## Spatial models (24)
 
 Full notes, tiers (L0–L2+), and interactive HTML viewers are in
 [`spatial/README.md`](spatial/README.md).
@@ -58,10 +58,23 @@ Full notes, tiers (L0–L2+), and interactive HTML viewers are in
 | 10 | [Ising (checkerboard)](spatial/sp-10-ising.md) | L0 |
 | 11 | [Daisyworld](spatial/sp-11-daisyworld.md) | L0 |
 | 13 | [Rebellion](spatial/sp-13-rebellion.md) | L2+ |
+| 14 | [Vicsek Flocking (Vicsek et al. 1995)](spatial/sp-14-vicsek-flocking.md) | L2+ (continuous) |
+| 15 | [Nagel–Schreckenberg Traffic (Nagel & Schreckenberg 1992)](spatial/sp-15-nagel-schreckenberg-traffic.md) | L2+ (continuous) |
+| 16 | [Rock–Paper–Scissors Lattice (Kerr et al. 2002; Reichenbach et al. 2007)](spatial/sp-16-rock-paper-scissors-lattice.md) | L0 |
+| 17 | [Boids Flocking (Reynolds 1987)](spatial/sp-17-boids.md) | L2+ (continuous) |
+| 18 | [Social Force Pedestrians (Helbing & Molnár 1995)](spatial/sp-18-helbing-pedestrians.md) | L2+ (continuous) |
+| 19 | [Gray–Scott Reaction–Diffusion (Gray & Scott 1984; Pearson 1993)](spatial/sp-19-gray-scott.md) | L0 |
+| 20 | [Bak–Tang–Wiesenfeld Sandpile (Bak, Tang & Wiesenfeld 1987)](spatial/sp-20-sandpile.md) | L0 |
+| 21 | [Diffusion-Limited Aggregation (Witten & Sander 1981)](spatial/sp-21-dla.md) | L2 |
+| 22 | [Spatial Prisoner's Dilemma (Nowak & May 1992)](spatial/sp-22-spatial-pd.md) | L0 |
+| 23 | [Spatial SIR Epidemic (Grassberger 1983; Rhodes & Anderson 1996)](spatial/sp-23-sir-spatial.md) | L0 |
+| 24 | [2-D Voter Model Coarsening (Clifford & Sudbury 1973; Holley & Liggett 1975)](spatial/sp-24-voter-lattice.md) | L0 |
+| 25 | [Slime Mold Aggregation (Resnick 1994; Wilensky 1997)](spatial/sp-25-slime-mold.md) | L2 |
+| 26 | [Lévy Flight Foraging (Viswanathan et al. 1999)](spatial/sp-26-levy-foraging.md) | L2+ (continuous) |
 
 ---
 
-## Non-spatial models (54)
+## Non-spatial models (66)
 
 Full design history and notes are in [`non-spatial/README.md`](non-spatial/README.md).
 Models 1–13 are the founding set (12 and its correction 16 are custom drafts in
@@ -151,6 +164,23 @@ of stress testing.
 | 54 | [Indirect reciprocity by image scoring (Nowak & Sigmund 1998)](non-spatial/ns-54-image-scoring.md) |
 | 55 | [Deferred acceptance (Gale & Shapley 1962)](non-spatial/ns-55-deferred-acceptance.md) |
 | 56 | [Predator and prey without space (Lotka 1925; Volterra 1926)](non-spatial/ns-56-predator-prey.md) |
+
+### Part 7: classic additions
+
+| # | model |
+|---|---|
+| 57 | [Bass Diffusion (Bass 1969)](non-spatial/ns-57-bass-diffusion.md) |
+| 58 | [Pólya Urn & Increasing Returns (Pólya 1930; Arthur 1989)](non-spatial/ns-58-polya-urn.md) |
+| 59 | [Kuramoto Coupled Oscillators (Kuramoto 1975; Strogatz 2000)](non-spatial/ns-59-kuramoto.md) |
+| 60 | [Moran Evolutionary Process (Moran 1958; Nowak 2006)](non-spatial/ns-60-moran-process.md) |
+| 61 | [Altruistic Punishment in Public Goods (Fehr & Gächter 2002)](non-spatial/ns-61-altruistic-punishment.md) |
+| 62 | [Lux–Marchesi Financial Market (Lux & Marchesi 1999)](non-spatial/ns-62-lux-marchesi.md) |
+| 63 | [Scale-Free Epidemic Threshold (Pastor-Satorras & Vespignani 2001)](non-spatial/ns-63-epidemic-scale-free.md) |
+| 64 | [Coevolutionary Voter Model (Holme & Newman 2006)](non-spatial/ns-64-coevolutionary-voter.md) |
+| 65 | [Bush–Mosteller Learning in PD (Macy & Flache 2002)](non-spatial/ns-65-reinforcement-pd.md) |
+| 66 | [Yard-Sale Wealth Condensation (Chakraborti 2002; Boghosian 2014)](non-spatial/ns-66-yard-sale.md) |
+| 67 | [Galam Majority Rule (Galam 2002)](non-spatial/ns-67-galam-majority.md) |
+| 68 | [Maslov Limit Order Book (Maslov 2000)](non-spatial/ns-68-limit-order-book.md) |
 
 ---
 

@@ -496,6 +496,9 @@ run_move_continuous <- function(step, state) {
   which_groups <- names(state$groups)[
     vapply(state$groups, function(g) ".x" %in% names(g), logical(1))
   ]
+  if (!is.null(sp$patches) && !is.null(sp$on)) {
+    which_groups <- setdiff(which_groups, sp$on)
+  }
   if (!is.null(step$who)) {
     unknown <- step$who[!step$who %in% names(state$groups)]
     if (length(unknown)) {
@@ -542,6 +545,12 @@ run_move_continuous <- function(step, state) {
       ny <- g$.y
       ny[rows] <- wrap_or_clamp(ny[rows] + as.double(dy), dims[[2]], torus[[2]])
       g <- set_col(g, ".y", ny)
+    }
+    if (!is.null(sp$patches) && ".cell" %in% names(g)) {
+      pids <- state$groups[[sp$on]]$.id
+      cells <- g$.cell
+      cells[rows] <- continuous_to_cell(nx[rows], if (nd == 2L) ny[rows] else NULL, sp, pids)
+      g <- set_col(g, ".cell", cells)
     }
     state$groups[[nm]] <- g
   }

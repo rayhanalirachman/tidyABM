@@ -19,6 +19,15 @@
 * Fixed: printing a step whose formula contains braces stopped with a parse
   error, and a rule with an empty index, such as `m[[1]][, j]`, could not be used
   in `abm_go()`.
+* Fixed: under the default generator, a seeded run with a rule such as
+  `x ~ if_else(state == "S" & runif(n()) < p, new, x)` could give different numbers
+  depending on whether the same `abm_go()` had been run before in the session, so
+  one set of parameters could give one result alone and another within a sweep.
+  Such a model gives different numbers for the same seed than before (with
+  `options(tidyABM.rng = "r")` it does not).
+* Faster: rules evaluated per pair or per `.by` group, rules with `{ }` blocks,
+  `pmin()`/`pmax()` of columns with missing values, vector-valued globals, and
+  sweeps of many short runs (compiled measures are kept between runs).
 * Faster: births that attach to the network, deaths that drop edges, network
   matches, `any()`/`all()` and sums over neighbours, and `mean()` of integer or
   logical columns. Rules with `runif(1)` under a network match are evaluated for

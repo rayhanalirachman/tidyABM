@@ -533,7 +533,11 @@ test_that("abm_global(.by = <name>) is native and bit-identical to R", {
     fresh   = abm_global(u2 ~ sum(task == .key) * 1L, .by = j),
     promote = abm_global(w ~ sum(task >= .key), w ~ w + 0.5, .by = j),
     strings = abm_global(v ~ .key, .by = keys),
-    draws   = abm_global(s ~ s + runif(1), .by = j)
+    draws   = abm_global(s ~ s + runif(1), .by = j),
+    # reading named globals: positions, another key's value, whole-vector sums
+    read_named = abm_global(u3 ~ w[.key] + s[4 - .key] + sum(w) + rev(s)[.key], .by = j),
+    literal = abm_global(s ~ s + w[.key] * sum(task == .key), .by = 1:3),
+    tick    = abm_global(s ~ if (.tick >= 2) s + w[.key] else .tick, .by = j)
   )
   for (nm in names(cases)) {
     go <- abm_go(cases[[nm]], abm_rules(task ~ sample(0:3, n(), TRUE)))
@@ -545,6 +549,31 @@ test_that("abm_global(.by = <name>) is native and bit-identical to R", {
   err <- function(e) conditionMessage(tryCatch(run_in(e, m, e1, ticks = 1, seed = 1),
                                                error = identity))
   expect_identical(err("rust"), err("r"))
+})
+
+test_that("rules, globals and measures read named globals natively, and write no names", {
+  m <- abm_setup(agents = abm_agents(n = 40, region = ~sample(1:2, n, TRUE), x = ~runif(n), y = 0, z = 0),
+                 globals = list(D = c(`1` = 2, `2` = 5), N = c(`1` = 0, `2` = 0), one = 0, tot = 0),
+                 seed = 1)
+  go <- abm_go(
+    abm_global(N ~ sum(x * (region == .key)) + D[.key], .by = 1:2),
+    abm_rules(y ~ if_else(x < 0.5, N[region], D[region]), z ~ D[region] * x),
+    abm_global(one ~ N[2] - D[1]),
+    abm_global(tot ~ sum(N) + sum(y)),
+    abm_rules(x ~ pmin(1, x + runif(n()) * 0.1))
+  )
+  got <- expect_native_agree(m, go, "named globals", ticks = 4)
+  expect(got$stats[[2]] == 0L && got$stats[[4]] == 0L,
+         paste("named globals not fully native:", paste(got$stats, collapse = " ")))
+  ms <- list(n2 = ~N[2], d = ~D[1] + sum(z))
+  for (e in c("r", "rust")) {
+    r <- run_in(e, m, go, ticks = 3, seed = 1, progress = FALSE, record = "globals", measures = ms)
+    mod <- as.data.frame(r$model)
+    expect_null(names(mod$one[[2]]))
+    expect_null(names(mod$n2))
+    expect_null(names(r$agents$y))
+    if (e == "r") ref <- r else expect_identical(r$model, ref$model)
+  }
 })
 
 test_that("abm_birth(attach_via =), abm_birth(n =) and deaths on a network are native", {

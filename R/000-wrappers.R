@@ -246,8 +246,8 @@ class(`AgentStore`) <- c("tidyABM::AgentStore__bundle", "savvy_tidyABM__sealed")
 ### wrapper functions for RunLoop
 
 `RunLoop_rebind` <- function(self) {
-  function(`prep`, `seg`, `tick`, `ctx`, `mprep`, `until`) {
-    invisible(.Call(savvy_RunLoop_rebind__impl, `self`, `prep`, `seg`, `tick`, `ctx`, `mprep`, `until`))
+  function(`prep`, `seg`, `tick`, `ctx`, `mprep`, `until`, `same_measures`) {
+    invisible(.Call(savvy_RunLoop_rebind__impl, `self`, `prep`, `seg`, `tick`, `ctx`, `mprep`, `until`, `same_measures`))
   }
 }
 

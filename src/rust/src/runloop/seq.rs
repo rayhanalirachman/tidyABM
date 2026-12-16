@@ -1,5 +1,6 @@
 use super::match_step::shuffle;
 use super::*;
+use tidyabm_core::expr::{self as ce, Sc};
 
 /// A column of a sequential step's working store: loaded once per step, written
 /// in place agent by agent, and written back when `dirty`.
@@ -101,37 +102,133 @@ fn seq_at<'a>(v: &'a Vals<'static>, i: usize) -> Vals<'a> {
     }
 }
 
+/// The whole of `v`, borrowed (no copy).
+fn seq_view<'a>(v: &'a Vals<'_>) -> Vals<'a> {
+    use std::borrow::Cow;
+    match v {
+        Vals::Lgl(x) => Vals::Lgl(Cow::Borrowed(&x[..])),
+        Vals::Int(x) => Vals::Int(Cow::Borrowed(&x[..])),
+        Vals::Dbl(x) => Vals::Dbl(Cow::Borrowed(&x[..])),
+        Vals::Str(x) => Vals::Str(Cow::Borrowed(&x[..])),
+    }
+}
+
+/// `kept` (rows, ascending) stably sorted on `x[row]` by counting, when the keys
+/// (no `NA` among them) span a range not much wider than their number; `false`
+/// (and `kept` untouched) otherwise.
+fn counting_sort(kept: &mut Vec<usize>, x: &[i32]) -> bool {
+    let Some(lo) = kept.iter().map(|&i| x[i]).min() else {
+        return true;
+    };
+    let hi = kept.iter().map(|&i| x[i]).max().unwrap_or(lo);
+    let range = (i64::from(hi) - i64::from(lo)) as u64 + 1;
+    if range > 2 * kept.len() as u64 + 64 {
+        return false;
+    }
+    let mut start = vec![0usize; range as usize + 1];
+    for &i in kept.iter() {
+        start[(x[i] - lo) as usize + 1] += 1;
+    }
+    for b in 1..start.len() {
+        start[b] += start[b - 1];
+    }
+    let mut out = vec![0usize; kept.len()];
+    for &i in kept.iter() {
+        let b = (x[i] - lo) as usize;
+        out[start[b]] = i;
+        start[b] += 1;
+    }
+    *kept = out;
+    true
+}
+
+/// One value bound for a cell of a column, already in that column's type: kept
+/// off the heap, since an agent writes one per rule.
+#[derive(Clone, Copy)]
+enum Scalar {
+    Lgl(i32),
+    Int(i32),
+    Dbl(f64),
+    Str(usize),
+}
+
 /// [write_at()]'s value (one) for a column of `col`'s type: itself when of that
 /// type, cast when vctrs' common type of the two is the column's own; `None`
 /// (decline) when the write would change the column's type.
-fn seq_cast(col: &Vals, v: &Vals) -> Option<Vals<'static>> {
-    use std::borrow::Cow;
+fn seq_cast(col: &Vals, v: &Vals) -> Option<Scalar> {
     use tidyabm_core::sample::NA_INT;
     // SAFETY: reading statics of R's.
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
     Some(match (col, v) {
-        (Vals::Dbl(_), Vals::Dbl(x)) => Vals::Dbl(Cow::Owned(vec![x[0]])),
-        (Vals::Dbl(_), Vals::Int(x) | Vals::Lgl(x)) => {
-            Vals::Dbl(Cow::Owned(vec![if x[0] == NA_INT {
-                na_real
-            } else {
-                f64::from(x[0])
-            }]))
-        }
-        (Vals::Int(_), Vals::Int(x) | Vals::Lgl(x)) => Vals::Int(Cow::Owned(vec![x[0]])),
-        (Vals::Lgl(_), Vals::Lgl(x)) => Vals::Lgl(Cow::Owned(vec![x[0]])),
-        (Vals::Str(_), Vals::Str(x)) => Vals::Str(Cow::Owned(vec![x[0]])),
-        (Vals::Str(_), Vals::Lgl(x)) if x[0] == NA_INT => Vals::Str(Cow::Owned(vec![na_str])),
+        (Vals::Dbl(_), Vals::Dbl(x)) => Scalar::Dbl(x[0]),
+        (Vals::Dbl(_), Vals::Int(x) | Vals::Lgl(x)) => Scalar::Dbl(if x[0] == NA_INT {
+            na_real
+        } else {
+            f64::from(x[0])
+        }),
+        (Vals::Int(_), Vals::Int(x) | Vals::Lgl(x)) => Scalar::Int(x[0]),
+        (Vals::Lgl(_), Vals::Lgl(x)) => Scalar::Lgl(x[0]),
+        (Vals::Str(_), Vals::Str(x)) => Scalar::Str(x[0]),
+        (Vals::Str(_), Vals::Lgl(x)) if x[0] == NA_INT => Scalar::Str(na_str),
         _ => return None,
     })
 }
 
-/// `col[[i]] <- v[[1]]`, `v` of `col`'s type ([`seq_cast`]).
-fn seq_set(col: &mut Vals<'static>, i: usize, v: &Vals) {
+/// A rule's value for one agent: one value from [`expr::Evaluator::eval1`], else
+/// the general evaluator's vector (of length one).
+enum One<'a> {
+    S(Sc),
+    V(Vals<'a>),
+}
+
+impl One<'_> {
+    fn owned(self) -> One<'static> {
+        match self {
+            One::S(s) => One::S(s),
+            One::V(v) => One::V(expr::owned(v)),
+        }
+    }
+}
+
+/// [`seq_cast`] of either kind of value, a scalar without the heap.
+fn seq_cast1(col: &Vals, v: &One) -> Option<Scalar> {
+    use tidyabm_core::sample::NA_INT;
+    let s = match v {
+        One::V(v) => return seq_cast(col, v),
+        One::S(s) => *s,
+    };
+    // SAFETY: reading statics of R's.
+    let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
+    Some(match (col, s) {
+        (Vals::Dbl(_), Sc::Dbl(x)) => Scalar::Dbl(x),
+        (Vals::Dbl(_), Sc::Int(x) | Sc::Lgl(x)) => {
+            Scalar::Dbl(if x == NA_INT { na_real } else { f64::from(x) })
+        }
+        (Vals::Int(_), Sc::Int(x) | Sc::Lgl(x)) => Scalar::Int(x),
+        (Vals::Lgl(_), Sc::Lgl(x)) => Scalar::Lgl(x),
+        (Vals::Str(_), Sc::Lgl(x)) if x == NA_INT => Scalar::Str(na_str),
+        _ => return None,
+    })
+}
+
+/// A global set to one value: in place when it already is one value of that type
+/// (a borrowed one is copied first, never written), else replaced.
+fn seq_global(g: &mut Vals<'_>, s: Sc) {
+    match (&mut *g, s) {
+        (Vals::Dbl(c), Sc::Dbl(x)) if c.len() == 1 => c.to_mut()[0] = x,
+        (Vals::Int(c), Sc::Int(x)) | (Vals::Lgl(c), Sc::Lgl(x)) if c.len() == 1 => {
+            c.to_mut()[0] = x
+        }
+        _ => *g = s.to_vals(),
+    }
+}
+
+/// `col[[i]] <- v`, `v` of `col`'s type ([`seq_cast`]).
+fn seq_set(col: &mut Vals<'static>, i: usize, v: Scalar) {
     match (col, v) {
-        (Vals::Dbl(c), Vals::Dbl(x)) => c.to_mut()[i] = x[0],
-        (Vals::Int(c), Vals::Int(x)) | (Vals::Lgl(c), Vals::Lgl(x)) => c.to_mut()[i] = x[0],
-        (Vals::Str(c), Vals::Str(x)) => c.to_mut()[i] = x[0],
+        (Vals::Dbl(c), Scalar::Dbl(x)) => c.to_mut()[i] = x,
+        (Vals::Int(c), Scalar::Int(x)) | (Vals::Lgl(c), Scalar::Lgl(x)) => c.to_mut()[i] = x,
+        (Vals::Str(c), Scalar::Str(x)) => c.to_mut()[i] = x,
         _ => {}
     }
 }
@@ -619,6 +716,8 @@ pub(super) fn exec_seq(
     let na_str = unsafe { rapi::R_NaString } as usize;
     let mut body = |rng: Option<&mut crate::rng::RRng>| -> savvy::Result<Result<(), Decline>> {
         let mut ev = expr::Evaluator::new(rng);
+        // the agents' rows in the order they go, when `.order` gave them
+        let mut order_pos: Option<Vec<usize>> = None;
         if has_order {
             let gp = &plan.groups[key_q.ok_or_else(|| bad("no order program"))?];
             // SAFETY: the program is kept alive by the plan's descriptor.
@@ -639,21 +738,170 @@ pub(super) fn exec_seq(
                 }
                 Vals::Str(_) => return Ok(Err(Decline("an order of strings (collation)"))),
             };
+            // `kept` is in row order, so sorting on (key, row) is the stable sort; the
+            // pairs are packed into plain integers, which sort fastest
             match &key {
-                Vals::Dbl(x) => kept
-                    .sort_by(|&a, &b| x[a].partial_cmp(&x[b]).unwrap_or(std::cmp::Ordering::Equal)),
-                Vals::Int(x) | Vals::Lgl(x) => kept.sort_by_key(|&i| x[i]),
+                Vals::Dbl(x) => {
+                    // a total order on the doubles left (no NaN), -0 and 0 equal as in R
+                    let ord = |v: f64| {
+                        let b = (if v == 0.0 { 0.0 } else { v }).to_bits();
+                        if b >> 63 == 1 {
+                            !b
+                        } else {
+                            b | (1 << 63)
+                        }
+                    };
+                    let mut packed: Vec<(u64, usize)> =
+                        kept.iter().map(|&i| (ord(x[i]), i)).collect();
+                    packed.sort_unstable();
+                    kept = packed.into_iter().map(|(_, i)| i).collect();
+                }
+                Vals::Int(x) | Vals::Lgl(x) if counting_sort(&mut kept, x) => {}
+                Vals::Int(x) | Vals::Lgl(x) => {
+                    let mut packed: Vec<u64> = kept
+                        .iter()
+                        .map(|&i| ((i64::from(x[i]) - i64::from(i32::MIN)) as u64) << 32 | i as u64)
+                        .collect();
+                    packed.sort_unstable();
+                    kept = packed
+                        .into_iter()
+                        .map(|p| (p & 0xFFFF_FFFF) as usize)
+                        .collect();
+                }
                 Vals::Str(_) => {}
             }
             order_ids = kept.iter().map(|&i| all_ids[i]).collect();
+            order_pos = Some(kept);
         } else if let Some(r) = ev.rng() {
             shuffle(r, &mut order_ids)?;
         } else if order_ids.len() > 1 {
             return Err(bad("a shuffle outside the RNG scope"));
         }
-        let mut pending: Vec<(usize, usize, usize, Vals<'static>)> = Vec::new();
-        let mut rpending: Vec<(usize, usize, usize, Vals<'static>)> = Vec::new();
-        let mut gpending: Vec<(usize, Vals<'static>)> = Vec::new();
+        // rules that read no match, cell or relation value and write only the agent's
+        // own columns and globals: written straight into the store, each rule's value
+        // as it was (before the column's cast) kept in `over` for the rules after it
+        let simple = seqs.iter().flatten().all(|sg| {
+            sg.mcols.is_empty()
+                && sg
+                    .targets
+                    .iter()
+                    .all(|t| matches!(t, SeqTarget::Own(_) | SeqTarget::Global(_)))
+        });
+        if simple {
+            let mut over: Vec<Option<Sc>> = Vec::new();
+            // a value that is not one number (a string) stands here instead
+            let mut sover: Vec<Option<Vals<'static>>> = Vec::new();
+            let rows = match order_pos.take() {
+                Some(p) => p,
+                None => order_ids
+                    .iter()
+                    .map(|&id| at_id.get(id).ok_or_else(|| bad("an agent not found")))
+                    .collect::<savvy::Result<Vec<usize>>>()?,
+            };
+            for &pos in &rows {
+                let g = group_of[pos];
+                let i = pos - starts[g];
+                let Some(sg) = &seqs[g] else { continue };
+                // SAFETY: the program is kept alive by the plan's descriptor.
+                let prog = unsafe { &*plan.groups[sg.q].prog };
+                let (nc, nglob) = (sg.cols.len(), sg.globs.len());
+                let n_in = nc + nglob + sg.scope.len();
+                over.clear();
+                over.resize(n_in, None);
+                sover.clear();
+                for k in 0..sg.targets.len() {
+                    let fast = {
+                        let read = |j: usize| -> Option<Sc> {
+                            if let Some(s) = over[j] {
+                                return Some(s);
+                            }
+                            if j < nc {
+                                return ce::sc_at(&store[g][sg.cols[j]].vals, i);
+                            }
+                            if j < nc + nglob {
+                                return ce::sc_of(&gstore[sg.globs[j - nc]].1);
+                            }
+                            ce::sc_of(sg.scope.get(j - nc - nglob)?)
+                        };
+                        ev.eval1_by(prog, k, &read)
+                    };
+                    let v: One<'static> = match fast {
+                        Some(s) => One::S(s),
+                        None => {
+                            let mut ins: Vec<Vals> = Vec::with_capacity(n_in);
+                            for j in 0..n_in {
+                                ins.push(if let Some(s) = over[j] {
+                                    s.to_vals()
+                                } else if let Some(Some(v)) = sover.get(j) {
+                                    seq_view(v)
+                                } else if j < nc {
+                                    seq_at(&store[g][sg.cols[j]].vals, i)
+                                } else if j < nc + nglob {
+                                    seq_view(&gstore[sg.globs[j - nc]].1)
+                                } else {
+                                    seq_view(&sg.scope[j - nc - nglob])
+                                });
+                            }
+                            let v = match ev.eval(prog, k, &ins, 1)? {
+                                Ok(v) => v,
+                                Err(d) => return Ok(Err(d)),
+                            };
+                            if v.len() != 1 {
+                                return Ok(Err(Decline(
+                                    "a sequential value that is not one value",
+                                )));
+                            }
+                            match ce::sc_of(&v) {
+                                Some(s) => One::S(s),
+                                None => One::V(expr::owned(v)),
+                            }
+                        }
+                    };
+                    match sg.targets[k] {
+                        SeqTarget::Own(ci) => {
+                            let col = &mut store[g][ci];
+                            let Some(c) = seq_cast1(&col.vals, &v) else {
+                                return Ok(Err(Decline("a write that changes a column's type")));
+                            };
+                            seq_set(&mut col.vals, i, c);
+                            col.dirty = true;
+                        }
+                        SeqTarget::Global(x) => {
+                            match &v {
+                                One::S(s) => seq_global(&mut gstore[x].1, *s),
+                                One::V(vv) => gstore[x].1 = vv.clone(),
+                            }
+                            gwritten[x] = true;
+                        }
+                        _ => return Err(bad("a target outside the simple sequential path")),
+                    }
+                    if let Some(w) = sg.wslot[k] {
+                        if w >= n_in {
+                            return Err(bad("seq write slot"));
+                        }
+                        match v {
+                            One::S(s) => over[w] = Some(s),
+                            One::V(vv) => {
+                                sover.resize(n_in, None);
+                                sover[w] = Some(vv);
+                                over[w] = None;
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(Ok(()));
+        }
+        let mut pending: Vec<(usize, usize, usize, Scalar)> = Vec::new();
+        let mut rpending: Vec<(usize, usize, usize, Scalar)> = Vec::new();
+        let mut gpending: Vec<(usize, One<'static>)> = Vec::new();
+        // a global written by a rule a later rule reads: its value is taken from its
+        // input slot once the agent is done (the last write wins)
+        let mut gslot: Vec<(usize, usize)> = Vec::new();
+        // the inputs' buffer, emptied and reused by every agent
+        let mut spare: Vec<Vals<'static>> = Vec::new();
+        // what an agent's rules wrote to their inputs as one value, per input slot
+        let mut over: Vec<Option<Sc>> = Vec::new();
         for &id in &order_ids {
             let pos = at_id.get(id).ok_or_else(|| bad("an agent not found"))?;
             let g = group_of[pos];
@@ -686,17 +934,23 @@ pub(super) fn exec_seq(
                 }
             };
             {
-                let mut ins: Vec<Vals> = Vec::with_capacity(
-                    sg.cols.len() + sg.globs.len() + sg.scope.len() + sg.mcols.len(),
-                );
-                for &ci in &sg.cols {
-                    ins.push(seq_at(&store[g][ci].vals, i));
-                }
-                for &x in &sg.globs {
-                    ins.push(gstore[x].1.clone());
-                }
-                for s in &sg.scope {
-                    ins.push(s.clone());
+                let n_in = sg.cols.len() + sg.globs.len() + sg.scope.len() + sg.mcols.len();
+                let mut ins: Vec<Vals> = std::mem::take(&mut spare);
+                // without match inputs the rules read the store directly ([`ce::eval1_by`]);
+                // `ins` is laid out only for a rule the general evaluator takes
+                let lazy = sg.mcols.is_empty();
+                let mut built = !lazy;
+                if built {
+                    ins.reserve(n_in);
+                    for &ci in &sg.cols {
+                        ins.push(seq_at(&store[g][ci].vals, i));
+                    }
+                    for &x in &sg.globs {
+                        ins.push(seq_view(&gstore[x].1));
+                    }
+                    for s in &sg.scope {
+                        ins.push(seq_view(s));
+                    }
                 }
                 for m in &sg.mcols {
                     ins.push(match *m {
@@ -766,15 +1020,65 @@ pub(super) fn exec_seq(
                 }
                 // SAFETY: the program is kept alive by the plan's descriptor.
                 let prog = unsafe { &*plan.groups[sg.q].prog };
+                over.clear();
+                over.resize(n_in, None);
+                let (nc, nglob) = (sg.cols.len(), sg.globs.len());
                 for k in 0..sg.targets.len() {
-                    let v = match ev.eval(prog, k, &ins, 1)? {
-                        Ok(v) => v,
-                        Err(d) => return Ok(Err(d)),
+                    let fast = if built {
+                        ev.eval1(prog, k, &ins, &over)
+                    } else {
+                        let read = |j: usize| -> Option<Sc> {
+                            if let Some(s) = over[j] {
+                                return Some(s);
+                            }
+                            if j < nc {
+                                return ce::sc_at(&store[g][sg.cols[j]].vals, i);
+                            }
+                            if j < nc + nglob {
+                                return ce::sc_of(&gstore[sg.globs[j - nc]].1);
+                            }
+                            ce::sc_of(sg.scope.get(j - nc - nglob)?)
+                        };
+                        ev.eval1_by(prog, k, &read)
                     };
-                    if v.len() != 1 {
-                        return Ok(Err(Decline("a sequential value that is not one value")));
+                    let v = match fast {
+                        Some(s) => One::S(s),
+                        None => {
+                            if !built {
+                                ins.reserve(n_in);
+                                for &ci in &sg.cols {
+                                    ins.push(seq_at(&store[g][ci].vals, i));
+                                }
+                                for &x in &sg.globs {
+                                    ins.push(seq_view(&gstore[x].1));
+                                }
+                                for s in &sg.scope {
+                                    ins.push(seq_view(s));
+                                }
+                                built = true;
+                            }
+                            // the general evaluator reads `ins`: the agent's writes go there first
+                            for (w, o) in over.iter_mut().enumerate() {
+                                if let Some(s) = o.take() {
+                                    ins[w] = s.to_vals();
+                                }
+                            }
+                            let v = match ev.eval(prog, k, &ins, 1)? {
+                                Ok(v) => v,
+                                Err(d) => return Ok(Err(d)),
+                            };
+                            if v.len() != 1 {
+                                return Ok(Err(Decline(
+                                    "a sequential value that is not one value",
+                                )));
+                            }
+                            One::V(v)
+                        }
+                    };
+                    let wslot = sg.wslot[k];
+                    if wslot.is_some_and(|w| w >= n_in) {
+                        return Err(bad("seq write slot"));
                     }
-                    let raw = expr::owned(v);
                     match sg.targets[k] {
                         SeqTarget::Rel(rs_i, ci, back) => {
                             if pid == NA_INT {
@@ -784,7 +1088,7 @@ pub(super) fn exec_seq(
                             let Some(&erow) = rstore[rs_i].map.get(&key) else {
                                 return Ok(Err(Decline("not related (R's error)")));
                             };
-                            let Some(c) = seq_cast(&rstore[rs_i].cols[ci].vals, &raw) else {
+                            let Some(c) = seq_cast1(&rstore[rs_i].cols[ci].vals, &v) else {
                                 return Ok(Err(Decline(
                                     "a write that changes a relation column's type",
                                 )));
@@ -792,16 +1096,22 @@ pub(super) fn exec_seq(
                             rpending.push((rs_i, ci, erow, c));
                         }
                         SeqTarget::Own(ci) => {
-                            let Some(c) = seq_cast(&store[g][ci].vals, &raw) else {
+                            let Some(c) = seq_cast1(&store[g][ci].vals, &v) else {
                                 return Ok(Err(Decline("a write that changes a column's type")));
                             };
                             pending.push((g, ci, i, c));
                         }
-                        SeqTarget::Global(x) => gpending.push((x, raw.clone())),
+                        SeqTarget::Global(x) => match wslot {
+                            Some(w) => gslot.push((x, w)),
+                            None => {
+                                gpending.push((x, v.owned()));
+                                continue;
+                            }
+                        },
                         SeqTarget::Partner(p) => {
                             let Some((pg, pj)) = ploc else { continue };
                             if let Some(ci) = pcols[p].1[pg] {
-                                let Some(c) = seq_cast(&store[pg][ci].vals, &raw) else {
+                                let Some(c) = seq_cast1(&store[pg][ci].vals, &v) else {
                                     return Ok(Err(Decline(
                                         "a write that changes a column's type",
                                     )));
@@ -810,26 +1120,56 @@ pub(super) fn exec_seq(
                             }
                         }
                     }
-                    if let Some(w) = sg.wslot[k] {
-                        if w >= ins.len() {
-                            return Err(bad("seq write slot"));
+                    if let Some(w) = wslot {
+                        match v {
+                            One::S(s) => over[w] = Some(s),
+                            One::V(v) => {
+                                ins[w] = v;
+                                over[w] = None;
+                            }
                         }
-                        ins[w] = raw;
                     }
+                }
+                // a global's value as its slot was left: once per global, last write
+                gslot.dedup();
+                for (x, w) in gslot.drain(..) {
+                    if gpending.iter().any(|(y, _)| *y == x) {
+                        continue;
+                    }
+                    if let Some(s) = over[w].take() {
+                        gpending.push((x, One::S(s)));
+                        continue;
+                    }
+                    if !built {
+                        continue;
+                    }
+                    let v = std::mem::replace(&mut ins[w], Vals::Lgl(Cow::Borrowed(&[])));
+                    if v.len() == 1 {
+                        gpending.push((x, One::V(expr::owned(v))));
+                    }
+                }
+                ins.clear();
+                // the empty buffer back, its borrows' lifetime dropped (collected in place)
+                #[allow(clippy::unnecessary_filter_map)]
+                {
+                    spare = ins.into_iter().filter_map(|_| None).collect();
                 }
             }
             for (g2, ci, row, c) in pending.drain(..) {
                 let col = &mut store[g2][ci];
-                seq_set(&mut col.vals, row, &c);
+                seq_set(&mut col.vals, row, c);
                 col.dirty = true;
             }
             for (rs_i, ci, row, c) in rpending.drain(..) {
                 let col = &mut rstore[rs_i].cols[ci];
-                seq_set(&mut col.vals, row, &c);
+                seq_set(&mut col.vals, row, c);
                 col.dirty = true;
             }
             for (x, v) in gpending.drain(..) {
-                gstore[x].1 = v;
+                match v {
+                    One::S(s) => seq_global(&mut gstore[x].1, s),
+                    One::V(v) => gstore[x].1 = v,
+                }
                 gwritten[x] = true;
             }
         }

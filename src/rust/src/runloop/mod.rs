@@ -2687,6 +2687,23 @@ fn inputs<'a>(xs: &[SEXP]) -> savvy::Result<Option<Vec<Vals<'a>>>> {
     Ok(Some(out))
 }
 
+/// [`inputs`], with `names` allowed: for a program whose value's names are
+/// dropped (one element stored by `[[<-`); a string subscript declines anyway.
+fn inputs_named<'a>(xs: &[SEXP]) -> savvy::Result<Option<Vec<Vals<'a>>>> {
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        // SAFETY: reading the type tag of a protected global or scope value.
+        if !is_atomic_sexp(unsafe { rapi::TYPEOF(x) }) || !bare_except_names(x)? {
+            return Ok(None);
+        }
+        match expr::vals_of(x, false)? {
+            Some(v) => out.push(v),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(out))
+}
+
 /// Does `x` have no attributes other than optional `names`?
 fn bare_except_names(x: SEXP) -> savvy::Result<bool> {
     // SAFETY: reading type tag of protected SEXP `x`.
@@ -2782,7 +2799,11 @@ fn read_globals_vals<'a>(st: SEXP, globs: &[SEXP], out: &mut Vec<Vals<'a>>) -> s
             return Ok(false);
         };
         let v = elt(gl_s, j);
-        if !st_all_bare(&[v])? {
+        // names allowed: what rules, globals and measures write is unnamed in
+        // R too ([assign_rule()], [run_global()], [measure_row()]), and a
+        // string subscript declines in the program
+        // SAFETY: reading type tag of protected global SEXP `v`.
+        if !is_atomic_sexp(unsafe { rapi::TYPEOF(v) }) || !bare_except_names(v)? {
             return Ok(false);
         }
         let Some(vv) = expr::vals_of(v, false)? else {
@@ -3497,23 +3518,78 @@ fn match_inputs_with_cells(
             ) else {
                 return Ok(None);
             };
-            let mut rmap: std::collections::HashMap<(i32, i32), usize> =
-                std::collections::HashMap::with_capacity(ef.len());
-            for (r, (&f, &t)) in ef.iter().zip(et).enumerate() {
-                rmap.entry((f, t)).or_insert(r);
-            }
-            let rows_r: Vec<Option<usize>> = gids
-                .iter()
-                .zip(partner)
-                .map(|(&me, &pt)| {
-                    if pt == NA_INT {
-                        None
-                    } else {
-                        let key = if sr.back { (pt, me) } else { (me, pt) };
-                        rmap.get(&key).copied()
+            // Stateless L1-resident flat lookup indexed by `me` (unique per row in gids),
+            // avoiding an O(E) HashMap rebuild on every tick/round.
+            let mut rows_r: Vec<Option<usize>> = vec![None; gids.len()];
+            let mut max_me: i32 = -1;
+            let mut min_me: i32 = i32::MAX;
+            let mut n_active: usize = 0;
+            for (&me, &pt) in gids.iter().zip(partner) {
+                if pt != NA_INT {
+                    if me > max_me {
+                        max_me = me;
                     }
-                })
-                .collect();
+                    if me < min_me {
+                        min_me = me;
+                    }
+                    n_active += 1;
+                }
+            }
+            if n_active > 0 {
+                let span = (max_me as i64) - (min_me as i64) + 1;
+                let mut dup_me = false;
+                if min_me >= 0 && span > 0 && span <= 1_000_000 {
+                    let span_u = span as usize;
+                    let base = min_me;
+                    let mut want_other = vec![NA_INT; span_u];
+                    let mut want_row = vec![NO_ROW; span_u];
+                    for (i, (&me, &pt)) in gids.iter().zip(partner).enumerate() {
+                        if pt != NA_INT {
+                            let u = (me - base) as usize;
+                            if want_row[u] != NO_ROW {
+                                dup_me = true;
+                                break;
+                            }
+                            want_other[u] = pt;
+                            want_row[u] = i as u32;
+                        }
+                    }
+                    if !dup_me {
+                        let (key_arr, oth_arr) = if sr.back { (et, ef) } else { (ef, et) };
+                        let mut found = 0usize;
+                        for (r, (&k, &o)) in key_arr.iter().zip(oth_arr).enumerate() {
+                            if k >= base && k <= max_me {
+                                let u = (k - base) as usize;
+                                if want_other[u] == o {
+                                    let row_slot = &mut rows_r[want_row[u] as usize];
+                                    if row_slot.is_none() {
+                                        *row_slot = Some(r);
+                                        found += 1;
+                                        if found == n_active {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    dup_me = true;
+                }
+                if dup_me {
+                    let mut rmap: std::collections::HashMap<(i32, i32), usize> =
+                        std::collections::HashMap::with_capacity(ef.len());
+                    for (r, (&f, &t)) in ef.iter().zip(et).enumerate() {
+                        rmap.entry((f, t)).or_insert(r);
+                    }
+                    for (i, (&me, &pt)) in gids.iter().zip(partner).enumerate() {
+                        if pt != NA_INT {
+                            let key = if sr.back { (pt, me) } else { (me, pt) };
+                            rows_r[i] = rmap.get(&key).copied();
+                        }
+                    }
+                }
+            }
             if bytes(sr.col).is_empty() {
                 out.push(Vals::Lgl(Cow::Owned(
                     rows_r.iter().map(|r| i32::from(r.is_some())).collect(),
@@ -5151,7 +5227,8 @@ impl RunLoop {
         })
     }
 
-    /// Rebind per-run R callbacks and reset per-run counters, keeping compiled `slots`.
+    /// Rebind per-run R callbacks and reset per-run counters, keeping compiled `slots`,
+    /// and `mslots` too if the run's measures, checks and `until` are the last one's.
     fn rebind(
         &mut self,
         prep: Sexp,
@@ -5160,8 +5237,12 @@ impl RunLoop {
         ctx: Sexp,
         mprep: Sexp,
         until: Sexp,
+        same_measures: bool,
     ) -> savvy::Result<()> {
         run(|| {
+            if !same_measures {
+                self.mslots.fill_with(|| Slot::Fresh);
+            }
             self.prep = keep(prep.0)?;
             self.seg = keep(seg.0)?;
             self.tick = keep(tick.0)?;
@@ -5179,9 +5260,6 @@ impl RunLoop {
                 *s = None;
             }
             self.cur_match = None;
-            for s in &mut self.mslots {
-                *s = Slot::Fresh;
-            }
             self.times.fill(0.0);
             self.timing = std::env::var_os("TIDYABM_RUST_TIMING").is_some();
             Ok(())

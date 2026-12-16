@@ -1,9 +1,9 @@
-# The spatial corpus: 11 lattice models
+# The spatial corpus: 24 spatial models
 
-The lattice half of [the corpus](../README.md), kept separate from the
-[fifty-four non-spatial models](../non-spatial/README.md). Those models live in
-attribute space or on an abstract network; these live on a lattice, and they are
-what the spatial grammar was built against.
+The spatial half of [the corpus](../README.md), kept separate from the
+[sixty-six non-spatial models](../non-spatial/README.md). Those models live in
+attribute space or on an abstract network; these live on a lattice or in
+continuous space, and they are what the spatial grammar was built against.
 
 The design probe that produced the grammar is [`design-probe.md`](design-probe.md);
 the surface it settled on is [`grammar-spec.md`](grammar-spec.md).
@@ -45,6 +45,19 @@ figure, and a script that reproduces all three.
 | 10 | [Ising (checkerboard)](sp-10-ising.md) | L0 | magnetisation 0.999 → 0.040 across *T*<sub>c</sub> = 2.2692, with the susceptibility two orders of magnitude higher at 2.27–2.6 than either side |
 | 11 | [Daisyworld](sp-11-daisyworld.md) | L0 | temperature spans 12.6 while bare rock spans 16.8; the white fraction climbs 0.34 → 0.66 (black 0.55 → 0.22) to hold the middle of the range flat |
 | 13 | [Rebellion](sp-13-rebellion.md) | L2+ | quiet ticks 100% → 92% → 56% as legitimacy falls 0.88 → 0.82 → 0.70 |
+| 14 | [Vicsek Flocking](sp-14-vicsek-flocking.md) | L2+ | polarisation $\phi$ falls 0.988 → 0.071 across angular noise $\eta \in [0.1, 4.5]$ on a 20×20 continuous torus |
+| 15 | [Nagel–Schreckenberg Traffic](sp-15-nagel-schreckenberg-traffic.md) | L2+ | fundamental diagram: free flow $\bar{v} \approx 4.68$ ($\approx v_{\max} - p$), peak flow $J \approx 0.463$ near $\rho = 0.10\text{–}0.15$, then jammed decline |
+| 16 | [Rock–Paper–Scissors Lattice](sp-16-rock-paper-scissors-lattice.md) | L0 | 10/10 local lattice runs sustain all three species at tick 500 vs 0/10 well-mixed runs |
+| 17 | [Boids Flocking](sp-17-boids.md) | L2+ | alignment drives $\phi \to 1$; separation cuts near-neighbour crowding `1.000 → 0.415` |
+| 18 | [Social Force Pedestrians](sp-18-helbing-pedestrians.md) | L2+ | cylindrical corridor (`torus = c(TRUE, FALSE)`): lane order jumps `0.500 → 0.833` with `0.984` efficiency |
+| 19 | [Gray–Scott Reaction–Diffusion](sp-19-gray-scott.md) | L0 | Turing spots/stripes (`sd(v) ≈ 0.10`) in Pearson's pattern band `k = 0.060–0.064` |
+| 20 | [Bak–Tang–Wiesenfeld Sandpile](sp-20-sandpile.md) | L0 | critical height $z_c = 2.072$ (limit 2.125) and power-law avalanches up to 1,116 topplings |
+| 21 | [Diffusion-Limited Aggregation](sp-21-dla.md) | L2 | dendritic cluster of 317 sites with fractal mass–radius slope $D_f = 1.38 < 2$ |
+| 22 | [Spatial Prisoner's Dilemma](sp-22-spatial-pd.md) | L0 | cooperator share `0.909 → 0.310 → 0.032` across $b \in [1.5, 2.1]$ (chaotic coexistence at $b = 1.85$) |
+| 23 | [Spatial SIR Epidemic](sp-23-sir-spatial.md) | L0 | attack rate jumps `0.065 → 0.710` across exact 2-D bond-percolation threshold $\beta_c = 0.50$ |
+| 24 | [2-D Voter Model Coarsening](sp-24-voter-lattice.md) | L0 | logarithmic coarsening of active interfaces `0.439 → 0.220` over 300 ticks |
+| 25 | [Slime Mold Aggregation](sp-25-slime-mold.md) | L2 | peak cAMP rises `5.51 → 28.56` as cell count increases `50 → 500` |
+| 26 | [Lévy Flight Foraging](sp-26-levy-foraging.md) | L2+ | search efficiency peaks at the Lévy optimum $\mu = 2.0$ (`0.0259`) above ballistic and Brownian walks |
 
 The numbering follows the design probe, which is why 7 and 12 are missing.
 Models 7 (Flocking) and 12 (Traffic) are **continuous-space** and need nothing

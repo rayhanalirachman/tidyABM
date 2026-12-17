@@ -2318,10 +2318,22 @@ pub(super) fn exec_link(
         return Ok(Some(keep(st)?));
     }
     if !drop_edges {
-        let mut existing: HashSet<(i32, i32)> = HashSet::with_capacity(ef.len());
-        for (&a, &b) in ef.iter().zip(et) {
-            existing.insert((a.min(b), a.max(b)));
+        // which of the new pairs are edges already: one pass over the edges, looking up
+        // only those whose lower end starts a new pair
+        let mut starts =
+            vec![false; pairs.iter().map(|p| p.0).max().unwrap_or(0).max(0) as usize + 1];
+        for p in &pairs {
+            if let Some(m) = usize::try_from(p.0).ok().and_then(|i| starts.get_mut(i)) {
+                *m = true;
+            }
         }
+        let existing: HashSet<(i32, i32)> = ef
+            .iter()
+            .zip(et)
+            .map(|(&a, &b)| (a.min(b), a.max(b)))
+            .filter(|p| p.0 < 0 || starts.get(p.0 as usize) == Some(&true))
+            .filter(|p| seen_pair.contains(p))
+            .collect();
         let add: Vec<(i32, i32)> = pairs
             .into_iter()
             .filter(|p| !existing.contains(p))

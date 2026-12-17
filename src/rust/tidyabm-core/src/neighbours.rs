@@ -26,7 +26,15 @@ pub fn nb_fold(mean: bool, x: &[f64], cols: &[&[i32]], cnt: &[i32], na: f64) -> 
     pad.push(0.0);
     let at = |k: i32| -> Option<f64> { pad.get((k as usize).wrapping_sub(1)).copied() };
     let mut s = vec![0.0f64; n];
-    for col in cols {
+    // four columns a pass, added in column order (as [`nb_fold_int()`] does)
+    let mut four = cols.chunks_exact(4);
+    for c in &mut four {
+        let (a, b, c, d) = (&c[0][..n], &c[1][..n], &c[2][..n], &c[3][..n]);
+        for (i, si) in s.iter_mut().enumerate() {
+            *si = *si + at(a[i])? + at(b[i])? + at(c[i])? + at(d[i])?;
+        }
+    }
+    for col in four.remainder() {
         for (si, &k) in s.iter_mut().zip(col.iter()) {
             *si += at(k)?;
         }
@@ -46,15 +54,24 @@ pub fn nb_fold(mean: bool, x: &[f64], cols: &[&[i32]], cnt: &[i32], na: f64) -> 
     // base's second pass: the mean of the residuals, where the first was finite;
     // a pad's residual is set to 0 after the subtraction, as the R code does
     let mut r = vec![0.0f64; n];
-    for col in cols {
-        for i in 0..n {
-            let k = col[i];
-            let d = if k as usize == n + 1 {
-                0.0
-            } else {
-                at(k)? - out[i]
-            };
-            r[i] += d;
+    let off = |k: i32, m: f64| {
+        let d = pad[k as usize - 1] - m;
+        if k as usize == n + 1 {
+            0.0
+        } else {
+            d
+        }
+    };
+    let mut four = cols.chunks_exact(4);
+    for c in &mut four {
+        let (a, b, c, d) = (&c[0][..n], &c[1][..n], &c[2][..n], &c[3][..n]);
+        for (i, (ri, &m)) in r.iter_mut().zip(&out).enumerate() {
+            *ri = *ri + off(a[i], m) + off(b[i], m) + off(c[i], m) + off(d[i], m);
+        }
+    }
+    for col in four.remainder() {
+        for ((ri, &k), &m) in r.iter_mut().zip(col.iter()).zip(&out) {
+            *ri += off(k, m);
         }
     }
     for i in 0..n {

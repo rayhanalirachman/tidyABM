@@ -471,7 +471,16 @@ pub(crate) fn call<'a>(f: Fun, mut vals: Vec<Vals<'a>>, h: &mut dyn Host) -> R<V
                     {
                         return Err(Decline("^ of -Inf to a huge power (R warns)"));
                     }
-                    h.math2(0, &x, &y, m)?
+                    // one base to small whole powers (`(1 - beta)^n_infected`): each power once
+                    let small = |v: f64| (0.0..256.0).contains(&v) && v.fract() == 0.0;
+                    if x.len() == 1 && m >= 64 && y.iter().fold(true, |ok, &v| ok & small(v)) {
+                        let top = y.iter().fold(0.0, |a: f64, &v| a.max(v)) as usize;
+                        let powers: Vec<f64> = (0..=top).map(|k| k as f64).collect();
+                        let t = h.math2(0, &x, &powers, top + 1)?;
+                        y.iter().map(|&v| t[v as usize]).collect()
+                    } else {
+                        h.math2(0, &x, &y, m)?
+                    }
                 }
                 Fun::Round(_) if y.is_empty() => {
                     return Err(Decline("round() without digits (R errs)"))

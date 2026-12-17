@@ -507,6 +507,25 @@ test_that("a parallel sweep raises the runs' warnings, messages and first error"
   expect_identical(heard(2, c(0, 1, 1, 0)), heard(1, c(0, 1, 1, 0)))
   # runs 2 and 3 both fail: the earlier one is reported, whichever worker had it
   expect_identical(heard(2, c(0, 2, 3, 0)), heard(1, c(0, 2, 3, 0)))
+  # run 1 itself fails (runs in caller on Unix): still reports warnings, messages and error
+  expect_identical(heard(2, c(2, 0, 1)), heard(1, c(2, 0, 1)))
+})
+
+test_that("parallel sweep agrees across 1/2/4 cores, packs strings, and preserves .Random.seed", {
+  big <- abm_setup(agents = abm_agents(n = 300, m = 10, tag = rep(c("a", "b", "c"), 100)),
+                   globals = list(step = 1))
+  go <- function(cores) abm_run(big, give, ticks = 4, reps = 4, seed = 11, cores = cores)
+  set.seed(42)
+  before <- .Random.seed
+  r1 <- go(1)
+  r2 <- go(2)
+  r4 <- go(4)
+  expect_identical(.Random.seed, before)
+  expect_identical(r2, r1)
+  expect_identical(r4, r1)
+  # exercise pack_strings / unpack_strings directly on >1000-row population
+  p <- pack_strings(r1$agents)
+  expect_identical(unpack_strings(p), r1$agents)
 })
 
 test_that("a parallel sweep moves the progress bar, and changes nothing else", {

@@ -518,20 +518,32 @@ run_parallel <- function(n, one_run, cores, bar = NULL) {
     on.exit(parallel::stopCluster(cl), add = TRUE)
   }
   caught <- catching_run(one_run)
+  packed <- packing_run(caught)
   done <- vector("list", n)
   size <- if (is.null(bar)) n else cores
   last <- 0L
+  if (!psock) {
+    # the first run stays here: its time, and the size of what it returns, say
+    # whether workers pay (measured: about 10 ms to fork, 2.5 ns a byte to send back)
+    began <- proc.time()[["elapsed"]]
+    done[[1]] <- raise_run(caught(1L))
+    took <- proc.time()[["elapsed"]] - began
+    send <- 2.5e-9 * as.numeric(utils::object.size(done[[1]]$population))
+    if ((n - 1) * (took * (1 - 1 / min(cores, n)) - send) < 0.01) cores <- 1L
+    if (!is.null(bar)) cli::cli_progress_update(id = bar)
+    last <- 1L
+  }
   while (last < n) {
     ids <- last + seq_len(min(size, n - last))
     last <- last + length(ids)
     began <- proc.time()[["elapsed"]]
     out <- if (psock) {
       # `caught` catches the run's own errors, so an error here is a lost worker
-      tryCatch(parallel::parLapply(cl, ids, caught),
+      tryCatch(parallel::parLapply(cl, ids, packed),
                error = function(e) vector("list", length(ids)))
     } else {
       # mclapply's own warnings only announce the dead workers handled below
-      suppressWarnings(parallel::mclapply(ids, caught, mc.cores = cores))
+      suppressWarnings(parallel::mclapply(ids, if (cores > 1L) packed else caught, mc.cores = cores))
     }
     done[ids] <- lapply(out, raise_run)
     if (!is.null(bar)) {
@@ -569,6 +581,36 @@ catching_run <- function(one_run) {
   }
 }
 
+#' [catching_run()] whose population is ready to send
+#' @noRd
+packing_run <- function(caught) {
+  force(caught)
+  function(i) {
+    out <- caught(i)
+    if (NROW(out$value$population) > 1000L) out$value$population <- pack_strings(out$value$population)
+    out
+  }
+}
+
+#' A table with each character column as its distinct values and their places
+#'
+#' A string is sent from a worker one at a time, so `.group` alone took longer to
+#' send than most runs take to run; whole numbers go as one block.
+#' @noRd
+pack_strings <- function(x) {
+  chr <- vapply(x, function(v) is.character(v) && is.null(attributes(v)), NA)
+  cols <- unclass(x)
+  cols[chr] <- lapply(cols[chr], function(v) {
+    u <- unique(v)
+    structure(list(u, match(v, u)), class = "abm_packed")
+  })
+  structure(list(cols = cols, n = nrow(x)), class = "abm_packed")
+}
+
+unpack_strings <- function(x) {
+  new_tbl(lapply(x$cols, function(v) if (inherits(v, "abm_packed")) v[[1]][v[[2]]] else v), x$n)
+}
+
 #' A worker's report, raised in this session; the run's result otherwise
 #' @noRd
 raise_run <- function(o) {
@@ -579,6 +621,7 @@ raise_run <- function(o) {
   }
   for (cnd in o$said) if (inherits(cnd, "warning")) warning(cnd) else message(cnd)
   if (!is.null(o$error)) stop(o$error)
+  if (inherits(o$value$population, "abm_packed")) o$value$population <- unpack_strings(o$value$population)
   o$value
 }
 

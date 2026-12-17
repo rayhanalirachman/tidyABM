@@ -252,6 +252,8 @@
 #'   (where forking is unsafe). Use `cores = 1` inside workers of your own.
 #'
 #'   Each worker is forked with [parallel::mclapply()] and holds its own memory.
+#'   On Unix, the first run stays in this session to time whether forking pays;
+#'   short sweeps finish on one core.
 #'   Windows cannot fork: there the runs go to a pool of R sessions started for
 #'   the sweep ([parallel::makePSOCKcluster()]), each with the caller's attached
 #'   packages, `tidyABM` options and global workspace, which costs a second or

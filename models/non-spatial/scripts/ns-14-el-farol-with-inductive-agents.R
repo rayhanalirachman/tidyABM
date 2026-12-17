@@ -9,31 +9,26 @@
 # over the number of predictors per agent.
 library(tidyABM)
 
-# to-report predict-attendance [strategy subhistory]
-predict_attendance <- function(strategy, subhistory) {
-  100 * strategy[1] + sum(strategy[-1] * subhistory)
-}
-
-# how far off would ONE strategy have been, over the last `memory` weeks?
-score_strategy <- function(strategy, history, memory) {
-  sum(vapply(1:memory, function(week) abs(
-    history[week] - predict_attendance(strategy, history[week + 1:memory])),
-    numeric(1)))
-}
-
-# the strategy that has been least wrong lately (to update-strategies)
-best_strategy_of <- function(strategies, history, memory) {
-  strategies[[which.min(vapply(strategies, score_strategy, numeric(1),
-                               history, memory))]]
+# Score all agents' candidate strategies against the last `memory` weeks in one
+# matrix multiply and return each agent's prediction for this week.
+predict_best <- function(strategies, history, memory) {
+  k <- nrow(strategies[[1]])
+  n <- length(strategies)
+  S <- do.call(rbind, strategies)
+  # each column w of H is c(100, history[w + 1:memory])
+  H <- rbind(100, vapply(seq_len(memory), function(w) history[w + seq_len(memory)], numeric(memory)))
+  err <- rowSums(abs(S %*% H - rep(history[seq_len(memory)], each = nrow(S))))
+  best <- max.col(-matrix(err, nrow = n, ncol = k, byrow = TRUE), ties.method = "first")
+  chosen <- S[(seq_len(n) - 1L) * k + best, , drop = FALSE]
+  as.numeric(chosen %*% c(100, history[seq_len(memory)]))
 }
 
 farol <- abm_setup(
   agents = abm_agents(
     n = 100,
     # each strategy is a baseline plus one random weight per week of lag
-    strategies = ~replicate(n, replicate(
-      n_strat, runif(memory + 1, -1, 1), simplify = FALSE), simplify = FALSE),
-    best       = ~lapply(strategies, function(s) s[[1]]),  # replaced at tick 1
+    strategies = ~replicate(n, matrix(
+      runif(n_strat * (memory + 1), -1, 1), nrow = n_strat, byrow = TRUE), simplify = FALSE),
     prediction = 0,
     attend     = FALSE),
   globals = list(n_strat = 10,
@@ -41,10 +36,7 @@ farol <- abm_setup(
                  attendance = 0, memory = 5, threshold = 60))
 
 go <- abm_go(
-  # update-strategies runs first, so the placeholder never decides anything
-  abm_rules(best ~ lapply(strategies, best_strategy_of, history[[1]], memory)),
-  abm_rules(prediction ~ vapply(best, predict_attendance, numeric(1),
-                                history[[1]][1:memory])),
+  abm_rules(prediction ~ predict_best(strategies, history[[1]], memory)),
   abm_rules(attend ~ prediction <= threshold),
   abm_global(attendance ~ sum(attend),
              history    ~ list(c(attendance, head(history[[1]], -1)))))

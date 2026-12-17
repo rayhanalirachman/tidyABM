@@ -118,9 +118,20 @@ The default `record = "all"` stores every agent at every tick. Prefer:
   /
   [`abm_unlink()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_unlink.md)
   instead of list columns of IDs.
-- **Custom R helpers**: keep expressions vectorised and native where
-  possible. If a custom R function is unavoidable after a match, copy
-  `partner_*` columns natively inside
+- **No unnecessary custom R functions**: write model logic directly
+  inside
+  [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
+  using native steps
+  ([`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md),
+  [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md),
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md),
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md),
+  [`abm_tell()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_tell.md),
+  [`abm_link()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_link.md))
+  instead of custom R helper functions whenever possible. Reserve custom
+  R helpers only for complex routines (e.g. matrix books or sequential
+  market clearing) that cannot be expressed cleanly as native rules; if
+  one is needed after a match, copy `partner_*` columns natively inside
   [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
   and call the R helper once outside it with `when =`.
 

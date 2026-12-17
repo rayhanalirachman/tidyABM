@@ -3824,22 +3824,43 @@ fn binary<'a>(op: Bin, a: Vals<'a>, b: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {
             let (Vals::Lgl(x) | Vals::Int(x), Vals::Lgl(y) | Vals::Int(y)) = (&a, &b) else {
                 unreachable!()
             };
-            let mut out = Vec::with_capacity(n);
-            for i in 0..n {
-                let (p, q) = (at(x, i), at(y, i));
-                if p == NA_INT || q == NA_INT {
-                    out.push(NA_INT);
-                    continue;
+            let mut out = vec![0i32; n];
+            let mut bad = false;
+            macro_rules! int_loop {
+                ($p:expr, $q:expr, $dst:expr) => {{
+                    let p = $p;
+                    let q = $q;
+                    let na = (p == NA_INT) | (q == NA_INT);
+                    let r = match op {
+                        Bin::Add => p as i64 + q as i64,
+                        Bin::Sub => p as i64 - q as i64,
+                        _ => p as i64 * q as i64,
+                    };
+                    bad |= !na & ((r <= i64::from(NA_INT)) | (r > i64::from(i32::MAX)));
+                    *$dst = if na { NA_INT } else { r as i32 };
+                }};
+            }
+            if x.len() == n && y.len() == n {
+                for ((&p, &q), dst) in x.iter().zip(y.iter()).zip(&mut out) {
+                    int_loop!(p, q, dst);
                 }
-                let r = match op {
-                    Bin::Add => p as i64 + q as i64,
-                    Bin::Sub => p as i64 - q as i64,
-                    _ => p as i64 * q as i64,
-                };
-                match i32::try_from(r) {
-                    Ok(r) if r != NA_INT => out.push(r),
-                    _ => return Err(Decline("integer overflow warns")),
+            } else if x.len() == n && y.len() == 1 {
+                let q = y[0];
+                for (&p, dst) in x.iter().zip(&mut out) {
+                    int_loop!(p, q, dst);
                 }
+            } else if x.len() == 1 && y.len() == n {
+                let p = x[0];
+                for (&q, dst) in y.iter().zip(&mut out) {
+                    int_loop!(p, q, dst);
+                }
+            } else {
+                for (i, dst) in out.iter_mut().enumerate() {
+                    int_loop!(at(x, i), at(y, i), dst);
+                }
+            }
+            if bad {
+                return Err(Decline("integer overflow warns"));
             }
             Ok(Vals::Int(Cow::Owned(out)))
         }
@@ -4204,18 +4225,54 @@ fn pminmax<'a>(max: bool, vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
     for v in vals {
         ds.push(as_dbl(v, na)?);
     }
-    let out = (0..n)
-        .map(|i| {
-            let mut r = at(&ds[0], i);
-            for d in &ds[1..] {
-                let q = at(d, i);
-                if pminmax_takes(max, r, q) {
-                    r = q;
+    let mut out: Vec<f64> = if ds[0].len() == n {
+        ds[0].to_vec()
+    } else if ds[0].len() == 1 {
+        vec![ds[0][0]; n]
+    } else {
+        (0..n).map(|i| at(&ds[0], i)).collect()
+    };
+    for d in &ds[1..] {
+        if d.len() == n {
+            if max {
+                for (r, &q) in out.iter_mut().zip(d.iter()) {
+                    if q.is_nan() || q > *r {
+                        *r = q;
+                    }
+                }
+            } else {
+                for (r, &q) in out.iter_mut().zip(d.iter()) {
+                    if q.is_nan() || q < *r {
+                        *r = q;
+                    }
                 }
             }
-            r
-        })
-        .collect();
+        } else if d.len() == 1 {
+            let q = d[0];
+            if q.is_nan() {
+                out.fill(q);
+            } else if max {
+                for r in &mut out {
+                    if q > *r {
+                        *r = q;
+                    }
+                }
+            } else {
+                for r in &mut out {
+                    if q < *r {
+                        *r = q;
+                    }
+                }
+            }
+        } else {
+            for (i, r) in out.iter_mut().enumerate() {
+                let q = at(d, i);
+                if pminmax_takes(max, *r, q) {
+                    *r = q;
+                }
+            }
+        }
+    }
     Ok(Vals::Dbl(Cow::Owned(out)))
 }
 

@@ -5126,6 +5126,7 @@ impl RunLoop {
                 self.declines[i] = 0;
                 *schema_dirty = match self.kinds[i] {
                     7 | 8 | 10 => *schema_dirty,
+                    1 => !same_groups_key(st, h.get())?,
                     2 => !self.same_globals_key(h.get())?,
                     _ => true,
                 };
@@ -5299,6 +5300,45 @@ impl RunLoop {
     fn native_now(&self, i: usize) -> bool {
         self.kinds[i] != 0 && !matches!(self.slots[i][0], Slot::Never)
     }
+}
+
+/// Whether `old_st` and `new_st` have identical group column schemas (same group count,
+/// same column names and `TYPEOF`s per group), so `abm_rules` did not invalidate the schema key.
+fn same_groups_key(old_st: SEXP, new_st: SEXP) -> savvy::Result<bool> {
+    let (Some(gi1), Some(gi2)) = (find_str(old_st, b"groups")?, find_str(new_st, b"groups")?)
+    else {
+        return Ok(false);
+    };
+    let (g1, g2) = (elt(old_st, gi1), elt(new_st, gi2));
+    if g1 == g2 {
+        return Ok(true);
+    }
+    let ng = len(g1);
+    if len(g2) != ng {
+        return Ok(false);
+    }
+    for k in 0..ng {
+        let (t1, t2) = (elt(g1, k), elt(g2, k));
+        if t1 == t2 {
+            continue;
+        }
+        let nc = len(t1);
+        if len(t2) != nc {
+            return Ok(false);
+        }
+        let (n1, n2) = (names_of(t1)?, names_of(t2)?);
+        if n1 != n2 {
+            return Ok(false);
+        }
+        for j in 0..nc {
+            let (c1, c2) = (elt(t1, j), elt(t2, j));
+            // SAFETY: reading type tags of protected columns.
+            if c1 != c2 && unsafe { rapi::TYPEOF(c1) != rapi::TYPEOF(c2) } {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 #[savvy]

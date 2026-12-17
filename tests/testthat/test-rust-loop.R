@@ -1460,3 +1460,29 @@ test_that("one_of with among = .dist <= r uses spatial buckets and agrees with R
     expect_engines_agree(m1, go_pure, ticks = 2, seed = 5)
   }
 })
+
+test_that("abm_neighbours 1-D band abs(col - own_col) < c / <= c uses Band1D and agrees with R", {
+  # Non-spatial bounded confidence (n > 64 triggers Band1D)
+  m_bc <- abm_setup(
+    agents = abm_agents(n = 120, op = ~runif(n), new_op = 0, cnt = 0L),
+    globals = list(eps = 0.15),
+    seed = 7
+  )
+  go_bc <- abm_go(
+    abm_neighbours(within = abs(op - own_op) <= eps, new_op ~ mean(op), cnt ~ n(), .default = 0)
+  )
+  expect_engines_agree(m_bc, go_bc, ticks = 2, seed = 7)
+
+  # Spatial band abs(.y - own_.y) < c with .dx (like Helbing pedestrians)
+  m_sp <- abm_setup(
+    agents = abm_agents(n = 120, vx = ~runif(n), avg_dx = 0),
+    space = abm_space("continuous", dims = c(20, 10), torus = c(TRUE, FALSE)),
+    globals = list(band = 1.2),
+    seed = 8
+  )
+  go_sp <- abm_go(
+    abm_neighbours(within = abs(.y - own_.y) < band & .id != own_.id,
+                   avg_dx ~ mean(.dx * vx), .default = 0)
+  )
+  expect_engines_agree(m_sp, go_sp, ticks = 2, seed = 8)
+})

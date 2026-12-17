@@ -1147,10 +1147,17 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         cell_x: Vec<f64>,
         cell_y: Vec<f64>,
     }
+    struct Band1D {
+        vals: Vec<f64>,
+        order: Vec<(f64, u32)>,
+        bound: f64,
+        strict: bool,
+    }
     enum SpatialIndex {
         None,
         Grid(GridCsr),
         Buckets(Buckets),
+        Band(Band1D),
     }
 
     fn extract_grid_coords(v: &Vals, max_dim: usize) -> Option<Vec<u32>> {
@@ -1186,7 +1193,93 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let mut coord_xy: Option<(Vec<f64>, Option<Vec<f64>>)> = None;
     let mut neg_radius = false;
     if cp.dist_bucket && n > 64 && (!cp.dist_cand_rest || rest.iter().all(|v| v.len() == 1)) {
-        if let Some((ref vx, ref vy)) = raw_xy {
+        if let Some(bcol) = cp.band_col {
+            let rad_idx = 1 + fns.iter().filter(|&&f| f != 0).count();
+            let mut rins: Vec<Vals> = Vec::with_capacity(cand.len() + rest.len());
+            for _ in 0..cand.len() {
+                rins.push(Vals::Dbl(Cow::Borrowed(&[0.0])));
+            }
+            rins.extend(rest.iter().cloned());
+            if let Ok(rv) = prog.compute_one(rad_idx, &rins, 1)? {
+                let rad_opt: Option<f64> = match &rv {
+                    Vals::Dbl(v) if v.len() == 1 && v[0].is_finite() => Some(v[0]),
+                    Vals::Int(v) if v.len() == 1 && v[0] != NA_INT => Some(f64::from(v[0])),
+                    _ => None,
+                };
+                if let Some(r) = rad_opt {
+                    if r < 0.0 {
+                        neg_radius = true;
+                    } else if let Some(bval) = stacked_pad(groups, bcol, &sizes)? {
+                        let bvals_opt: Option<Vec<f64>> = match bval {
+                            Vals::Dbl(xs) if xs.len() == n => Some(xs.into_owned()),
+                            Vals::Int(xs) if xs.len() == n => Some(
+                                xs.iter()
+                                    .map(|&v| if v == NA_INT { f64::NAN } else { f64::from(v) })
+                                    .collect(),
+                            ),
+                            _ => None,
+                        };
+                        if let Some(bvals) = bvals_opt {
+                            cand_mask = if cp.dist_cand_rest {
+                                let mut cins: Vec<Vals> =
+                                    Vec::with_capacity(cand.len() + rest.len());
+                                for c in &cand {
+                                    cins.push(match c {
+                                        Some(v) => match v {
+                                            Vals::Lgl(x) => Vals::Lgl(Cow::Borrowed(&x[..])),
+                                            Vals::Int(x) => Vals::Int(Cow::Borrowed(&x[..])),
+                                            Vals::Dbl(x) => Vals::Dbl(Cow::Borrowed(&x[..])),
+                                            Vals::Str(x) => Vals::Str(Cow::Borrowed(&x[..])),
+                                        },
+                                        None => Vals::Dbl(Cow::Borrowed(&[0.0])),
+                                    });
+                                }
+                                cins.extend(rest.iter().cloned());
+                                let cr = match prog.compute_one(rad_idx + 1, &cins, n)? {
+                                    Ok(v) => v,
+                                    Err(d) => {
+                                        expr::note_decline(&d);
+                                        return Ok(None);
+                                    }
+                                };
+                                match &cr {
+                                    Vals::Lgl(x) if x.len() == n => {
+                                        Some(x.iter().map(|&v| v == 1).collect())
+                                    }
+                                    Vals::Lgl(x) if x.len() == 1 => Some(vec![x[0] == 1; n]),
+                                    _ => {
+                                        return decline(
+                                            "a within that is not a condition (R's error)",
+                                        );
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                            let mut order: Vec<(f64, u32)> = Vec::with_capacity(n);
+                            for (j, &v) in bvals.iter().enumerate() {
+                                if !v.is_finite() {
+                                    continue;
+                                }
+                                if let Some(ref cm) = cand_mask {
+                                    if !cm[j] {
+                                        continue;
+                                    }
+                                }
+                                order.push((v, j as u32));
+                            }
+                            order.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            spatial = SpatialIndex::Band(Band1D {
+                                vals: bvals,
+                                order,
+                                bound: r,
+                                strict: cp.dist_strict,
+                            });
+                        }
+                    }
+                }
+            }
+        } else if let Some((ref vx, ref vy)) = raw_xy {
             let rad_idx = 1 + fns.iter().filter(|&&f| f != 0).count();
             let mut rins: Vec<Vals> = Vec::with_capacity(cand.len() + rest.len());
             for _ in 0..cand.len() {
@@ -1697,6 +1790,45 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                             }
                             at += m;
                         }
+                    }
+                }
+            }
+            SpatialIndex::Band(b) => {
+                let vi = b.vals[i];
+                if !vi.is_finite() {
+                    return;
+                }
+                let pad = b.bound.abs() * 1e-12 + 1e-12;
+                let lo = (vi - b.bound) - pad;
+                let hi = (vi + b.bound) + pad;
+                let start = b.order.partition_point(|&(v, _)| v < lo);
+                let end = b.order.partition_point(|&(v, _)| v <= hi);
+                for &(_, ju) in &b.order[start..end] {
+                    let j = ju as usize;
+                    if excl_on {
+                        if let Some(ex) = excl_ref {
+                            if ex[j] == ex[i] {
+                                continue;
+                            }
+                        } else if j == i {
+                            continue;
+                        }
+                    }
+                    let diff = (b.vals[j] - vi).abs();
+                    let ok = if b.strict {
+                        diff < b.bound
+                    } else {
+                        diff <= b.bound
+                    };
+                    if ok {
+                        let d = if need_d {
+                            let Some((cx, cy)) = coord_xy else { continue };
+                            let dy = cy.as_ref().map_or(0.0, |y| y[j] - y[i]);
+                            dist2(geo, cy.is_some() && geo.ty, cx[j] - cx[i], dy).sqrt()
+                        } else {
+                            0.0
+                        };
+                        on_hit(j, d);
                     }
                 }
             }
@@ -2955,7 +3087,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
             // Only floating-point reductions depend on ascending candidate order.
             let need_sort = cand_vals.iter().any(|v| matches!(v, Some(Vals::Dbl(_))));
-            if matches!(spatial, SpatialIndex::None) && cp.has_dist {
+            if matches!(spatial, SpatialIndex::None | SpatialIndex::Band(_)) && cp.has_dist {
                 ensure_coord_xy(&mut coord_xy)?;
             }
             let mut seen = vec![false; n];
@@ -3214,7 +3346,9 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             (outs.into_iter().map(OutCol::into_vals).collect(), seen)
         }
     } else {
-        if (matches!(spatial, SpatialIndex::None) && cp.has_dist) || has_dx_dy {
+        if (matches!(spatial, SpatialIndex::None | SpatialIndex::Band(_)) && cp.has_dist)
+            || has_dx_dy
+        {
             ensure_coord_xy(&mut coord_xy)?;
         }
         // Pair mode: every rule an aggregate of an elementwise argument (or `n()`)

@@ -1015,7 +1015,7 @@ rl_nb_cross_shape <- function(step) {
       ".of" %in% syms) return(NULL)
   envs <- lapply(c(list(step$within), lapply(step$rules, `[[`, "quo")), rlang::quo_get_env)
   if (!all(vapply(envs, identical, NA, envs[[1]]))) return(NULL)
-  db <- dist_bound_key(we)
+  db <- dist_bound_key(we) %||% band_bound_key(we)
   db_info <- NULL
   if (!is.null(db)) {
     rcp <- rx_compile_memo(db$radius_expr)
@@ -1046,7 +1046,8 @@ rl_nb_cross_shape <- function(step) {
           }
         }
       }
-      db_info <- list(strict = isTRUE(db$strict),
+      db_info <- list(band_col = db$band_col,
+                      strict = isTRUE(db$strict),
                       excl_self = any(excl),
                       has_rest = length(rem) > 0L && is.null(cand_rest_expr),
                       cand_rest_expr = cand_rest_expr,
@@ -1107,8 +1108,10 @@ rl_prep_nb_cross <- function(step, state) {
   has_dist <- any(c(".dist", ".dx", ".dy") %in% names)
   if (has_dist && (is.null(sp) || !".x" %in% cols)) return(NULL)
   if (".dy" %in% names && (length(sp$dims) < 2L || !".y" %in% cols)) return(NULL)
-  use_bucket <- (".dist" %in% names) && !is.null(sh$db) &&
+  rad_scalar <- !is.null(sh$db) &&
     !any(sh$db$rad_cp$syms %in% cols) && !any(startsWith(sh$db$rad_cp$syms, "own_"))
+  use_band <- rad_scalar && !is.null(sh$db$band_col) && sh$db$band_col %in% cols
+  use_bucket <- use_band || (rad_scalar && is.null(sh$db$band_col) && (".dist" %in% names))
   use_cand_rest <- use_bucket && !is.null(sh$db$cand_rest_expr)
   exprs <- sh$exprs
   comp <- sh$comp
@@ -1160,6 +1163,7 @@ rl_prep_nb_cross <- function(step, state) {
                     fused_cols = fused_cols,
                     has_dist = has_dist, dims = dims, torus = torus, shift = shift,
                     dist_bucket = use_bucket,
+                    band_col = if (use_band) sh$db$band_col else "",
                     dist_strict = if (use_bucket) sh$db$strict else FALSE,
                     dist_excl_self = if (use_bucket) sh$db$excl_self else FALSE,
                     dist_cand_rest = use_cand_rest,

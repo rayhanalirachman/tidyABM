@@ -342,6 +342,37 @@ dist_bound_key <- function(expr) {
   NULL
 }
 
+#' Extract a 1-D band bound `abs(col - own_col) <= c` / `< c` from `within`
+#'
+#' Returns `list(band_col, radius_expr, strict, rest)` or `NULL`.
+#' @noRd
+band_bound_key <- function(expr) {
+  abs_col <- function(e) {
+    if (!is.call(e) || length(e) != 2L || !identical(e[[1]], as.name("abs"))) return(NULL)
+    inner <- e[[2]]
+    if (!is.call(inner) || length(inner) != 3L || !identical(inner[[1]], as.name("-"))) return(NULL)
+    if (!is.symbol(inner[[2]]) || !is.symbol(inner[[3]])) return(NULL)
+    a <- as.character(inner[[2]]); b <- as.character(inner[[3]])
+    if (startsWith(b, "own_") && identical(sub("^own_", "", b), a)) return(a)
+    if (startsWith(a, "own_") && identical(sub("^own_", "", a), b)) return(b)
+    NULL
+  }
+  parts <- and_conjuncts(expr)
+  for (i in seq_along(parts)) {
+    p <- parts[[i]]
+    if (!is.call(p) || length(p) != 3L || !is.symbol(p[[1]])) next
+    op <- as.character(p[[1]])
+    lhs <- p[[2]]; rhs <- p[[3]]
+    if (op %in% c("<=", "<") && !is.null(col <- abs_col(lhs))) {
+      return(list(band_col = col, radius_expr = rhs, strict = op == "<", rest = parts[-i]))
+    }
+    if (op %in% c(">=", ">") && !is.null(col <- abs_col(rhs))) {
+      return(list(band_col = col, radius_expr = lhs, strict = op == ">", rest = parts[-i]))
+    }
+  }
+  NULL
+}
+
 #' Spatial cell bucketing for `.dist <= r` / `.dist < r`
 #'
 #' Bins candidates into buckets of width `r` and only checks each focal agent

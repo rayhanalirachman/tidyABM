@@ -1489,6 +1489,7 @@ struct CrossPlan {
     torus: Vec<bool>,
     shift: f64,
     dist_bucket: bool,
+    band_col: Option<SEXP>,
     dist_strict: bool,
     dist_excl_self: bool,
     dist_cand_rest: bool,
@@ -2348,6 +2349,13 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             Some(i) => chars(elt(x, i))?.to_vec(),
             None => Vec::new(),
         };
+        let band_col = match find_str(x, b"band_col")? {
+            Some(i) => chars(elt(x, i))?
+                .first()
+                .copied()
+                .filter(|&c| !bytes(c).is_empty()),
+            None => None,
+        };
         Some(CrossPlan {
             fns,
             narm,
@@ -2361,6 +2369,7 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             torus,
             shift,
             dist_bucket: flag(b"dist_bucket")?,
+            band_col,
             dist_strict: flag(b"dist_strict")?,
             dist_excl_self: flag(b"dist_excl_self")?,
             dist_cand_rest: flag(b"dist_cand_rest")?,

@@ -130,8 +130,10 @@ abm_run(
 
   Each worker is forked with
   [`parallel::mclapply()`](https://rdrr.io/r/parallel/mclapply.html) and
-  holds its own memory. Windows cannot fork: there the runs go to a pool
-  of R sessions started for the sweep
+  holds its own memory. On Unix, the first run stays in this session to
+  time whether forking pays; short sweeps finish on one core. Windows
+  cannot fork: there the runs go to a pool of R sessions started for the
+  sweep
   ([`parallel::makePSOCKcluster()`](https://rdrr.io/r/parallel/makeCluster.html)),
   each with the caller's attached packages, `tidyABM` options and global
   workspace, which costs a second or two to start.

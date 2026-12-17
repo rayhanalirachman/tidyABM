@@ -40,11 +40,37 @@
   give one result alone and another within a sweep. Such a model gives
   different numbers for the same seed than before (with
   `options(tidyABM.rng = "r")` it does not).
+- Faster: `abm_match(pair = "nearest")` (1-D/2-D spatial index and
+  low-memory `cost =`), `abm_match(pair = "one_of", weight =)`
+  (including tied weights under the default `fast` generator, keeping
+  row order; `options(tidyABM.rng = "r")` still matches R’s tie order),
+  and radius
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md)
+  (parallelised for large populations).
+- Faster: `for` loops ([`break`](https://rdrr.io/r/base/Control.html),
+  [`next`](https://rdrr.io/r/base/Control.html)), local helper functions
+  and random draws inside helpers, two-key `order(x, y)`, `c(x, y)` on
+  non-literals, and list-valued globals (`g[[1]]`, `g$f`,
+  `g ~ list(...)`) now run in Rust. A model that draws in a newly
+  compiled helper or list-global step gives different numbers for the
+  same seed than before (with `options(tidyABM.rng = "r")` it does not).
+- Faster: steps with more than one group where a column exists in only
+  some of them (`.by` rules) or is integer in one and double in another,
+  [`rnorm()`](https://rdrr.io/r/stats/Normal.html)/[`runif()`](https://rdrr.io/r/stats/Uniform.html)
+  with a parameter per agent, and a model’s own helper called inside
+  [`if_else()`](https://dplyr.tidyverse.org/reference/if_else.html) now
+  run in Rust. A model that draws in such a step gives different numbers
+  for the same seed than before (with `options(tidyABM.rng = "r")` it
+  does not).
 - Faster: rules evaluated per pair or per `.by` group, rules with
   [`{ }`](https://rdrr.io/r/base/Paren.html) blocks,
   [`pmin()`](https://rdrr.io/r/base/Extremes.html)/[`pmax()`](https://rdrr.io/r/base/Extremes.html)
   of columns with missing values, vector-valued globals, and sweeps of
   many short runs (compiled measures are kept between runs).
+- Faster: a model’s own helper functions, such as
+  `gini <- function(x) ...`, are compiled when they are written with
+  functions the engine knows. One that draws, reads a variable from
+  outside itself or takes `...` is evaluated by R, as before.
 - Faster: births that attach to the network, deaths that drop edges,
   network matches,
   [`any()`](https://rdrr.io/r/base/any.html)/[`all()`](https://rdrr.io/r/base/all.html)

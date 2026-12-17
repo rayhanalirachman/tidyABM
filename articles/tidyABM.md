@@ -829,10 +829,12 @@ statistical behaviour rather than by exact equality when you upgrade.
 
 By default
 [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
-keeps every agent of every tick, which is right for a fixed population
-and wrong for a growing one. A run that ends with fifty thousand agents
-has been keeping every one of them since the start. `record` says how
-much to keep:
+keeps every agent of every tick, which is right for a short run on a
+fixed population and expensive for a long run or a growing one: copying
+and stacking every tick’s population can cost more time and memory than
+the simulation itself. A run that ends with fifty thousand agents has
+been keeping every one of them since the start. `record` says how much
+to keep:
 
 ``` r
 

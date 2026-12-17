@@ -757,9 +757,11 @@ upgrade.</p>
 <h2 id="how-much-to-record">How much to record<a class="anchor" aria-label="anchor" href="#how-much-to-record"></a>
 </h2>
 <p>By default <code><a href="../reference/abm_run.html">abm_run()</a></code> keeps every agent of every tick,
-which is right for a fixed population and wrong for a growing one. A run
-that ends with fifty thousand agents has been keeping every one of them
-since the start. <code>record</code> says how much to keep:</p>
+which is right for a short run on a fixed population and expensive for a
+long run or a growing one: copying and stacking every tick’s population
+can cost more time and memory than the simulation itself. A run that
+ends with fifty thousand agents has been keeping every one of them since
+the start. <code>record</code> says how much to keep:</p>
 <div class="sourceCode" id="cb32"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">sizes</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span></span>
 <span>  all      <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/abm_run.html">abm_run</a></span><span class="op">(</span><span class="va">economy</span>, <span class="va">go</span>, ticks <span class="op">=</span> <span class="fl">20</span>, record <span class="op">=</span> <span class="st">"all"</span><span class="op">)</span><span class="op">$</span><span class="va">agents</span><span class="op">)</span>,</span>

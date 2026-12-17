@@ -82,7 +82,7 @@ The default `record = "all"` stores every agent at every tick. Prefer:
 
 - **Networks**: use `abm_network(type = "regular")`, `"poisson"`, `"small_world"`, `"scale_free"`, `"complete"`, or `"manual"` (not deprecated `type = "random"`).
 - **Pairwise state**: use `abm_relation()` + `abm_link()` / `abm_unlink()` instead of list columns of IDs.
-- **Custom R helpers**: keep expressions vectorised and native where possible. If a custom R function is unavoidable after a match, copy `partner_*` columns natively inside `abm_match()` and call the R helper once outside it with `when =`.
+- **No unnecessary custom R functions**: write model logic directly inside `abm_go()` using native steps (`abm_rules()`, `abm_global()`, `abm_match()`, `abm_neighbours()`, `abm_tell()`, `abm_link()`) instead of custom R helper functions whenever possible. Reserve custom R helpers only for complex routines (e.g. matrix books or sequential market clearing) that cannot be expressed cleanly as native rules; if one is needed after a match, copy `partner_*` columns natively inside `abm_match()` and call the R helper once outside it with `when =`.
 
 ```r
 abm_match(pair = "network", eligible = runif(n()) < active,

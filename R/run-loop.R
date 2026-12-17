@@ -1313,7 +1313,10 @@ rl_match_shape <- function(step) {
     return(NULL)
   }
   if (!step$pair %in% c("one_of", "nearest") && !is.null(step$among)) return(NULL)
-  if (!is.null(step$dot_by) && (step$pair != "opposite_group" || !is.null(step$role))) return(NULL)
+  if (!is.null(step$dot_by) &&
+      (!step$pair %in% c("opposite_group", "random", "one_of") || !is.null(step$role))) {
+    return(NULL)
+  }
   by <- if (step$pair == "opposite_group") {
     if (is.null(step$by)) return(NULL)
     e <- rlang::quo_get_expr(step$by)
@@ -1369,6 +1372,10 @@ rl_match_shape <- function(step) {
       if (is_rx_no(cp) || any(c(rx_draw_heads, "n") %in% cp$heads)) return(NULL)
       among_pair_cp <- cp
     }
+  }
+  if (!is.null(step$dot_by) && step$pair == "one_of" &&
+      (has_weight || !is.null(among_pair_cp) || !is.null(among_eq_col))) {
+    return(NULL)
   }
   conds <- c(Filter(Negate(is.null), list(eligible = step$eligible,
                                           among = if (is.null(among_pair_cp) && is.null(among_eq_col)) step$among)),
@@ -1706,6 +1713,7 @@ rl_prep_match <- function(step, state) {
         rlang::is_symbol(rlang::quo_get_expr(step$among))) {
       rh <- resolve_relation_name(rlang::as_string(rlang::quo_get_expr(step$among)), state$relations)
       if (!is.null(rh) && is.null(rh$col)) {
+        if (!is.null(sh$dot_by)) return(NULL)
         among_rel <- rh$rel
         among_back <- isTRUE(rh$back)
         ai <- match("among", names(conds))

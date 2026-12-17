@@ -1502,3 +1502,20 @@ test_that("multi-group exec_by and checks/until narrow to relevant groups", {
                        checks = list(ok = ~sum(rev, na.rm = TRUE) > 0),
                        until = ~sum(rev, na.rm = TRUE) > 500)
 })
+
+test_that("abm_match(random/one_of, .by = ) runs natively in Rust and agrees with R", {
+  m <- abm_setup(
+    agents = abm_agents(
+      n = 80,
+      grp = ~c(NA_integer_, rep(1:10, length.out = n - 1L)),
+      ok = ~seq_len(n) %% 5 != 0,
+      cand = ~seq_len(n) %% 3 != 0,
+      got = 0L
+    ),
+    seed = 9
+  )
+  go_rand <- abm_go(abm_match(pair = "random", .by = grp, eligible = ok, abm_rules(got ~ .partner)))
+  go_one  <- abm_go(abm_match(pair = "one_of", .by = grp, eligible = ok, among = cand, abm_rules(got ~ .partner)))
+  expect_engines_agree(m, go_rand, ticks = 3, seed = 9)
+  expect_engines_agree(m, go_one, ticks = 3, seed = 9)
+})

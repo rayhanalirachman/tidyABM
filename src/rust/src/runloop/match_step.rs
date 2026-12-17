@@ -1495,32 +1495,186 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                 g.extend((1..=a.len() as i32).map(|k| k + off));
             }
         };
+    type ByParts = (Vec<usize>, Vec<(usize, usize)>);
+    let dot_by_parts = |key: &Vals| -> Option<ByParts> {
+        match key {
+            Vals::Int(v) | Vals::Lgl(v) => {
+                let mut rows: Vec<(i32, usize)> = v
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &k)| k != NA_INT)
+                    .map(|(i, &k)| (k, i))
+                    .collect();
+                rows.sort_by_key(|&(k, _)| k);
+                let mut order = Vec::with_capacity(rows.len());
+                let mut runs = Vec::new();
+                let mut i = 0;
+                while i < rows.len() {
+                    let k = rows[i].0;
+                    let s = i;
+                    while i < rows.len() && rows[i].0 == k {
+                        order.push(rows[i].1);
+                        i += 1;
+                    }
+                    runs.push((s, i));
+                }
+                Some((order, runs))
+            }
+            Vals::Dbl(v) => {
+                let mut rows: Vec<(f64, usize)> = v
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &k)| !k.is_nan())
+                    .map(|(i, &k)| (k, i))
+                    .collect();
+                rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut order = Vec::with_capacity(rows.len());
+                let mut runs = Vec::new();
+                let mut i = 0;
+                while i < rows.len() {
+                    let k = rows[i].0;
+                    let s = i;
+                    while i < rows.len() && rows[i].0 == k {
+                        order.push(rows[i].1);
+                        i += 1;
+                    }
+                    runs.push((s, i));
+                }
+                Some((order, runs))
+            }
+            Vals::Str(_) => None,
+        }
+    };
     let res: savvy::Result<Option<()>> = crate::rng::with_rng(|r| {
         match mt.pair {
             1 => {
-                let mut p = pool.into_owned();
-                shuffle(r, &mut p)?;
                 let size = mt.size_n;
-                let full = p.len() / size;
-                p.truncate(full * size);
-                if size == 2 {
-                    let code = match &role_c {
-                        None => None,
-                        Some(rc) => {
-                            let pairs = p.chunks_exact(2).map(|c| (c[0], c[1]));
-                            Some(role_codes(r, rc, pairs, p.len() / 2, &row_of)?)
-                        }
+                if let Some(key) = &dot_by {
+                    if role_c.is_some() {
+                        return Ok(None);
+                    }
+                    let Some((order, runs)) = dot_by_parts(key) else {
+                        return Ok(None);
                     };
-                    let e = emit_pairs(&p, code.as_deref().map(|c| (c, &mt.roles[..])), &row_of);
-                    (out_id, out_partner, out_gid, out_role, direct, agent_role) =
-                        (e.id, e.partner, e.gid, e.role, e.direct, e.agent_role);
+                    let mut p: Vec<i32> = Vec::new();
+                    let mut off = 0i32;
+                    for (s, e) in runs {
+                        p.clear();
+                        for &row in &order[s..e] {
+                            if elig[row] {
+                                p.push(ids[row]);
+                            }
+                        }
+                        if p.len() < size {
+                            continue;
+                        }
+                        shuffle(r, &mut p)?;
+                        let full = p.len() / size;
+                        p.truncate(full * size);
+                        if size == 2 {
+                            let half = p.len() / 2;
+                            let mut a = Vec::with_capacity(half);
+                            let mut b = Vec::with_capacity(half);
+                            for ch in p.chunks_exact(2) {
+                                a.push(ch[0]);
+                                b.push(ch[1]);
+                            }
+                            pair2(&a, &b, off, &mut out_id, &mut out_partner, &mut out_gid);
+                            off += half as i32;
+                        } else {
+                            out_partner.extend(std::iter::repeat(NA_INT).take(p.len()));
+                            out_gid.extend((0..p.len()).map(|i| off + (i / size) as i32 + 1));
+                            out_id.extend_from_slice(&p);
+                            off += full as i32;
+                        }
+                    }
                 } else {
-                    out_partner = vec![NA_INT; p.len()];
-                    out_gid = (0..p.len()).map(|i| (i / size) as i32 + 1).collect();
-                    out_id = p;
+                    let mut p = pool.into_owned();
+                    shuffle(r, &mut p)?;
+                    let full = p.len() / size;
+                    p.truncate(full * size);
+                    if size == 2 {
+                        let code = match &role_c {
+                            None => None,
+                            Some(rc) => {
+                                let pairs = p.chunks_exact(2).map(|c| (c[0], c[1]));
+                                Some(role_codes(r, rc, pairs, p.len() / 2, &row_of)?)
+                            }
+                        };
+                        let e =
+                            emit_pairs(&p, code.as_deref().map(|c| (c, &mt.roles[..])), &row_of);
+                        (out_id, out_partner, out_gid, out_role, direct, agent_role) =
+                            (e.id, e.partner, e.gid, e.role, e.direct, e.agent_role);
+                    } else {
+                        out_partner = vec![NA_INT; p.len()];
+                        out_gid = (0..p.len()).map(|i| (i / size) as i32 + 1).collect();
+                        out_id = p;
+                    }
                 }
             }
             2 => {
+                if let Some(key) = &dot_by {
+                    if weight_vals.is_some() || rel_cands.is_some() || role_c.is_some() {
+                        return Ok(None);
+                    }
+                    let Some((order, runs)) = dot_by_parts(key) else {
+                        return Ok(None);
+                    };
+                    let mut pool_p: Vec<i32> = Vec::new();
+                    let mut cands_p: Vec<i32> = Vec::new();
+                    let mut draw_p: Vec<i32> = Vec::new();
+                    let mut clash: Vec<usize> = Vec::new();
+                    for (s, e) in runs {
+                        pool_p.clear();
+                        cands_p.clear();
+                        for &row in &order[s..e] {
+                            if elig[row] {
+                                pool_p.push(ids[row]);
+                            }
+                            if among[row] {
+                                cands_p.push(ids[row]);
+                            }
+                        }
+                        if cands_p.len() <= 1 {
+                            pool_p.retain(|x| !cands_p.contains(x));
+                        }
+                        if pool_p.is_empty() || cands_p.is_empty() {
+                            continue;
+                        }
+                        let dn = cands_p.len() as f64;
+                        draw_p.clear();
+                        for _ in 0..pool_p.len() {
+                            let k = tidyabm_core::sample::RDraws::unif_index(r, dn) as usize;
+                            draw_p.push(cands_p[k]);
+                        }
+                        clash.clear();
+                        for (j, (&d, &q)) in draw_p.iter().zip(&pool_p).enumerate() {
+                            if d == q {
+                                clash.push(j);
+                            }
+                        }
+                        while !clash.is_empty() {
+                            let mut next_clash = 0usize;
+                            for i in 0..clash.len() {
+                                let j = clash[i];
+                                let k = tidyabm_core::sample::RDraws::unif_index(r, dn) as usize;
+                                draw_p[j] = cands_p[k];
+                                if draw_p[j] == pool_p[j] {
+                                    clash[next_clash] = j;
+                                    next_clash += 1;
+                                }
+                            }
+                            clash.truncate(next_clash);
+                        }
+                        out_id.extend_from_slice(&pool_p);
+                        out_partner.extend_from_slice(&draw_p);
+                    }
+                    if !out_id.is_empty() {
+                        out_gid = (1..=out_id.len() as i32).collect();
+                        direct = chooser_rows(&row_of, &out_id, &out_partner);
+                    }
+                    return Ok(Some(()));
+                }
                 // Draw 1 candidate with distinct positive weights (descending CDF,
                 // matching R's `sample.int(k, 1L, prob = wi)`). Returns `None` on
                 // tied positive weights so R's Shell-sort tie order is used.

@@ -1446,6 +1446,8 @@ struct MatchPlan {
     among_rel: Option<(SEXP, bool)>,
     /// `pair = "nearest"` with `cost =` reading relation columns
     cost_rels: Vec<SeqRel>,
+    /// an elementwise `cost =`: the same pair by pair as over all pairs at once
+    cost_ew: bool,
     /// `pair = "one_of"` with candidate-only `weight =`
     has_weight: bool,
     /// `pair = "nearest"` with continuous-space torus distance
@@ -2032,6 +2034,7 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             roles: chars(field(x, b"roles")?)?,
             among_rel,
             cost_rels,
+            cost_ew: flag_opt(b"cost_ew")?,
             has_weight: flag_opt(b"has_weight")?,
             use_torus: flag_opt(b"use_torus")?,
             dims,

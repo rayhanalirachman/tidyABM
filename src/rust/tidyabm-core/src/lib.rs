@@ -8,6 +8,7 @@ pub mod calls;
 pub mod expr;
 pub mod fused;
 pub mod more;
+pub mod nearest;
 pub mod neighbours;
 pub mod reduce;
 pub mod sample;

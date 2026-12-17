@@ -25,6 +25,11 @@
   one set of parameters could give one result alone and another within a sweep.
   Such a model gives different numbers for the same seed than before (with
   `options(tidyABM.rng = "r")` it does not).
+* Faster: `abm_match(pair = "nearest")` (1-D/2-D spatial index and low-memory
+  `cost =`), `abm_match(pair = "one_of", weight =)` (including tied weights under
+  the default `fast` generator, keeping row order; `options(tidyABM.rng = "r")`
+  still matches R's tie order), and radius `abm_neighbours()` (parallelised for
+  large populations).
 * Faster: `for` loops (`break`, `next`), local helper functions inside helpers,
   `c(x, y)` on non-literals, and list-valued globals (`g[[1]]`, `g$f`,
   `g ~ list(...)`) now run in Rust. A model that draws in a list-global step

@@ -1526,7 +1526,8 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                 // tied positive weights so R's Shell-sort tie order is used.
                 let sample_one_w = |r: &mut crate::rng::RRng,
                                     cands: &[usize],
-                                    ws: &[f64]|
+                                    ws: &[f64],
+                                    drawn: Option<f64>|
                  -> Option<Option<usize>> {
                     let mut total = 0.0f64;
                     let mut pos: Vec<(f64, usize)> = Vec::new();
@@ -1541,10 +1542,10 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                         return Some(None);
                     }
                     pos.sort_by(|a, b| b.0.total_cmp(&a.0));
-                    if pos.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                    if !r.is_fast() && pos.windows(2).any(|pair| pair[0].0 == pair[1].0) {
                         return None;
                     }
-                    let u = tidyabm_core::sample::RDraws::unif(r);
+                    let u = drawn.unwrap_or_else(|| tidyabm_core::sample::RDraws::unif(r));
                     let mut cs = 0.0f64;
                     let mut pick = pos[pos.len() - 1].1;
                     for &(w, c) in &pos {
@@ -1571,7 +1572,26 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                     let mut pk = Vec::with_capacity(pool.len());
                     let mut dk = Vec::with_capacity(pool.len());
                     let mut cand_buf: Vec<usize> = Vec::new();
+                    let shared = if rel_cands.is_none() {
+                        tidyabm_core::sample::SharedWeights::new(&all_cands, ws, r.is_fast())
+                    } else {
+                        None
+                    };
                     for &pid in pool.iter() {
+                        let mut drawn = None;
+                        if let Some(sw) = &shared {
+                            let me = row_of.get(pid).ok_or_else(|| bad("a chooser's row"))?;
+                            if !sw.any(me) {
+                                continue;
+                            }
+                            let u = tidyabm_core::sample::RDraws::unif(r);
+                            if let Some(cr) = sw.pick(me, u) {
+                                pk.push(pid);
+                                dk.push(ids[cr]);
+                                continue;
+                            }
+                            drawn = Some(u);
+                        }
                         let cands: &[usize] = if let Some(ref rc_map) = rel_cands {
                             match rc_map.get(&pid) {
                                 Some(v) if !v.is_empty() => v.as_slice(),
@@ -1585,7 +1605,7 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                             }
                             cand_buf.as_slice()
                         };
-                        match sample_one_w(r, cands, ws) {
+                        match sample_one_w(r, cands, ws, drawn) {
                             None => return Ok(None),
                             Some(None) => continue,
                             Some(Some(cr)) => {
@@ -1754,98 +1774,21 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                 {
                     return Ok(None);
                 }
-                if coords.len() == 1 {
-                    let x0 = &coords[0];
-                    let tx = mt.use_torus && mt.torus.first().copied().unwrap_or(false);
-                    let lx = mt.dims.first().copied().unwrap_or(0.0);
-                    for &s in &subs {
-                        let sid = ids[s];
-                        let sx = x0[s];
-                        let mut best_d = f64::INFINITY;
-                        let mut best_c = usize::MAX;
-                        for &c in &cands {
-                            if sid == ids[c] {
-                                continue;
-                            }
-                            let mut dx = (sx - x0[c]).abs();
-                            if tx {
-                                dx = dx.min(lx - dx);
-                            }
-                            let d = dx * dx;
-                            if d < best_d {
-                                best_d = d;
-                                best_c = c;
-                            }
-                        }
-                        if best_c != usize::MAX && best_d.is_finite() {
-                            out_id.push(sid);
-                            out_partner.push(ids[best_c]);
-                            out_cost.push(best_d.max(0.0).sqrt());
-                        }
-                    }
-                } else if coords.len() == 2 {
-                    let (x0, y0) = (&coords[0], &coords[1]);
-                    let tx = mt.use_torus && mt.torus.first().copied().unwrap_or(false);
-                    let ty = mt.use_torus && mt.torus.get(1).copied().unwrap_or(false);
-                    let lx = mt.dims.first().copied().unwrap_or(0.0);
-                    let ly = mt.dims.get(1).copied().unwrap_or(0.0);
-                    for &s in &subs {
-                        let sid = ids[s];
-                        let (sx, sy) = (x0[s], y0[s]);
-                        let mut best_d = f64::INFINITY;
-                        let mut best_c = usize::MAX;
-                        for &c in &cands {
-                            if sid == ids[c] {
-                                continue;
-                            }
-                            let mut dx = (sx - x0[c]).abs();
-                            if tx {
-                                dx = dx.min(lx - dx);
-                            }
-                            let mut dy = (sy - y0[c]).abs();
-                            if ty {
-                                dy = dy.min(ly - dy);
-                            }
-                            let d = dx * dx + dy * dy;
-                            if d < best_d {
-                                best_d = d;
-                                best_c = c;
-                            }
-                        }
-                        if best_c != usize::MAX && best_d.is_finite() {
-                            out_id.push(sid);
-                            out_partner.push(ids[best_c]);
-                            out_cost.push(best_d.max(0.0).sqrt());
-                        }
-                    }
-                } else {
-                    for &s in &subs {
-                        let mut best: Option<(f64, usize)> = None;
-                        for &c in &cands {
-                            let d = if ids[s] == ids[c] {
-                                f64::INFINITY
-                            } else {
-                                let mut acc = 0.0f64;
-                                for (k, xk) in coords.iter().enumerate() {
-                                    let mut dk = (xk[s] - xk[c]).abs();
-                                    if mt.use_torus && mt.torus.get(k).copied().unwrap_or(false) {
-                                        dk = dk.min(mt.dims[k] - dk);
-                                    }
-                                    acc += dk * dk;
-                                }
-                                acc
-                            };
-                            if best.map_or(true, |(m, _)| d < m) {
-                                best = Some((d, c));
-                            }
-                        }
-                        if let Some((m, c)) = best {
-                            if m.is_finite() {
-                                out_id.push(ids[s]);
-                                out_partner.push(ids[c]);
-                                out_cost.push(m.max(0.0).sqrt());
-                            }
-                        }
+                let axes: Vec<tidyabm_core::nearest::Axis> = coords
+                    .iter()
+                    .enumerate()
+                    .map(|(k, x)| tidyabm_core::nearest::Axis {
+                        x,
+                        wrap: (mt.use_torus && mt.torus.get(k).copied().unwrap_or(false))
+                            .then(|| mt.dims[k]),
+                    })
+                    .collect();
+                let found = tidyabm_core::nearest::nearest(&axes, &subs, &cands);
+                for (&s, f) in subs.iter().zip(found) {
+                    if let Some((c, d)) = f {
+                        out_id.push(ids[s]);
+                        out_partner.push(ids[c]);
+                        out_cost.push(d.sqrt());
                     }
                 }
                 out_gid = (1..=out_id.len() as i32).collect();
@@ -1859,153 +1802,163 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                 if subs.is_empty() || cands.is_empty() {
                     return Ok(Some(()));
                 }
-                let ns = subs.len();
                 let nc = cands.len();
-                let nv = ns * nc;
-                // the pairs' rows, chooser by chooser, for the inputs that need them
-                let wants = |kinds: &[i32]| cost_cols.iter().any(|(vk, _, _)| kinds.contains(vk));
-                let mut si = Vec::new();
-                if wants(&[1, 2, 3]) {
-                    si.reserve(nv);
-                    subs.iter().for_each(|&s| si.resize(si.len() + nc, s));
-                }
-                let mut ci = Vec::new();
-                if wants(&[0, 3]) {
-                    ci.reserve(nv);
-                    subs.iter().for_each(|_| ci.extend_from_slice(&cands));
-                }
-                let mut sub_pos: Option<Vec<u32>> = None;
-                let mut cand_pos: Option<Vec<u32>> = None;
-                if cost_cols.iter().any(|(vk, _, _)| *vk == 4) {
-                    let mut sp = vec![NO_ROW; n];
-                    for (i, &s) in subs.iter().enumerate() {
-                        sp[s] = i as u32;
+                let mut picked: Vec<(i32, i32, f64)> = Vec::with_capacity(subs.len());
+                // an elementwise cost some choosers at a time: the pairs of all of them
+                // at once can be more than memory holds (a relation is spread over them all)
+                let some = if mt.cost_ew && !cost_cols.iter().any(|(vk, _, _)| *vk == 4) {
+                    (8192 / nc).max(1)
+                } else {
+                    subs.len()
+                };
+                for subs in subs.chunks(some) {
+                    let nv = subs.len() * nc;
+                    // the pairs' rows, chooser by chooser, for the inputs that need them
+                    let wants =
+                        |kinds: &[i32]| cost_cols.iter().any(|(vk, _, _)| kinds.contains(vk));
+                    let mut si = Vec::new();
+                    if wants(&[1, 2, 3]) {
+                        si.reserve(nv);
+                        subs.iter().for_each(|&s| si.resize(si.len() + nc, s));
                     }
-                    let mut cp = vec![NO_ROW; n];
-                    for (j, &c) in cands.iter().enumerate() {
-                        cp[c] = j as u32;
+                    let mut ci = Vec::new();
+                    if wants(&[0, 3]) {
+                        ci.reserve(nv);
+                        subs.iter().for_each(|_| ci.extend_from_slice(&cands));
                     }
-                    sub_pos = Some(sp);
-                    cand_pos = Some(cp);
-                }
-                let mut cins: Vec<Vals> = Vec::with_capacity(cost_cols.len() + cost_rest.len());
-                for (vk, v, rel) in &cost_cols {
-                    match vk {
-                        0 => cins.push(tidyabm_core::expr::take(
-                            v.as_ref().ok_or_else(|| bad("cost col"))?,
-                            &ci,
-                        )),
-                        1 => cins.push(tidyabm_core::expr::take(
-                            v.as_ref().ok_or_else(|| bad("cost own col"))?,
-                            &si,
-                        )),
-                        2 => cins.push(Vals::Int(std::borrow::Cow::Owned(
-                            si.iter().map(|&s| ids[s]).collect(),
-                        ))),
-                        3 => {
-                            let (cx, cy) = cost_xy.as_ref().ok_or_else(|| bad("cost xy"))?;
-                            let dv: Vec<f64> = si
-                                .iter()
-                                .zip(&ci)
-                                .map(|(&s, &c)| {
-                                    space_dist_pair(
-                                        cx[c],
-                                        cy.as_ref().map(|y| y[c]),
-                                        cx[s],
-                                        cy.as_ref().map(|y| y[s]),
-                                        &mt.dims,
-                                        &mt.torus,
-                                    )
-                                })
-                                .collect();
-                            cins.push(Vals::Dbl(std::borrow::Cow::Owned(dv)));
+                    let mut sub_pos: Option<Vec<u32>> = None;
+                    let mut cand_pos: Option<Vec<u32>> = None;
+                    if cost_cols.iter().any(|(vk, _, _)| *vk == 4) {
+                        let mut sp = vec![NO_ROW; n];
+                        for (i, &s) in subs.iter().enumerate() {
+                            sp[s] = i as u32;
                         }
-                        4 => {
-                            let rd = rel.as_ref().ok_or_else(|| bad("cost rel"))?;
-                            let sp = sub_pos.as_ref().ok_or_else(|| bad("sub_pos"))?;
-                            let cp = cand_pos.as_ref().ok_or_else(|| bad("cand_pos"))?;
-                            // SAFETY: reading R statics.
-                            let (na_real, na_str) =
-                                unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-                            let (from, to) = if rd.back {
-                                (&rd.et, &rd.ef)
-                            } else {
-                                (&rd.ef, &rd.et)
-                            };
-                            // ids in a row are looked up without a search (`NA` is out of range)
-                            let first = match row_of {
-                                IdIndex::Shift { min, .. } => Some(min),
-                                _ => None,
-                            };
-                            let place = |id: i32, at: &[u32]| {
-                                let p = match first {
-                                    Some(min) => at.get(id.wrapping_sub(min) as u32 as usize),
-                                    None => row_of.get(id).map(|s| &at[s]),
-                                };
-                                p.copied().filter(|&p| p != NO_ROW)
-                            };
-                            // the last tie of a pair stands
-                            macro_rules! fill {
-                                ($ty:ident, $init:expr, $val:expr) => {{
-                                    let mut out = vec![$init; nv];
-                                    for (r, (&f, &t)) in from.iter().zip(to.iter()).enumerate() {
-                                        let Some(s_i) = place(f, sp) else { continue };
-                                        let Some(c_i) = place(t, cp) else { continue };
-                                        out[s_i as usize * nc + c_i as usize] = $val(r);
-                                    }
-                                    Vals::$ty(std::borrow::Cow::Owned(out))
-                                }};
+                        let mut cp = vec![NO_ROW; n];
+                        for (j, &c) in cands.iter().enumerate() {
+                            cp[c] = j as u32;
+                        }
+                        sub_pos = Some(sp);
+                        cand_pos = Some(cp);
+                    }
+                    let mut cins: Vec<Vals> = Vec::with_capacity(cost_cols.len() + cost_rest.len());
+                    for (vk, v, rel) in &cost_cols {
+                        match vk {
+                            0 => cins.push(tidyabm_core::expr::take(
+                                v.as_ref().ok_or_else(|| bad("cost col"))?,
+                                &ci,
+                            )),
+                            1 => cins.push(tidyabm_core::expr::take(
+                                v.as_ref().ok_or_else(|| bad("cost own col"))?,
+                                &si,
+                            )),
+                            2 => cins.push(Vals::Int(std::borrow::Cow::Owned(
+                                si.iter().map(|&s| ids[s]).collect(),
+                            ))),
+                            3 => {
+                                let (cx, cy) = cost_xy.as_ref().ok_or_else(|| bad("cost xy"))?;
+                                let dv: Vec<f64> = si
+                                    .iter()
+                                    .zip(&ci)
+                                    .map(|(&s, &c)| {
+                                        space_dist_pair(
+                                            cx[c],
+                                            cy.as_ref().map(|y| y[c]),
+                                            cx[s],
+                                            cy.as_ref().map(|y| y[s]),
+                                            &mt.dims,
+                                            &mt.torus,
+                                        )
+                                    })
+                                    .collect();
+                                cins.push(Vals::Dbl(std::borrow::Cow::Owned(dv)));
                             }
-                            let out_v = match &rd.val {
-                                None => fill!(Lgl, 0i32, |_| 1),
-                                Some(Vals::Dbl(x)) => fill!(Dbl, na_real, |r: usize| x[r]),
-                                Some(Vals::Int(x)) => fill!(Int, NA_INT, |r: usize| x[r]),
-                                Some(Vals::Lgl(x)) => fill!(Lgl, NA_INT, |r: usize| x[r]),
-                                Some(Vals::Str(x)) => fill!(Str, na_str, |r: usize| x[r]),
-                            };
-                            cins.push(out_v);
+                            4 => {
+                                let rd = rel.as_ref().ok_or_else(|| bad("cost rel"))?;
+                                let sp = sub_pos.as_ref().ok_or_else(|| bad("sub_pos"))?;
+                                let cp = cand_pos.as_ref().ok_or_else(|| bad("cand_pos"))?;
+                                // SAFETY: reading R statics.
+                                let (na_real, na_str) =
+                                    unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
+                                let (from, to) = if rd.back {
+                                    (&rd.et, &rd.ef)
+                                } else {
+                                    (&rd.ef, &rd.et)
+                                };
+                                // ids in a row are looked up without a search (`NA` is out of range)
+                                let first = match row_of {
+                                    IdIndex::Shift { min, .. } => Some(min),
+                                    _ => None,
+                                };
+                                let place = |id: i32, at: &[u32]| {
+                                    let p = match first {
+                                        Some(min) => at.get(id.wrapping_sub(min) as u32 as usize),
+                                        None => row_of.get(id).map(|s| &at[s]),
+                                    };
+                                    p.copied().filter(|&p| p != NO_ROW)
+                                };
+                                // the last tie of a pair stands
+                                macro_rules! fill {
+                                    ($ty:ident, $init:expr, $val:expr) => {{
+                                        let mut out = vec![$init; nv];
+                                        for (r, (&f, &t)) in from.iter().zip(to.iter()).enumerate()
+                                        {
+                                            let Some(s_i) = place(f, sp) else { continue };
+                                            let Some(c_i) = place(t, cp) else { continue };
+                                            out[s_i as usize * nc + c_i as usize] = $val(r);
+                                        }
+                                        Vals::$ty(std::borrow::Cow::Owned(out))
+                                    }};
+                                }
+                                let out_v = match &rd.val {
+                                    None => fill!(Lgl, 0i32, |_| 1),
+                                    Some(Vals::Dbl(x)) => fill!(Dbl, na_real, |r: usize| x[r]),
+                                    Some(Vals::Int(x)) => fill!(Int, NA_INT, |r: usize| x[r]),
+                                    Some(Vals::Lgl(x)) => fill!(Lgl, NA_INT, |r: usize| x[r]),
+                                    Some(Vals::Str(x)) => fill!(Str, na_str, |r: usize| x[r]),
+                                };
+                                cins.push(out_v);
+                            }
+                            _ => return Err(bad("cost input kind")),
                         }
-                        _ => return Err(bad("cost input kind")),
                     }
-                }
-                cins.extend(cost_rest.iter().cloned());
-                let mut ev = expr::Evaluator::new(Some(r));
-                // SAFETY: the cost program is kept alive by the plan's descriptor.
-                let prog = unsafe { &*cost_prog };
-                let val = match ev.eval(prog, 0, &cins, nv)? {
-                    Ok(v) => recycle(v, nv),
-                    Err(d) => {
-                        expr::note_decline(&d);
-                        return Ok(None);
-                    }
-                };
-                let mut costs: Vec<f64> = match val {
-                    Vals::Dbl(x) => x.into_owned(),
-                    Vals::Int(x) => x
-                        .iter()
-                        .map(|&v| if v == NA_INT { f64::NAN } else { f64::from(v) })
-                        .collect(),
-                    // R aborts `tidyABM_bad_cost` for logical / character
-                    Vals::Lgl(_) | Vals::Str(_) => return Ok(None),
-                };
-                let mut picked: Vec<(i32, i32, f64)> = Vec::with_capacity(ns);
-                for (row, &s) in costs.chunks_exact_mut(nc).zip(&subs) {
-                    // not itself (`cands` is in order)
-                    if let Ok(own) = cands.binary_search(&s) {
-                        row[own] = f64::NAN;
-                    }
-                    let (mut least, mut at) = (f64::INFINITY, usize::MAX);
-                    for (b, &v) in row.iter().enumerate() {
-                        if v < least {
-                            (least, at) = (v, b);
+                    cins.extend(cost_rest.iter().cloned());
+                    let mut ev = expr::Evaluator::new(Some(r));
+                    // SAFETY: the cost program is kept alive by the plan's descriptor.
+                    let prog = unsafe { &*cost_prog };
+                    let val = match ev.eval(prog, 0, &cins, nv)? {
+                        Ok(v) => recycle(v, nv),
+                        Err(d) => {
+                            expr::note_decline(&d);
+                            return Ok(None);
                         }
-                    }
-                    // nothing below `Inf`: the first that is not missing, if any
-                    let at = (at != usize::MAX)
-                        .then_some(at)
-                        .or_else(|| row.iter().position(|v| !v.is_nan()));
-                    if let Some(at) = at {
-                        picked.push((ids[s], ids[cands[at]], row[at]));
+                    };
+                    let mut costs: Vec<f64> = match val {
+                        Vals::Dbl(x) => x.into_owned(),
+                        Vals::Int(x) => x
+                            .iter()
+                            .map(|&v| if v == NA_INT { f64::NAN } else { f64::from(v) })
+                            .collect(),
+                        // R aborts `tidyABM_bad_cost` for logical / character
+                        Vals::Lgl(_) | Vals::Str(_) => return Ok(None),
+                    };
+                    for (row, &s) in costs.chunks_exact_mut(nc).zip(subs) {
+                        // not itself (`cands` is in order)
+                        if let Ok(own) = cands.binary_search(&s) {
+                            row[own] = f64::NAN;
+                        }
+                        let (mut least, mut at) = (f64::INFINITY, usize::MAX);
+                        for (b, &v) in row.iter().enumerate() {
+                            if v < least {
+                                (least, at) = (v, b);
+                            }
+                        }
+                        // nothing below `Inf`: the first that is not missing, if any
+                        let at = (at != usize::MAX)
+                            .then_some(at)
+                            .or_else(|| row.iter().position(|v| !v.is_nan()));
+                        if let Some(at) = at {
+                            picked.push((ids[s], ids[cands[at]], row[at]));
+                        }
                     }
                 }
                 picked.sort_by_key(|&(sid, _, _)| sid);

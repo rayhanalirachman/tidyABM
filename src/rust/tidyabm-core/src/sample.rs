@@ -95,6 +95,74 @@ pub fn check_sample(n: usize, size: usize, replace: bool) -> Result<(), String> 
     Ok(())
 }
 
+/// One weighted draw for each of many choosers from the same candidates, nobody
+/// drawing itself: what scanning the candidates in descending weight gives, found in
+/// the running sums of the weights.
+pub struct SharedWeights {
+    /// The positive weights, descending, with their rows.
+    ord: Vec<(f64, usize)>,
+    cum: Vec<f64>,
+    /// Each row's place in `ord`.
+    place: Vec<u32>,
+}
+
+impl SharedWeights {
+    /// `None` for tied weights (unless `allow_ties`, which keeps row order) or a sum that overflows.
+    pub fn new(cands: &[usize], ws: &[f64], allow_ties: bool) -> Option<Self> {
+        let mut ord: Vec<(f64, usize)> = cands
+            .iter()
+            .map(|&c| (ws[c], c))
+            .filter(|p| p.0 > 0.0)
+            .collect();
+        ord.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if !allow_ties && ord.windows(2).any(|p| p[0].0 == p[1].0) {
+            return None;
+        }
+        let mut sum = 0.0;
+        let cum: Vec<f64> = ord
+            .iter()
+            .map(|p| {
+                sum += p.0;
+                sum
+            })
+            .collect();
+        let mut place = vec![u32::MAX; ws.len()];
+        for (k, p) in ord.iter().enumerate() {
+            place[p.1] = k as u32;
+        }
+        sum.is_finite().then_some(Self { ord, cum, place })
+    }
+
+    /// Can row `me` draw anybody?
+    pub fn any(&self, me: usize) -> bool {
+        self.ord.len() > usize::from(self.place[me] != u32::MAX)
+    }
+
+    /// The row that the uniform `u` gives row `me`; `None` so near the edge between two
+    /// that rounding decides, and the scan has to.
+    pub fn pick(&self, me: usize, u: f64) -> Option<usize> {
+        let m = self.ord.len();
+        let sum = *self.cum.last()?;
+        let q = (self.place[me] as usize).min(m);
+        let own = if q < m { self.ord[q].0 } else { 0.0 };
+        let target = u * (sum - own);
+        let mut k = self.cum[..q].partition_point(|&c| c < target);
+        if k == q {
+            k = (q + 1).min(m);
+            k += self.cum[k..].partition_point(|&c| c - own < target);
+        }
+        let upto = |k: usize| self.cum[k] - if k > q { own } else { 0.0 };
+        let before = if k == q + 1 {
+            q.checked_sub(1)
+        } else {
+            k.checked_sub(1)
+        };
+        let tol = 8.0 * m as f64 * f64::EPSILON * sum;
+        (k < m && upto(k) - target > tol && before.map_or(true, |b| target - upto(b) > tol))
+            .then(|| self.ord[k].1)
+    }
+}
+
 /// Argument checks for weighted [`sample_int_prob`], returning the positive weight sum
 /// (accumulated via `sum_fn`) before any draw is made.
 pub fn check_sample_prob(
@@ -403,5 +471,54 @@ mod tests {
             sample_int_prob(&mut s, 3, 0, true, &[1.0, 2.0, 3.0]).unwrap(),
             Vec::<i32>::new()
         );
+    }
+
+    #[test]
+    fn shared_weights_draw_what_the_scan_draws() {
+        let mut v = 88172645463325252u64;
+        let mut unif = || {
+            v ^= v << 13;
+            v ^= v >> 7;
+            v ^= v << 17;
+            (v >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for case in 0..300 {
+            let n = 1 + case % 40;
+            let ws: Vec<f64> = (0..n)
+                .map(|i| {
+                    if i % 7 == 3 {
+                        0.0
+                    } else {
+                        unif().powi(1 + (case % 9) as i32)
+                    }
+                })
+                .collect();
+            let cands: Vec<usize> = (0..n).filter(|c| case % 3 == 0 || c % 2 == 0).collect();
+            let sw = SharedWeights::new(&cands, &ws, false).unwrap();
+            for me in 0..n {
+                let mut pos: Vec<(f64, usize)> = cands
+                    .iter()
+                    .filter(|&&c| c != me && ws[c] > 0.0)
+                    .map(|&c| (ws[c], c))
+                    .collect();
+                assert_eq!(sw.any(me), !pos.is_empty());
+                if pos.is_empty() {
+                    continue;
+                }
+                let total: f64 = cands.iter().filter(|&&c| c != me).map(|&c| ws[c]).sum();
+                pos.sort_by(|a, b| b.0.total_cmp(&a.0));
+                for _ in 0..50 {
+                    let u = unif();
+                    let mut cs = 0.0;
+                    let hit = pos.iter().find(|p| {
+                        cs += p.0 / total;
+                        u <= cs
+                    });
+                    if let Some(got) = sw.pick(me, u) {
+                        assert_eq!(got, hit.unwrap().1);
+                    }
+                }
+            }
+        }
     }
 }

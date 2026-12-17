@@ -1394,3 +1394,44 @@ test_that("single-pass per-group (.by) rules agree with R on singletons, NAs, wh
   )
   expect_engines_agree(m, go, ticks = 4, seed = 19)
 })
+
+test_that("Tahap 4: nearest, weighted one_of (including tied weights under fast), and radius neighbours", {
+  # 1-D and 2-D nearest match agree with R
+  m1 <- abm_setup(
+    agents = abm_agents(n = 30, val = ~seq_len(n) / 3, got = 0),
+    space = abm_space("continuous", dims = 10, torus = TRUE),
+    seed = 5
+  )
+  go_near <- abm_go(abm_match(pair = "nearest", abm_rules(got ~ partner_val)))
+  expect_engines_agree(m1, go_near, ticks = 2, seed = 5)
+
+  m2 <- abm_setup(
+    agents = abm_agents(n = 30, val = ~seq_len(n) / 3, got = 0),
+    space = abm_space("continuous", dims = c(10, 10), torus = FALSE),
+    seed = 6
+  )
+  expect_engines_agree(m2, go_near, ticks = 2, seed = 6)
+
+  # Tied weights in one_of run natively (0 declines) under fast RNG
+  withr::local_options(tidyABM.engine = "rust", tidyABM.rng = "fast")
+  mw <- abm_setup(agents = abm_agents(n = 40, w = ~rep(c(1, 2, 3, 4), 10), got = 0L), seed = 1)
+  go_w <- abm_go(abm_match(pair = "one_of", weight = w, abm_rules(got ~ partner_.id)))
+  rw <- abm_run(mw, go_w, ticks = 3, seed = 1, progress = FALSE)
+  expect_equal(loop_stats()[["declined"]], 0)
+  expect_true(all(rw$agents$got != rw$agents$.id))
+
+  # Radius neighbours: n = 0, 1, 2, torus/non-torus, radius > dim
+  for (tor in c(TRUE, FALSE)) {
+    for (n_ag in c(0L, 1L, 2L, 25L)) {
+      ms <- abm_setup(
+        agents = abm_agents(n = n_ag, v = ~seq_len(n) * 1.0, avg = 0, mdx = 0),
+        space = abm_space("continuous", dims = c(5, 5), torus = tor),
+        seed = 3
+      )
+      go_r <- abm_go(
+        abm_neighbours(within = .dist <= 8, avg ~ mean(v), mdx ~ mean(.dx), .default = 0)
+      )
+      expect_engines_agree(ms, go_r, ticks = 2, seed = 3)
+    }
+  }
+})

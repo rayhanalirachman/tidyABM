@@ -963,7 +963,6 @@ fn csr_block(fp: &tidyabm_core::expr::FastDblProg, inp: &CsrIn, blk: &mut CsrBlk
 /// The plain geometry of a cross step that the candidate scans read.
 #[derive(Clone, Copy)]
 struct Geo {
-    strict: bool,
     tx: bool,
     ty: bool,
     w: f64,
@@ -1096,7 +1095,6 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     // SAFETY: the program is kept alive by the plan's descriptor.
     let prog = unsafe { &*gp.prog };
     let geo = Geo {
-        strict: cp.dist_strict,
         tx: cp.torus.first().copied().unwrap_or(false),
         ty: cp.torus.get(1).copied().unwrap_or(false),
         w: cp.dims.first().copied().unwrap_or(0.0),
@@ -1116,7 +1114,8 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         row_spans: Vec<(isize, isize)>,
     }
     struct Buckets {
-        r: f64,
+        /// The largest squared distance whose root passes `within`.
+        lim: f64,
         nx_b: usize,
         ny_b: usize,
         is_2d: bool,
@@ -1377,8 +1376,9 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                                     ),
                                     None => None,
                                 };
-                                let nx_b = nx_f.min(256.0) as usize;
-                                let ny_b = if is_2d { ny_f.min(256.0) as usize } else { 1 };
+                                let most = (n as f64).sqrt().max(256.0);
+                                let nx_b = nx_f.min(most) as usize;
+                                let ny_b = if is_2d { ny_f.min(most) as usize } else { 1 };
                                 let bx_w = cp.dims[0] / nx_b as f64;
                                 let by_w = if is_2d { cp.dims[1] / ny_b as f64 } else { 1.0 };
                                 let b1d = |v: f64, w: f64, nb: usize| -> Option<usize> {
@@ -1421,11 +1421,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                                 let mut fill = start.clone();
                                 let mut cell_j = vec![0u32; total_items];
                                 let mut cell_x = vec![0.0f64; total_items];
-                                let mut cell_y = if is_2d {
-                                    vec![0.0f64; total_items]
-                                } else {
-                                    Vec::new()
-                                };
+                                let mut cell_y = vec![0.0f64; total_items];
                                 for (j, k) in bucket_of.iter().enumerate() {
                                     if let Some(k) = *k {
                                         let pos = fill[k];
@@ -1442,8 +1438,26 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                                         .as_ref()
                                         .map_or(true, |y| y.iter().all(|v| v.is_finite()));
                                 coord_xy = Some((cx, cy));
+                                let passes = |d2: f64| {
+                                    let d = d2.sqrt();
+                                    if cp.dist_strict {
+                                        d < r
+                                    } else {
+                                        d <= r
+                                    }
+                                };
+                                let mut lim = r * r;
+                                while lim < f64::MAX && passes(lim) {
+                                    lim = f64::from_bits(lim.to_bits() + 1);
+                                }
+                                while lim > 0.0 && !passes(lim) {
+                                    lim = f64::from_bits(lim.to_bits() - 1);
+                                }
+                                if !passes(lim) {
+                                    lim = -1.0;
+                                }
                                 spatial = SpatialIndex::Buckets(Buckets {
-                                    r,
+                                    lim,
                                     nx_b,
                                     ny_b,
                                     is_2d,
@@ -1500,6 +1514,48 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         }
     }
     #[inline(always)]
+    fn for_grid_row_spans(
+        g: &GridCsr,
+        geo: &Geo,
+        fx: isize,
+        fy: isize,
+        stride: usize,
+        mut f: impl FnMut(usize, usize, usize),
+    ) {
+        let w_i = g.w as isize;
+        let h_i = g.h as isize;
+        for &(dy, dx_max) in &g.row_spans {
+            let uy = if g.is_2d {
+                let vy = fy + dy;
+                if geo.ty {
+                    vy.rem_euclid(h_i) as usize
+                } else if vy >= 0 && vy < h_i {
+                    vy as usize
+                } else {
+                    continue;
+                }
+            } else {
+                0
+            };
+            let base = uy * stride;
+            let x_lo = fx - dx_max;
+            let x_hi = fx + dx_max;
+            if !geo.tx || (x_lo >= 0 && x_hi < w_i) {
+                let ux_lo = x_lo.max(0) as usize;
+                let ux_hi = x_hi.min(w_i - 1) as usize;
+                if ux_lo <= ux_hi {
+                    f(base, ux_lo, ux_hi + 1);
+                }
+            } else if x_lo < 0 {
+                f(base, 0, x_hi as usize + 1);
+                f(base, (x_lo + w_i) as usize, g.w);
+            } else {
+                f(base, x_lo as usize, g.w);
+                f(base, 0, (x_hi - w_i) as usize + 1);
+            }
+        }
+    }
+    #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn visit_spatial_i<F: FnMut(usize, f64)>(
         spatial: &SpatialIndex,
@@ -1521,71 +1577,15 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 let w_i = g.w as isize;
                 let h_i = g.h as isize;
                 if !need_d {
-                    for &(dy, dx_max) in &g.row_spans {
-                        let uy = if g.is_2d {
-                            let vy = fy + dy;
-                            if ty {
-                                vy.rem_euclid(h_i) as usize
-                            } else if vy >= 0 && vy < h_i {
-                                vy as usize
-                            } else {
-                                continue;
-                            }
-                        } else {
-                            0
-                        };
-                        let base = uy * g.w;
-                        let x_lo = fx - dx_max;
-                        let x_hi = fx + dx_max;
-                        if !tx || (x_lo >= 0 && x_hi < w_i) {
-                            let ux_lo = x_lo.max(0) as usize;
-                            let ux_hi = x_hi.min(w_i - 1) as usize;
-                            if ux_lo <= ux_hi {
-                                let s = g.cell_start[base + ux_lo] as usize;
-                                let e = g.cell_start[base + ux_hi + 1] as usize;
-                                for &ju in &g.cell_items[s..e] {
-                                    let j = ju as usize;
-                                    if !self_excl(excl_on, excl_ref, i, j) {
-                                        on_hit(j, 0.0);
-                                    }
-                                }
-                            }
-                        } else if x_lo < 0 {
-                            let s1 = g.cell_start[base] as usize;
-                            let e1 = g.cell_start[base + x_hi as usize + 1] as usize;
-                            for &ju in &g.cell_items[s1..e1] {
-                                let j = ju as usize;
-                                if !self_excl(excl_on, excl_ref, i, j) {
-                                    on_hit(j, 0.0);
-                                }
-                            }
-                            let s2 = g.cell_start[base + (x_lo + w_i) as usize] as usize;
-                            let e2 = g.cell_start[base + g.w] as usize;
-                            for &ju in &g.cell_items[s2..e2] {
-                                let j = ju as usize;
-                                if !self_excl(excl_on, excl_ref, i, j) {
-                                    on_hit(j, 0.0);
-                                }
-                            }
-                        } else {
-                            let s1 = g.cell_start[base + x_lo as usize] as usize;
-                            let e1 = g.cell_start[base + g.w] as usize;
-                            for &ju in &g.cell_items[s1..e1] {
-                                let j = ju as usize;
-                                if !self_excl(excl_on, excl_ref, i, j) {
-                                    on_hit(j, 0.0);
-                                }
-                            }
-                            let s2 = g.cell_start[base] as usize;
-                            let e2 = g.cell_start[base + (x_hi - w_i) as usize + 1] as usize;
-                            for &ju in &g.cell_items[s2..e2] {
-                                let j = ju as usize;
-                                if !self_excl(excl_on, excl_ref, i, j) {
-                                    on_hit(j, 0.0);
-                                }
+                    for_grid_row_spans(g, geo, fx, fy, g.w, |base, lo, hi| {
+                        let (s, e) = (g.cell_start[base + lo], g.cell_start[base + hi]);
+                        for &ju in &g.cell_items[s as usize..e as usize] {
+                            let j = ju as usize;
+                            if !self_excl(excl_on, excl_ref, i, j) {
+                                on_hit(j, 0.0);
                             }
                         }
-                    }
+                    });
                 } else {
                     for &(dx, dy, d) in &g.offsets {
                         let vx = fx + dx;
@@ -1623,107 +1623,76 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
             SpatialIndex::Buckets(b) => {
                 let Some((cx, cy)) = coord_xy else { return };
-                let valid = b.fbx[i].is_some() && (!b.is_2d || b.fby[i].is_some());
-                if !valid {
-                    return;
-                }
-                let bx0 = b.fbx[i].unwrap_or(0) as isize;
-                let nx_b = b.nx_b as isize;
-                let tx = geo.tx;
-                let mut bxs = [0usize; 3];
-                let mut nbx = 0;
-                for d in -1..=1 {
-                    let v = bx0 + d;
-                    let u = if tx {
-                        Some(v.rem_euclid(nx_b) as usize)
-                    } else if v >= 0 && v < nx_b {
-                        Some(v as usize)
+                let Some(bx) = b.fbx[i] else { return };
+                let (by, fy) = match (b.is_2d, cy) {
+                    (true, Some(cy)) => match b.fby[i] {
+                        Some(by) => (by, cy[i]),
+                        None => return,
+                    },
+                    _ => (0, 0.0),
+                };
+                let (fx, nx) = (cx[i], b.nx_b);
+                let ty = b.is_2d && geo.ty;
+                for dy in -1isize..=1 {
+                    let vy = by as isize + dy;
+                    let uy = if ty {
+                        vy.rem_euclid(b.ny_b as isize) as usize
+                    } else if vy >= 0 && vy < b.ny_b as isize {
+                        vy as usize
                     } else {
-                        None
+                        continue;
                     };
-                    if let Some(u) = u {
-                        bxs[nbx] = u;
-                        nbx += 1;
-                    }
-                }
-                let fx = cx[i];
-                let r = b.r;
-                let r2 = r * r;
-                let r2_hi = r2 * (1.0 + 1e-13);
-                let r2_lo = r2 * (1.0 - 1e-13);
-                if b.is_2d {
-                    let cy = cy.as_deref().expect("2d bucket y");
-                    let fy = cy[i];
-                    let by0 = b.fby[i].unwrap_or(0) as isize;
-                    let ny_b = b.ny_b as isize;
-                    let ty = geo.ty;
-                    let w_dim = geo.w;
-                    let h_dim = geo.h;
-                    for dy in -1..=1 {
-                        let vy = by0 + dy;
-                        let uy = if ty {
-                            Some(vy.rem_euclid(ny_b) as usize)
-                        } else if vy >= 0 && vy < ny_b {
-                            Some(vy as usize)
-                        } else {
-                            None
-                        };
-                        let Some(uy) = uy else { continue };
-                        for &ux in &bxs[..nbx] {
-                            let c = ux + uy * b.nx_b;
-                            let (s, e) = (b.start[c], b.start[c + 1]);
-                            for p in s..e {
+                    // three cells in a row are one run of candidates, two where x wraps
+                    let wrapped = match bx {
+                        0 if geo.tx => nx - 1..nx,
+                        _ if geo.tx && bx + 1 == nx => 0..1,
+                        _ => 0..0,
+                    };
+                    for c in [bx.saturating_sub(1)..(bx + 2).min(nx), wrapped] {
+                        let (s, e) = (b.start[uy * nx + c.start], b.start[uy * nx + c.end]);
+                        let mut at = s;
+                        // hits picked out without a branch, some at a time, then visited
+                        while at < e {
+                            let m = (e - at).min(64);
+                            let mut hits = [0u8; 64];
+                            let mut nh = 0;
+                            for (k, (&qx, &qy)) in b.cell_x[at..at + m]
+                                .iter()
+                                .zip(&b.cell_y[at..at + m])
+                                .enumerate()
+                            {
+                                hits[nh & 63] = k as u8;
+                                nh += usize::from(dist2(geo, ty, qx - fx, qy - fy) <= b.lim);
+                            }
+                            for &k in &hits[..nh] {
+                                let p = at + k as usize;
                                 let j = b.cell_j[p] as usize;
-                                if self_excl(excl_on, excl_ref, i, j) {
-                                    continue;
-                                }
-                                let mut dx = (b.cell_x[p] - fx).abs();
-                                if tx && !dx.is_nan() {
-                                    dx = dx.min(w_dim - dx);
-                                }
-                                let mut dyv = (b.cell_y[p] - fy).abs();
-                                if ty && !dyv.is_nan() {
-                                    dyv = dyv.min(h_dim - dyv);
-                                }
-                                let d2 = dx * dx + dyv * dyv;
-                                if d2 > r2_hi {
-                                    continue;
-                                }
-                                if d2 < r2_lo && !need_d {
-                                    on_hit(j, 0.0);
-                                } else {
-                                    let d = d2.sqrt();
-                                    let hit =
-                                        !d.is_nan() && if geo.strict { d < r } else { d <= r };
-                                    if hit {
-                                        on_hit(j, d);
-                                    }
+                                if !self_excl(excl_on, excl_ref, i, j) {
+                                    let d = if need_d {
+                                        dist2(geo, ty, b.cell_x[p] - fx, b.cell_y[p] - fy).sqrt()
+                                    } else {
+                                        0.0
+                                    };
+                                    on_hit(j, d);
                                 }
                             }
-                        }
-                    }
-                } else {
-                    let w_dim = geo.w;
-                    for &ux in &bxs[..nbx] {
-                        let (s, e) = (b.start[ux], b.start[ux + 1]);
-                        for p in s..e {
-                            let j = b.cell_j[p] as usize;
-                            if self_excl(excl_on, excl_ref, i, j) {
-                                continue;
-                            }
-                            let mut dx = (b.cell_x[p] - fx).abs();
-                            if tx && !dx.is_nan() {
-                                dx = dx.min(w_dim - dx);
-                            }
-                            let hit = !dx.is_nan() && if geo.strict { dx < r } else { dx <= r };
-                            if hit {
-                                on_hit(j, dx);
-                            }
+                            at += m;
                         }
                     }
                 }
             }
         }
+    }
+    #[inline(always)]
+    fn dist2(geo: &Geo, ty: bool, dx: f64, dy: f64) -> f64 {
+        let (mut dx, mut dy) = (dx.abs(), dy.abs());
+        if geo.tx {
+            dx = dx.min(geo.w - dx);
+        }
+        if ty {
+            dy = dy.min(geo.h - dy);
+        }
+        dx * dx + dy * dy
     }
 
     let excl_on = cp.dist_excl_self;
@@ -1759,48 +1728,6 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             + ((n as u128 * g.offsets.len() as u128 * g.cell_items.len() as u128) / ncell as u128)
                 as usize;
         ncell <= est_visits / 2
-    }
-    #[inline(always)]
-    fn for_grid_row_spans(
-        g: &GridCsr,
-        geo: &Geo,
-        fx: isize,
-        fy: isize,
-        mut f: impl FnMut(usize, usize, usize),
-    ) {
-        let w_i = g.w as isize;
-        let h_i = g.h as isize;
-        let stride = g.w + 1;
-        for &(dy, dx_max) in &g.row_spans {
-            let uy = if g.is_2d {
-                let vy = fy + dy;
-                if geo.ty {
-                    vy.rem_euclid(h_i) as usize
-                } else if vy >= 0 && vy < h_i {
-                    vy as usize
-                } else {
-                    continue;
-                }
-            } else {
-                0
-            };
-            let base = uy * stride;
-            let x_lo = fx - dx_max;
-            let x_hi = fx + dx_max;
-            if !geo.tx || (x_lo >= 0 && x_hi < w_i) {
-                let ux_lo = x_lo.max(0) as usize;
-                let ux_hi = x_hi.min(w_i - 1) as usize;
-                if ux_lo <= ux_hi {
-                    f(base, ux_lo, ux_hi + 1);
-                }
-            } else if x_lo < 0 {
-                f(base, 0, x_hi as usize + 1);
-                f(base, (x_lo + w_i) as usize, g.w);
-            } else {
-                f(base, x_lo as usize, g.w);
-                f(base, 0, (x_hi - w_i) as usize + 1);
-            }
-        }
     }
     type GridPrefixOut = (Vec<Vals<'static>>, Vec<bool>);
 
@@ -1929,7 +1856,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let mut total_cnt: u32 = 0;
             rule_sums.fill(0);
             rule_nas.fill(0);
-            for_grid_row_spans(g, geo, fx, fy, |base, lo, hi| {
+            for_grid_row_spans(g, geo, fx, fy, g.w + 1, |base, lo, hi| {
                 total_cnt += pref_total[base + hi] - pref_total[base + lo];
                 for (r, rp) in rule_prefs.iter().enumerate() {
                     if let Some(rp) = rp {
@@ -2275,6 +2202,253 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         && cp.cand_only.iter().all(|&b| b)
         && rest.iter().all(|v| v.len() == 1);
 
+    /// Every within-radius pair of the cell buckets once, then as a CSR of ascending
+    /// candidates per focal row in `scr.offsets` / `sorted_j` / `sorted_d`; the number of
+    /// directed pairs.
+    fn sym_csr(
+        b: &Buckets,
+        geo: &Geo,
+        need_pair_d: bool,
+        with_self: bool,
+        n: usize,
+        scr: &mut SymPairScratch,
+    ) -> usize {
+        let SymPairScratch {
+            u_vec,
+            v_vec,
+            d_vec,
+            deg,
+            offsets,
+            cur,
+            tmp_j,
+            tmp_d,
+            sorted_j,
+            sorted_d,
+        } = scr;
+        u_vec.clear();
+        v_vec.clear();
+        d_vec.clear();
+        deg.clear();
+        deg.resize(n, 0);
+        let ty = b.is_2d && geo.ty;
+        let (nx_b, ny_b) = (b.nx_b as isize, b.ny_b as isize);
+        let mut scan = |i: u32, fx: f64, fy: f64, js: &[u32], xs: &[f64], ys: &[f64]| {
+            let mut ci = 0u32;
+            for ((&j, &qx), &qy) in js.iter().zip(xs).zip(ys) {
+                let d2 = dist2(geo, ty, qx - fx, qy - fy);
+                if d2 > b.lim {
+                    continue;
+                }
+                u_vec.push(i);
+                v_vec.push(j);
+                if need_pair_d {
+                    d_vec.push(d2.sqrt());
+                }
+                deg[j as usize] += 1;
+                ci += 1;
+            }
+            deg[i as usize] += ci;
+        };
+        for by in 0..b.ny_b {
+            for bx in 0..b.nx_b {
+                let c1 = bx + by * b.nx_b;
+                let (s1, e1) = (b.start[c1], b.start[c1 + 1]);
+                // the rest of its own cell, then the four cells ahead of it
+                for p in s1..e1 {
+                    let q = p + 1..e1;
+                    scan(
+                        b.cell_j[p],
+                        b.cell_x[p],
+                        b.cell_y[p],
+                        &b.cell_j[q.clone()],
+                        &b.cell_x[q.clone()],
+                        &b.cell_y[q],
+                    );
+                }
+                for (dcx, dcy) in [(1isize, 0isize), (-1, 1), (0, 1), (1, 1)] {
+                    let (mut ux, mut uy) = (bx as isize + dcx, by as isize + dcy);
+                    if geo.tx {
+                        ux = ux.rem_euclid(nx_b);
+                    }
+                    if ty {
+                        uy = uy.rem_euclid(ny_b);
+                    }
+                    if !(0..nx_b).contains(&ux) || !(0..ny_b).contains(&uy) {
+                        continue;
+                    }
+                    let c2 = (ux + uy * nx_b) as usize;
+                    let q = b.start[c2]..b.start[c2 + 1];
+                    for p in s1..e1 {
+                        scan(
+                            b.cell_j[p],
+                            b.cell_x[p],
+                            b.cell_y[p],
+                            &b.cell_j[q.clone()],
+                            &b.cell_x[q.clone()],
+                            &b.cell_y[q.clone()],
+                        );
+                    }
+                }
+            }
+        }
+
+        if with_self {
+            deg.iter_mut().for_each(|d| *d += 1);
+        }
+        offsets.clear();
+        offsets.resize(n + 1, 0);
+        for i in 0..n {
+            offsets[i + 1] = offsets[i] + deg[i] as usize;
+        }
+        let total = offsets[n];
+        if total == 0 {
+            return 0;
+        }
+
+        // Pass A: scatter undirected edges into tmp CSR.
+        cur.clear();
+        cur.extend_from_slice(&offsets[..n]);
+        tmp_j.clear();
+        tmp_j.resize(total, 0);
+        sorted_j.clear();
+        sorted_j.resize(total, 0);
+        if need_pair_d {
+            tmp_d.clear();
+            tmp_d.resize(total, 0.0);
+            sorted_d.clear();
+            sorted_d.resize(total, 0.0);
+        }
+        for (k, (&u, &v)) in u_vec.iter().zip(v_vec.iter()).enumerate() {
+            let (ui, vi) = (u as usize, v as usize);
+            let du = cur[ui];
+            cur[ui] = du + 1;
+            tmp_j[du] = v;
+            let dv = cur[vi];
+            cur[vi] = dv + 1;
+            tmp_j[dv] = u;
+            if need_pair_d {
+                let d = d_vec[k];
+                tmp_d[du] = d;
+                tmp_d[dv] = d;
+            }
+        }
+
+        if with_self {
+            for i in 0..n {
+                tmp_j[cur[i]] = i as u32;
+                if need_pair_d {
+                    tmp_d[cur[i]] = 0.0;
+                }
+            }
+        }
+
+        // Pass B: single CSR transpose yields ascending candidate indices per focal row.
+        cur.copy_from_slice(&offsets[..n]);
+        for i in 0..n {
+            let iu = i as u32;
+            for p in offsets[i]..offsets[i + 1] {
+                let j = tmp_j[p] as usize;
+                let dst = cur[j];
+                cur[j] = dst + 1;
+                sorted_j[dst] = iu;
+                if need_pair_d {
+                    sorted_d[dst] = tmp_d[p];
+                }
+            }
+        }
+
+        total
+    }
+
+    /// What [`sym_csr()`] lists, each focal agent's row by itself on `nth` threads.
+    #[allow(clippy::too_many_arguments)]
+    fn csr_by_rows(
+        spatial: &SpatialIndex,
+        coord_xy: Option<&(Vec<f64>, Option<Vec<f64>>)>,
+        geo: &Geo,
+        need_pair_d: bool,
+        excl_on: bool,
+        n: usize,
+        (nth, bsz): (usize, usize),
+        scr: &mut SymPairScratch,
+    ) -> usize {
+        #[derive(Default)]
+        struct Rows {
+            start: usize,
+            j: Vec<u32>,
+            d: Vec<f64>,
+            ends: Vec<usize>,
+        }
+        let mut parts: Vec<Rows> = (0..n)
+            .step_by(bsz)
+            .map(|start| Rows {
+                start,
+                ..Rows::default()
+            })
+            .collect();
+        run_blocks(parts.iter_mut().collect(), nth, |part: &mut &mut Rows| {
+            let mut row: Vec<(u32, f64)> = Vec::new();
+            for i in part.start..(part.start + bsz).min(n) {
+                row.clear();
+                visit_spatial_i(
+                    spatial,
+                    coord_xy,
+                    geo,
+                    need_pair_d,
+                    i,
+                    excl_on,
+                    None,
+                    |j, d| row.push((j as u32, d)),
+                );
+                row.sort_unstable_by_key(|&(j, _)| j);
+                part.j.extend(row.iter().map(|r| r.0));
+                if need_pair_d {
+                    part.d.extend(row.iter().map(|r| r.1));
+                }
+                let end = part.j.len();
+                part.ends.push(end);
+            }
+        });
+        scr.offsets.clear();
+        scr.offsets.push(0);
+        scr.sorted_j.clear();
+        scr.sorted_d.clear();
+        for p in &parts {
+            let base = scr.sorted_j.len();
+            scr.offsets.extend(p.ends.iter().map(|e| base + e));
+            scr.sorted_j.extend_from_slice(&p.j);
+            scr.sorted_d.extend_from_slice(&p.d);
+        }
+        scr.sorted_j.len()
+    }
+
+    // (the pair scan lists every agent once, itself too where `within` keeps it)
+    let sym_buckets = match &spatial {
+        SpatialIndex::Buckets(b)
+            if b.all_finite
+                && !has_cand_mask
+                && !cp.dist_has_rest
+                && excl_ref.is_none()
+                && n <= u32::MAX as usize =>
+        {
+            Some(b)
+        }
+        _ => None,
+    };
+
+    let list_pairs = |b: &Buckets,
+                      xy: Option<&(Vec<f64>, Option<Vec<f64>>)>,
+                      need_pair_d: bool,
+                      scr: &mut SymPairScratch| {
+        let est = 3 * n * n / (b.nx_b * b.ny_b);
+        let by = block_plan(n, est);
+        if by.0 > 1 {
+            csr_by_rows(&spatial, xy, &geo, need_pair_d, excl_on, n, by, scr)
+        } else {
+            sym_csr(b, &geo, need_pair_d, !excl_on, n, scr)
+        }
+    };
+
     let (mut cols_out, seen_all): (Vec<Vals<'static>>, Vec<bool>) = if let Some(ref ops) =
         fused_rules.take()
     {
@@ -2373,20 +2547,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 ) {
                     let cell_vals: Vec<i32> =
                         g.cell_items.iter().map(|&j| col[j as usize]).collect();
-                    let tx = cp.torus.first().copied().unwrap_or(false);
-                    let ty = cp.torus.get(1).copied().unwrap_or(false);
-                    let w_i = g.w as isize;
-                    let h_i = g.h as isize;
                     let self_in_stencil = g.row_spans.iter().any(|&(dy, _)| dy == 0);
-                    #[inline(always)]
-                    fn scan_slice(sl: &[i32], q: i32, eq: bool, cnt: &mut u32, hit: &mut u32) {
-                        *cnt += sl.len() as u32;
-                        let mut m: u32 = 0;
-                        for &p in sl {
-                            m += u32::from((p == q) == eq);
-                        }
-                        *hit += m;
-                    }
                     let scan_block = |blk: &mut EqBlk| -> bool {
                         let mut any = false;
                         for k in 0..blk.seen.len() {
@@ -2396,77 +2557,13 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                             let fy = if g.is_2d { g.gy[i] as isize } else { 0 };
                             let mut s_cnt: u32 = 0;
                             let mut match_cnt: u32 = 0;
-                            for &(dy, dx_max) in &g.row_spans {
-                                let uy = if g.is_2d {
-                                    let vy = fy + dy;
-                                    if ty {
-                                        vy.rem_euclid(h_i) as usize
-                                    } else if vy >= 0 && vy < h_i {
-                                        vy as usize
-                                    } else {
-                                        continue;
-                                    }
-                                } else {
-                                    0
-                                };
-                                let base = uy * g.w;
-                                let x_lo = fx - dx_max;
-                                let x_hi = fx + dx_max;
-                                if !tx || (x_lo >= 0 && x_hi < w_i) {
-                                    let ux_lo = x_lo.max(0) as usize;
-                                    let ux_hi = x_hi.min(w_i - 1) as usize;
-                                    if ux_lo <= ux_hi {
-                                        let s = g.cell_start[base + ux_lo] as usize;
-                                        let e = g.cell_start[base + ux_hi + 1] as usize;
-                                        scan_slice(
-                                            &cell_vals[s..e],
-                                            q,
-                                            eq,
-                                            &mut s_cnt,
-                                            &mut match_cnt,
-                                        );
-                                    }
-                                } else if x_lo < 0 {
-                                    let s1 = g.cell_start[base] as usize;
-                                    let e1 = g.cell_start[base + x_hi as usize + 1] as usize;
-                                    scan_slice(
-                                        &cell_vals[s1..e1],
-                                        q,
-                                        eq,
-                                        &mut s_cnt,
-                                        &mut match_cnt,
-                                    );
-                                    let s2 = g.cell_start[base + (x_lo + w_i) as usize] as usize;
-                                    let e2 = g.cell_start[base + g.w] as usize;
-                                    scan_slice(
-                                        &cell_vals[s2..e2],
-                                        q,
-                                        eq,
-                                        &mut s_cnt,
-                                        &mut match_cnt,
-                                    );
-                                } else {
-                                    let s1 = g.cell_start[base + x_lo as usize] as usize;
-                                    let e1 = g.cell_start[base + g.w] as usize;
-                                    scan_slice(
-                                        &cell_vals[s1..e1],
-                                        q,
-                                        eq,
-                                        &mut s_cnt,
-                                        &mut match_cnt,
-                                    );
-                                    let s2 = g.cell_start[base] as usize;
-                                    let e2 =
-                                        g.cell_start[base + (x_hi - w_i) as usize + 1] as usize;
-                                    scan_slice(
-                                        &cell_vals[s2..e2],
-                                        q,
-                                        eq,
-                                        &mut s_cnt,
-                                        &mut match_cnt,
-                                    );
-                                }
-                            }
+                            for_grid_row_spans(g, &geo, fx, fy, g.w, |base, lo, hi| {
+                                let (s, e) = (g.cell_start[base + lo], g.cell_start[base + hi]);
+                                let sl = &cell_vals[s as usize..e as usize];
+                                s_cnt += sl.len() as u32;
+                                match_cnt +=
+                                    sl.iter().map(|&p| u32::from((p == q) == eq)).sum::<u32>();
+                            });
                             if excl_on && self_in_stencil {
                                 s_cnt -= 1;
                                 if eq {
@@ -2847,11 +2944,22 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let mut kept: Vec<usize> = Vec::new();
             let mut kd: Vec<f64> = Vec::new();
             let mut kept_kd: Vec<(usize, f64)> = Vec::new();
+            // only where the order counts: a count of hits needs no list
+            let lists = sym_buckets.filter(|_| need_sort).map(|b| {
+                let mut scr = SymPairScratch::default();
+                list_pairs(b, coord_xy.as_ref(), false, &mut scr);
+                scr
+            });
             for i in 0..n {
                 kept.clear();
                 kd.clear();
                 kept_kd.clear();
-                if !matches!(spatial, SpatialIndex::None) {
+                if let Some(l) = &lists {
+                    if !l.sorted_j.is_empty() {
+                        let row = &l.sorted_j[l.offsets[i]..l.offsets[i + 1]];
+                        kept.extend(row.iter().map(|&j| j as usize));
+                    }
+                } else if !matches!(spatial, SpatialIndex::None) {
                     if need_sort && cp.dist_has_rest {
                         visit_spatial_i(
                             &spatial,
@@ -3438,283 +3546,11 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             Ok(Some(()))
         };
 
-        /// Every within-radius pair of the cell buckets once, then as a CSR of ascending
-        /// candidates per focal row in `scr.offsets` / `sorted_j` / `sorted_d`; the number of
-        /// directed pairs.
-        fn sym_csr(
-            b: &Buckets,
-            geo: &Geo,
-            need_d: bool,
-            need_pair_d: bool,
-            n: usize,
-            scr: &mut SymPairScratch,
-        ) -> usize {
-            let SymPairScratch {
-                u_vec,
-                v_vec,
-                d_vec,
-                deg,
-                offsets,
-                cur,
-                tmp_j,
-                tmp_d,
-                sorted_j,
-                sorted_d,
-            } = scr;
-            u_vec.clear();
-            v_vec.clear();
-            d_vec.clear();
-            deg.clear();
-            deg.resize(n, 0);
-            let r = b.r;
-            let r2 = r * r;
-            let r2_hi = r2 * (1.0 + 1e-13);
-            let r2_lo = r2 * (1.0 - 1e-13);
-            let strict = geo.strict;
-            let tx = geo.tx;
-            let w_dim = geo.w;
-            let nx_b = b.nx_b as isize;
-            if b.is_2d {
-                let ty = geo.ty;
-                let h_dim = geo.h;
-                let ny_b = b.ny_b as isize;
-                let mut scan = |i: u32, fx: f64, fy: f64, js: &[u32], xs: &[f64], ys: &[f64]| {
-                    let mut ci = 0u32;
-                    for ((&j, &qx), &qy) in js.iter().zip(xs).zip(ys) {
-                        let mut dx = (qx - fx).abs();
-                        if tx {
-                            dx = dx.min(w_dim - dx);
-                        }
-                        let mut dyv = (qy - fy).abs();
-                        if ty {
-                            dyv = dyv.min(h_dim - dyv);
-                        }
-                        let d2 = dx * dx + dyv * dyv;
-                        if d2 > r2_hi {
-                            continue;
-                        }
-                        let d = if !need_d && d2 < r2_lo {
-                            0.0
-                        } else {
-                            let d = d2.sqrt();
-                            if !(if strict { d < r } else { d <= r }) {
-                                continue;
-                            }
-                            d
-                        };
-                        u_vec.push(i);
-                        v_vec.push(j);
-                        if need_pair_d {
-                            d_vec.push(d);
-                        }
-                        deg[j as usize] += 1;
-                        ci += 1;
-                    }
-                    deg[i as usize] += ci;
-                };
-                for by in 0..b.ny_b {
-                    for bx in 0..b.nx_b {
-                        let c1 = bx + by * b.nx_b;
-                        let (s1, e1) = (b.start[c1], b.start[c1 + 1]);
-                        if s1 == e1 {
-                            continue;
-                        }
-                        for p in s1..e1 {
-                            let i = b.cell_j[p];
-                            let fx = b.cell_x[p];
-                            let fy = b.cell_y[p];
-                            scan(
-                                i,
-                                fx,
-                                fy,
-                                &b.cell_j[p + 1..e1],
-                                &b.cell_x[p + 1..e1],
-                                &b.cell_y[p + 1..e1],
-                            );
-                        }
-                        for &(dcx, dcy) in &[(1isize, 0isize), (-1, 1), (0, 1), (1, 1)] {
-                            let vx = bx as isize + dcx;
-                            let ux = if tx {
-                                vx.rem_euclid(nx_b) as usize
-                            } else if vx >= 0 && vx < nx_b {
-                                vx as usize
-                            } else {
-                                continue;
-                            };
-                            let vy = by as isize + dcy;
-                            let uy = if ty {
-                                vy.rem_euclid(ny_b) as usize
-                            } else if vy >= 0 && vy < ny_b {
-                                vy as usize
-                            } else {
-                                continue;
-                            };
-                            let c2 = ux + uy * b.nx_b;
-                            let (s2, e2) = (b.start[c2], b.start[c2 + 1]);
-                            if s2 == e2 {
-                                continue;
-                            }
-                            for p in s1..e1 {
-                                let i = b.cell_j[p];
-                                let fx = b.cell_x[p];
-                                let fy = b.cell_y[p];
-                                scan(
-                                    i,
-                                    fx,
-                                    fy,
-                                    &b.cell_j[s2..e2],
-                                    &b.cell_x[s2..e2],
-                                    &b.cell_y[s2..e2],
-                                );
-                            }
-                        }
-                    }
-                }
-            } else {
-                for bx in 0..b.nx_b {
-                    let (s1, e1) = (b.start[bx], b.start[bx + 1]);
-                    if s1 == e1 {
-                        continue;
-                    }
-                    for p in s1..e1 {
-                        let i = b.cell_j[p];
-                        let fx = b.cell_x[p];
-                        for q in (p + 1)..e1 {
-                            let mut dx = (b.cell_x[q] - fx).abs();
-                            if tx {
-                                dx = dx.min(w_dim - dx);
-                            }
-                            if !(if strict { dx < r } else { dx <= r }) {
-                                continue;
-                            }
-                            let j = b.cell_j[q];
-                            u_vec.push(i);
-                            v_vec.push(j);
-                            if need_pair_d {
-                                d_vec.push(dx);
-                            }
-                            deg[i as usize] += 1;
-                            deg[j as usize] += 1;
-                        }
-                    }
-                    let vx = bx as isize + 1;
-                    let ux = if tx {
-                        Some(vx.rem_euclid(nx_b) as usize)
-                    } else if vx < nx_b {
-                        Some(vx as usize)
-                    } else {
-                        None
-                    };
-                    if let Some(ux) = ux {
-                        let (s2, e2) = (b.start[ux], b.start[ux + 1]);
-                        if s2 < e2 {
-                            for p in s1..e1 {
-                                let i = b.cell_j[p];
-                                let fx = b.cell_x[p];
-                                for q in s2..e2 {
-                                    let mut dx = (b.cell_x[q] - fx).abs();
-                                    if tx {
-                                        dx = dx.min(w_dim - dx);
-                                    }
-                                    if !(if strict { dx < r } else { dx <= r }) {
-                                        continue;
-                                    }
-                                    let j = b.cell_j[q];
-                                    u_vec.push(i);
-                                    v_vec.push(j);
-                                    if need_pair_d {
-                                        d_vec.push(dx);
-                                    }
-                                    deg[i as usize] += 1;
-                                    deg[j as usize] += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            offsets.clear();
-            offsets.resize(n + 1, 0);
-            for i in 0..n {
-                offsets[i + 1] = offsets[i] + deg[i] as usize;
-            }
-            let total = offsets[n];
-            if total == 0 {
-                return 0;
-            }
-
-            // Pass A: scatter undirected edges into tmp CSR.
-            cur.clear();
-            cur.extend_from_slice(&offsets[..n]);
-            tmp_j.clear();
-            tmp_j.resize(total, 0);
-            sorted_j.clear();
-            sorted_j.resize(total, 0);
-            if need_pair_d {
-                tmp_d.clear();
-                tmp_d.resize(total, 0.0);
-                sorted_d.clear();
-                sorted_d.resize(total, 0.0);
-            }
-            for (k, (&u, &v)) in u_vec.iter().zip(v_vec.iter()).enumerate() {
-                let (ui, vi) = (u as usize, v as usize);
-                let du = cur[ui];
-                cur[ui] = du + 1;
-                tmp_j[du] = v;
-                let dv = cur[vi];
-                cur[vi] = dv + 1;
-                tmp_j[dv] = u;
-                if need_pair_d {
-                    let d = d_vec[k];
-                    tmp_d[du] = d;
-                    tmp_d[dv] = d;
-                }
-            }
-
-            // Pass B: single CSR transpose yields ascending candidate indices per focal row.
-            cur.copy_from_slice(&offsets[..n]);
-            for i in 0..n {
-                let iu = i as u32;
-                for p in offsets[i]..offsets[i + 1] {
-                    let j = tmp_j[p] as usize;
-                    let dst = cur[j];
-                    cur[j] = dst + 1;
-                    sorted_j[dst] = iu;
-                    if need_pair_d {
-                        sorted_d[dst] = tmp_d[p];
-                    }
-                }
-            }
-
-            total
-        }
-
-        let sym_buckets = if pair_mode
-            && !has_dx_dy
-            && excl_on
-            && excl_ref.is_none()
-            && !cp.dist_has_rest
-            && !has_cand_mask
-            && n <= u32::MAX as usize
-        {
-            match &spatial {
-                SpatialIndex::Buckets(b)
-                    if b.all_finite && b.nx_b >= 3 && (!b.is_2d || b.ny_b >= 3) =>
-                {
-                    Some(b)
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-
-        if let Some(b) = sym_buckets {
+        if let Some(b) = sym_buckets.filter(|_| pair_mode) {
             let need_pair_d = cp.rules_need_dist;
             let res: savvy::Result<Option<()>> = SYM_SCRATCH.with(|cell| {
                 let mut scr = cell.borrow_mut();
-                let total = sym_csr(b, &geo, need_d, need_pair_d, n, &mut scr);
+                let total = list_pairs(b, coord_xy.as_ref(), need_pair_d, &mut scr);
                 if total == 0 {
                     return Ok(None);
                 }
@@ -3726,7 +3562,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     ..
                 } = &mut *scr;
                 let (nth, bsz) = block_plan(n, total);
-                if nth > 1 && n_expr_rules > 0 && fns.iter().all(|&f| f <= 2) {
+                if nth > 1 && !has_dx_dy && n_expr_rules > 0 && fns.iter().all(|&f| f <= 2) {
                     // SAFETY: reading a static of R's (R_NaN).
                     let nan = unsafe { rapi::R_NaN };
                     let inp = CsrIn {

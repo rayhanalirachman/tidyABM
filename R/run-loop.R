@@ -1901,6 +1901,8 @@ rl_prep_match <- function(step, state) {
                                among_rel = among_rel,
                                among_back = among_back,
                                cost_rel = cost_rel,
+                               cost_ew = !is.null(sh$cost_cp) &&
+                                 is_elementwise(rlang::quo_get_expr(step$cost), nb_fast_fns),
                                has_weight = isTRUE(sh$has_weight),
                                use_torus = use_torus,
                                dims = dims, torus = torus,

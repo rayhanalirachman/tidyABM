@@ -209,6 +209,8 @@ pub enum Vec1 {
     Match(i32),
     /// `duplicated(x, fromLast =)`
     Duplicated(bool),
+    /// `c(x, y, ...)`
+    Concat,
     /// `union(x, y)`, `intersect(x, y)`, `setdiff(x, y)`
     Union,
     Intersect,
@@ -288,6 +290,10 @@ pub enum Node {
     Block(Vec<Node>),
     /// `x <- rhs`: bind local slot to `rhs` and return its value
     Let(usize, Box<Node>),
+    /// `for (x in seq) body`, a statement: the local slot takes each value in turn
+    For(usize, Box<Node>, Box<Node>),
+    /// `break` (`true`) / `next` in it
+    Jump(bool),
     /// read local slot
     Local(usize),
     /// `x[[i]] <- v`: mutate one element of a local vector
@@ -657,9 +663,16 @@ fn scalar(node: &Node, inputs: &[Vals], n: usize, locals: &[Option<Vals>], na: f
         Node::Const(k) => konst1(*k),
         Node::N => i32::try_from(n).ok().map(Sc::Int),
         Node::Input(_) | Node::Local(_) => sc_of(leaf(node, inputs, locals)?),
-        Node::Elem(x, i) => {
+        Node::Elem(x, i) | Node::Index(x, i) => {
             let x = leaf(x, inputs, locals)?;
             sc_at(x, elem_index(e(i), x.len()).ok()?)
+        }
+        Node::Extreme(max, na_rm, args) if !args.is_empty() && args.len() <= 8 => {
+            let mut vals = [Sc::Lgl(0); 8];
+            for (slot, a) in vals.iter_mut().zip(args) {
+                *slot = e(a)?;
+            }
+            ext1(*max, *na_rm, &vals[..args.len()], na)
         }
         Node::Unary(op, x) => un1(*op, e(x)?),
         Node::Bin(op, a, b) => bin1(*op, e(a)?, e(b)?, na),
@@ -1029,6 +1042,8 @@ fn eval_with<'a>(
         Node::If(..)
         | Node::Block(..)
         | Node::Let(..)
+        | Node::For(..)
+        | Node::Jump(..)
         | Node::Local(..)
         | Node::SetLocalElem(..)
         | Node::SetLocalIdx(..)
@@ -1049,6 +1064,47 @@ fn eval_with<'a>(
         | Node::RDist(..)
         | Node::Vec1(..) => eval_fr8(node, inputs, n, h, cse, locals),
     }
+}
+
+/// How `break` and `next` leave a loop's body (outside one, a formula R refuses).
+const BREAK: Decline = Decline("`break` outside a loop");
+const NEXT: Decline = Decline("`next` outside a loop");
+
+/// Binds a local to one number, in its place when it holds one of the same type.
+fn bind1(locals: &mut Vec<Option<Vals>>, slot: usize, x: Sc) {
+    if locals.len() <= slot {
+        locals.resize(slot + 1, None);
+    }
+    match (&mut locals[slot], x) {
+        (Some(Vals::Dbl(Cow::Owned(v))), Sc::Dbl(x)) if v.len() == 1 => v[0] = x,
+        (Some(Vals::Int(Cow::Owned(v))), Sc::Int(x)) if v.len() == 1 => v[0] = x,
+        (l, x) => *l = Some(x.to_vals()),
+    }
+}
+
+/// `x[i] <- v` / `x[[i]] <- v` of one number of `x`'s own type, in place.
+fn put1(
+    node: &Node,
+    inputs: &[Vals],
+    n: usize,
+    locals: &mut [Option<Vals>],
+    na: f64,
+) -> Option<()> {
+    let (Node::SetLocalElem(slot, i, v) | Node::SetLocalIdx(slot, i, v)) = node else {
+        return None;
+    };
+    let (i, v) = (
+        scalar(i, inputs, n, locals, na),
+        scalar(v, inputs, n, locals, na)?,
+    );
+    let x = locals.get_mut(*slot)?.as_mut()?;
+    let k = elem_index(i, x.len()).ok()?;
+    match (x, v) {
+        (Vals::Dbl(x), Sc::Dbl(v)) => x.to_mut()[k] = v,
+        (Vals::Int(x), Sc::Int(v)) | (Vals::Lgl(x), Sc::Lgl(v)) => x.to_mut()[k] = v,
+        _ => return None,
+    }
+    Some(())
 }
 
 /// Evaluate `node` for its side effects in non-final statement position inside a
@@ -1073,6 +1129,10 @@ fn eval_stmt<'a>(
             Ok(())
         }
         Node::Let(slot, rhs) => {
+            if let Some(x) = scalar(rhs, inputs, n, locals, h.na_real()) {
+                bind1(locals, *slot, x);
+                return Ok(());
+            }
             let v = eval_with(rhs, inputs, n, h, cse, locals)?;
             if locals.len() <= *slot {
                 locals.resize(*slot + 1, None);
@@ -1080,6 +1140,25 @@ fn eval_stmt<'a>(
             locals[*slot] = Some(v);
             Ok(())
         }
+        Node::For(slot, seq, body) => {
+            let seq = eval_with(seq, inputs, n, h, cse.as_deref_mut(), locals)?;
+            if locals.len() <= *slot {
+                locals.resize(*slot + 1, None);
+            }
+            for i in 0..seq.len() {
+                match sc_at(&seq, i) {
+                    Some(x) => bind1(locals, *slot, x),
+                    None => locals[*slot] = Some(take(&seq, &[i])),
+                }
+                match eval_stmt(body, inputs, n, h, cse.as_deref_mut(), locals) {
+                    Err(BREAK) => break,
+                    Ok(()) | Err(NEXT) => {}
+                    e => return e,
+                }
+            }
+            Ok(())
+        }
+        Node::Jump(out) => Err(if *out { BREAK } else { NEXT }),
         Node::If(c, t, f) => {
             let c = match scalar(c, inputs, n, locals, h.na_real()).and_then(if1) {
                 Some(c) => c,
@@ -1092,6 +1171,11 @@ fn eval_stmt<'a>(
             } else {
                 Ok(())
             }
+        }
+        Node::SetLocalElem(..) | Node::SetLocalIdx(..)
+            if put1(node, inputs, n, locals, h.na_real()).is_some() =>
+        {
+            Ok(())
         }
         Node::SetLocalElem(slot, i, v) => {
             let iv = eval_with(i, inputs, n, h, cse.as_deref_mut(), locals)?;
@@ -1462,6 +1546,8 @@ fn has_imperative(node: &Node) -> bool {
     match node {
         Node::Block(..)
         | Node::Let(..)
+        | Node::For(..)
+        | Node::Jump(..)
         | Node::Local(..)
         | Node::SetLocalElem(..)
         | Node::SetLocalIdx(..)
@@ -1746,6 +1832,8 @@ pub fn compile_cse(rules: &mut [Node], writes: &[Option<usize>]) -> usize {
                 }
                 Node::Block(..)
                 | Node::Let(..)
+                | Node::For(..)
+                | Node::Jump(..)
                 | Node::Local(..)
                 | Node::SetLocalElem(..)
                 | Node::SetLocalIdx(..)
@@ -1941,6 +2029,8 @@ pub fn compile_cse(rules: &mut [Node], writes: &[Option<usize>]) -> usize {
             }
             Node::Block(..)
             | Node::Let(..)
+            | Node::For(..)
+            | Node::Jump(..)
             | Node::Local(..)
             | Node::SetLocalElem(..)
             | Node::SetLocalIdx(..)
@@ -2078,6 +2168,23 @@ fn vec1<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
 /// The `group2()` functions over evaluated arguments, `x` first.
 #[inline(never)]
 pub(crate) fn vec2<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
+    if op == Vec1::Concat {
+        let mut it = vals.into_iter();
+        let mut out = it.next().ok_or(Decline("c() of nothing"))?;
+        for v in it {
+            let to = subassign_rank(&out, &v)?;
+            out = cast(out, to, h)?;
+            match (&mut out, cast(v, to, h)?) {
+                (Vals::Lgl(o), Vals::Lgl(v)) | (Vals::Int(o), Vals::Int(v)) => {
+                    o.to_mut().extend_from_slice(&v)
+                }
+                (Vals::Dbl(o), Vals::Dbl(v)) => o.to_mut().extend_from_slice(&v),
+                (Vals::Str(o), Vals::Str(v)) => o.to_mut().extend_from_slice(&v),
+                _ => unreachable!("cast to common rank"),
+            }
+        }
+        return Ok(out);
+    }
     let x = vals.remove(0);
     let na = h.na_real();
     let na_low = na.to_bits() & 0xFFFF_FFFF;

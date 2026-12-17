@@ -89,7 +89,7 @@ rx_fns <- function() {
       rnorm = stats::rnorm, rbinom = stats::rbinom, rpois = stats::rpois,
       rexp = stats::rexp, rlnorm = stats::rlnorm, "[" = base::`[`,
       # FR8
-      "if" = base::`if`, rank = base::rank, table = base::table,
+      "$" = base::`$`, list = base::list, "if" = base::`if`, "for" = base::`for`, "break" = base::`break`, "next" = base::`next`, rank = base::rank, table = base::table,
       # group 1
       sort = base::sort, order = base::order, rev = base::rev, prod = base::prod,
       diff = base::diff, head = utils::head, tail = utils::tail,
@@ -113,7 +113,8 @@ rx_fn_names <- c(
   "-", "+", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&", "|", "!",
   "is.na", "is.finite", "is.infinite", "is.nan", "pmin", "pmax", "exp", "log",
   "sqrt", "sum", "mean", "any", "all", "runif", "if_else", "case_when",
-  "between", "ifelse", "c", "coalesce", "%in%", "sample", "sample.int",
+  "between", "ifelse", "c", "coalesce", "%in%", "sample", "sample.int", "for",
+  "break", "next", "$",
   "seq_len", "seq_along", "rnorm", "rbinom", "rpois", "rexp", "rlnorm", "[", "if",
   "^", "%%", "%/%", "abs", "sign", "floor", "ceiling", "trunc", "round",
   "signif", "cumsum", "cumprod", "cummax", "cummin", "as.integer", "as.numeric",
@@ -206,12 +207,15 @@ rx_bad_head <- function(e) {
 #' (bound to an input slot by [rx_bind()]), the names it reads and the functions it
 #' calls; or an `rx_reason` string.
 #' @noRd
-rx_compile <- function(expr) {
+rx_compile <- function(expr, own = FALSE, global = FALSE) {
+  # `g ~ list(x)`: the one element of a list global
+  boxed <- global && is.call(expr) && identical(expr[[1]], quote(list)) && length(expr) == 2L && is.null(names(expr))
+  if (boxed) expr <- expr[[2]]
   if (!is.null(bad_fn <- rx_bad_head(expr))) {
     return(rx_no(paste0("`", bad_fn, "()` is not compiled yet")))
   }
   syms <- character()
-  heads <- character()
+  heads <- if (boxed) "list" else character()
   locals <- character()
   in_branch <- FALSE
   named <- FALSE
@@ -287,6 +291,21 @@ rx_compile <- function(expr) {
       }
       no("unsupported assignment target")
     }
+    if (fn == "$") {
+      # of a list global ([rx_list_globals()])
+      if (!own) no("`$()` is not compiled yet")
+      return(list("$", walk(args[[1]]), as.character(args[[2]])))
+    }
+    if (fn == "break" || fn == "next") return(list("jump", fn == "break"))
+    if (fn == "for") {
+      # a name the body assigns is local throughout: read before its first value
+      # (as a column may be) it declines
+      new <- setdiff(rx_assigned(e), locals)
+      if (in_branch && !all(grepl("^[.]f[0-9]+_", new))) no("new local binding inside a branch")
+      seq <- walk(args[[2]])
+      locals <<- c(locals, new)
+      return(list("for", match(as.character(args[[1]]), locals) - 1L, seq, walk(args[[3]])))
+    }
     if (fn == "[[") {
       if (length(args) != 2L || any(nzchar(nms))) no("`[[` with unsupported arguments")
       if (is.symbol(args[[1]])) {
@@ -295,7 +314,7 @@ rx_compile <- function(expr) {
         if (!nm %in% locals &&
             is.character(args[[2]]) && length(args[[2]]) == 1L &&
             !is.na(args[[2]]) && is.null(attributes(args[[2]])) &&
-            !grepl("\x1f", nm, fixed = TRUE) && !grepl("\x1f", args[[2]], fixed = TRUE)) {
+            !startsWith(args[[2]], "#") && !grepl("\x1f", nm, fixed = TRUE) && !grepl("\x1f", args[[2]], fixed = TRUE)) {
           syn <- paste0(nm, "\x1f", args[[2]])
           syms <<- c(syms, syn)
           return(list("sym", syn))
@@ -355,7 +374,8 @@ rx_compile <- function(expr) {
     op <- if (fn == "-" && k == 1L) "neg" else fn
     c(list(op), lapply(args, walk))
   }
-  tryCatch(list(ir = walk(expr), syms = unique(syms), heads = unique(heads), named = named),
+  tryCatch(list(ir = walk(expr), syms = unique(syms), heads = unique(heads), named = named,
+                boxed = boxed),
            rx_stop = function(e) rx_no(conditionMessage(e)))
 }
 
@@ -556,10 +576,12 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, walk_branch, no, add_head) {
       add_head("-")
       -a[[2]]
     })
-    if (!length(args) || !all(vapply(args, function(a) is.atomic(a) && length(a) == 1L &&
+    if (!length(args)) no("`c()` of nothing")
+    if (!all(vapply(args, function(a) is.atomic(a) && length(a) == 1L &&
                                        is.null(attributes(a)) &&
                                        typeof(a) %in% c("logical", "integer", "double", "character"), NA))) {
-      no("`c()` of other than literal values")
+      if (any(nzchar(nms)) || length(args) < 2L) no("`c()` of names or one value")
+      return(c(list("concat"), lapply(args, walk)))
     }
     return(list("constv", do.call(base::c, args)))
   }
@@ -855,10 +877,11 @@ rx_heads_ok <- function(heads, env) {
 # value, a default other than a literal, anything that draws (R evaluates an
 # argument where it is first used), `n()`, and a name the body does not bind
 # itself. `used$fns` collects each helper as `list(name, env, fn)`.
-rx_inline <- function(e, env, used, depth = 0L) {
+# `own`: the names of the helper whose body `e` is, which a function it defines may read.
+rx_inline <- function(e, env, used, depth = 0L, own = character()) {
   if (!is.call(e) || depth > 5L) return(e)
   for (k in seq_along(e)[-1L]) {
-    if (is.call(e[[k]])) e[[k]] <- rx_inline(e[[k]], env, used, depth)
+    if (is.call(e[[k]])) e[[k]] <- rx_inline(e[[k]], env, used, depth, own)
   }
   if (!is.symbol(e[[1]])) return(e)
   nm <- as.character(e[[1]])
@@ -873,10 +896,25 @@ rx_inline <- function(e, env, used, depth = 0L) {
   args <- as.list(match.call(f, e))[-1L] # (an error, as R's, leaves the formula alone)
   # an argument that assigns does so where R first uses it
   if (!all(startsWith(as.character(rx_assigned(args)), ".f"))) return(e)
-  body <- rx_tail(rx_inline(body(f), environment(f), used, depth + 1L))
+  body <- body(f)
+  inner <- environment(f)
+  def <- vapply(as.list(body), rx_is_def, NA)
+  if (any(def)) {
+    # functions the helper defines for itself, if their names are only theirs
+    inner <- new.env(parent = inner)
+    names <- character()
+    for (d in as.list(body)[def]) {
+      assign(as.character(d[[2]]), eval(d[[3]], inner), envir = inner)
+      names <- c(names, as.character(d[[2]]), names(d[[3]][[2]]), rx_assigned(d[[3]][[3]]))
+    }
+    body <- body[!def]
+    if (any(names %in% c(names(formals(f)), rx_assigned(body)))) return(e)
+  }
+  free <- if (identical(inner, env)) own
+  body <- rx_tail(rx_inline(body, inner, used, depth + 1L, c(free, names(formals(f)), rx_assigned(body))))
   heads <- unique(rx_calls(list(args, body)))
-  if (!all(heads %in% c("n", "~", rx_fn_names)) || any(c("return", rx_draw_heads) %in% heads) ||
-      "n" %in% rx_calls(body) || !rx_heads_ok(setdiff(rx_calls(body), "~"), environment(f))) {
+  if (!all(heads %in% c("n", "~", rx_fn_names)) || any(c("return", "$", rx_draw_heads) %in% heads) ||
+      "n" %in% rx_calls(body) || !rx_heads_ok(setdiff(rx_calls(body), "~"), inner)) {
     return(e)
   }
   set <- rx_assigned(body)
@@ -889,26 +927,31 @@ rx_inline <- function(e, env, used, depth = 0L) {
     a <- if (p %in% names(args)) args[[p]] else formals(f)[[p]]
     if (is.null(a)) return(e)
     # a name or a literal the body only reads stands where the argument does, as does
-    # any argument it reads once
-    if (!p %in% set && (!is.call(a) || sum(all.names(body) == p) < 2L)) {
+    # any argument it reads once (not once per turn of a loop)
+    if (!p %in% set && (!is.call(a) || (sum(all.names(body) == p) < 2L && !"for" %in% heads))) {
       to[[p]] <- a
     } else {
       lets <- c(lets, call("<-", to[[p]], a))
     }
   }
-  if (!all(all.vars(body) %in% bound)) return(e)
+  if (!all(all.vars(body) %in% c(bound, free))) return(e)
   as.call(c(list(as.name("{")), lets, rx_rename(body, to)))
 }
 
+# is `e` the definition of a function, `f <- function(...) ...`?
+rx_is_def <- function(e) {
+  is.call(e) && identical(e[[1]], quote(`<-`)) && is.symbol(e[[2]]) && is.call(e[[3]]) &&
+    identical(e[[3]][[1]], quote(`function`))
+}
 # the functions called in `e` (a call, or a list of them), by name
 rx_calls <- function(e) {
   if (!is.call(e) && !is.list(e)) return(character())
   c(if (is.call(e) && is.symbol(e[[1]])) as.character(e[[1]]), unlist(lapply(as.list(e), rx_calls)))
 }
-# the names `e` (a call, or a list of them) assigns, `x[[i]] <- v` included
+# the names `e` (a call, or a list of them) assigns, `x[[i]] <- v` and `for (x in ...)` included
 rx_assigned <- function(e) {
   if (!is.call(e) && !is.list(e)) return(character())
-  own <- if (is.call(e) && identical(e[[1]], quote(`<-`))) all.vars(e[[2]])[1L]
+  own <- if (is.call(e) && (identical(e[[1]], quote(`<-`)) || identical(e[[1]], quote(`for`)))) all.vars(e[[2]])[1L]
   unique(c(own, unlist(lapply(as.list(e), rx_assigned))))
 }
 # `e` with its variables (not its functions) replaced
@@ -969,26 +1012,52 @@ rx_bind <- function(ir, names) {
   ir
 }
 
+#' `ir` with `g[[1]]`, `g$f` and `g[[1]]$f` of the list globals `lists` read as one input,
+#' named by the path: `g`, then `#1` or `f`, set apart by `\\x1f`
+#' @noRd
+rx_list_globals <- function(ir, lists) {
+  path <- function(x) {
+    if (identical(x[[1]], "sym")) return(if (x[[2]] %in% lists) x[[2]])
+    key <- if (identical(x[[1]], "$")) x[[3]]
+           else if (identical(x[[1]], "[[") && identical(x[[3]][[1]], "const") &&
+                    is.numeric(x[[3]][[2]]) && isTRUE(x[[3]][[2]] >= 1)) paste0("#", as.integer(x[[3]][[2]]))
+    if (!is.null(key) && !is.null(p <- path(x[[2]]))) paste0(p, "\x1f", key)
+  }
+  if (!is.list(ir) || !length(ir)) return(ir)
+  p <- if (is.character(ir[[1]])) path(ir)
+  if (is.null(p)) lapply(ir, rx_list_globals, lists = lists) else list("sym", p)
+}
+rx_ops <- function(ir) {
+  if (is.list(ir) && length(ir)) c(if (is.character(ir[[1]])) ir[[1]], unlist(lapply(ir, rx_ops)))
+}
+rx_syms <- function(ir) {
+  if (!is.list(ir) || !length(ir)) character()
+  else if (identical(ir[[1]], "sym")) ir[[2]]
+  else unique(unlist(lapply(ir, rx_syms)))
+}
+
 #' Each rule's compiled form, worked out once per run
 #' @noRd
 rx_rules <- function(step) {
   # (the other steps compile their rules again from the formula alone)
   own <- inherits(step, c("abm_rules", "abm_global"))
   planned(step, "rx_rules", lapply(step$rules, function(r) {
-    rx_compile_memo(rlang::quo_get_expr(r$quo), if (own) rlang::quo_get_env(r$quo))
+    rx_compile_memo(rlang::quo_get_expr(r$quo), if (own) rlang::quo_get_env(r$quo),
+                    inherits(step, "abm_global") && is.null(step$by) && is.null(step$fake))
   }))
 }
 
 # `env`: where the model's own helpers are found, to compile them in
-rx_compile_memo <- function(e, env = NULL) {
-  bad <- !is.null(env) && !is.null(rx_bad_head(e))
-  key <- paste0(if (bad) "h" else "c", rlang::obj_address(e))
+rx_compile_memo <- function(e, env = NULL, global = FALSE) {
+  own <- !is.null(env)
+  bad <- own && !is.null(rx_bad_head(e))
+  key <- paste0(if (bad) "h" else "c", if (own) "o", if (global) "g", rlang::obj_address(e))
   hit <- .rx_cache[[key]]
   if (is.null(hit) || !identical(hit$e, e) ||
       (bad && !(identical(hit$env, env) && rx_fns_same(hit$out_fns)))) {
     if (length(.rx_cache) >= .rx_cache_max) rm(list = ls(.rx_cache), envir = .rx_cache)
     used <- new.env(parent = emptyenv())
-    out <- rx_compile(if (bad) tryCatch(rx_inline(e, env, used), error = function(err) e) else e)
+    out <- rx_compile(if (bad) tryCatch(rx_inline(e, env, used), error = function(err) e) else e, own, global)
     if (bad && !is_rx_no(out)) out$fns <- used$fns
     hit <- list(e = e, env = if (bad) env, out_fns = used$fns, out = out)
     assign(key, hit, envir = .rx_cache)
@@ -1042,6 +1111,23 @@ rx_program <- function(step, idx, cols, globals, global_step = FALSE,
   bad <- Filter(is_rx_no, comp)
   if (length(bad)) return(rx_no(bad[[1]]))
   rules <- step$rules[idx]
+  boxed <- vapply(comp, `[[`, NA, "boxed")
+  if (any(boxed) && (!isTRUE(global_step) || any(vapply(comp, .subset2, NA, "named")))) {
+    return(rx_no("`list()` is not compiled yet"))
+  }
+  lists <- setdiff(names(globals)[vapply(globals, is.list, NA)], cols)
+  if (length(lists)) {
+    comp <- lapply(comp, function(cp) {
+      if (!any(lists %in% cp$syms)) return(cp)
+      cp$ir <- rx_list_globals(cp$ir, lists)
+      cp$syms <- rx_syms(cp$ir)
+      cp
+    })
+    if (any(lists %in% unlist(lapply(comp, `[[`, "syms")))) return(rx_no("a list global read whole"))
+  }
+  if (any(vapply(comp, function(cp) "$" %in% cp$heads && "$" %in% unlist(rx_ops(cp$ir)), NA))) {
+    return(rx_no("`$` of other than a list global"))
+  }
   envs <- lapply(rules, function(r) rlang::quo_get_env(r$quo))
   same_env <- all(vapply(envs, identical, NA, envs[[1]]))
   heads <- unique(unlist(lapply(comp, `[[`, "heads")))
@@ -1085,10 +1171,13 @@ rx_program <- function(step, idx, cols, globals, global_step = FALSE,
   names <- names[o]
   src <- src[o]
   targets <- vapply(rules, `[[`, "", "target")
+  # (what `g ~ list(x)` writes is what `g[[1]]` reads)
+  wrote <- ifelse(boxed, paste0(targets, "\x1f#1"), targets)
   if (isTRUE(global_step)) {
     g2 <- names[src == 2L]
-    g2_elem <- g2[grepl("\x1f", g2, fixed = TRUE)]
-    if (length(g2_elem) && any(sub("\x1f.*$", "", g2_elem) %in% targets)) {
+    g2_elem <- g2[grepl("\x1f", g2, fixed = TRUE) & !g2 %in% wrote]
+    if (any(c(sub("\x1f.*$", "", g2_elem), setdiff(g2, wrote)) %in% targets) ||
+        any(table(unique(data.frame(targets, boxed))$targets) > 1L)) {
       return(rx_no("named global element written in same global step"))
     }
   }
@@ -1100,14 +1189,14 @@ rx_program <- function(step, idx, cols, globals, global_step = FALSE,
     w[is.na(w) | !(src[w + 1L] %in% 1L)] <- -1L
     as.integer(w)
   } else if (isTRUE(global_step)) {
-    w <- match(targets, names) - 1L
+    w <- match(wrote, names) - 1L
     w[is.na(w) | (src[w + 1L] %in% 1L)] <- -1L
     as.integer(w)
   } else rep(-1L, length(idx))
   prog <- rx_new_program(lapply(rules, function(r) rlang::quo_get_expr(r$quo)), names, writes,
                          lapply(comp, function(cp) rx_bind(cp$ir, names)))
   list(prog = prog, names = names, src = src, env = envs[[1]], targets = targets,
-       cols = names[src == 1L], globs = names[src == 2L], scope = names[src == 3L],
+       boxed = if (any(boxed)) as.integer(boxed), cols = names[src == 1L], globs = names[src == 2L], scope = names[src == 3L],
        mcols = names[src == 4L])
 }
 
@@ -1187,7 +1276,7 @@ rx_coverage <- function(go) {
       shape <- if (!is.null(s$by) && cls == "abm_global" &&
                    !rlang::is_symbol(rlang::quo_get_expr(s$by))) "`.by` other than a name"
       for (r in s$rules) {
-        cp <- rx_compile_memo(rlang::quo_get_expr(r$quo), rlang::quo_get_env(r$quo))
+        cp <- rx_compile_memo(rlang::quo_get_expr(r$quo), rlang::quo_get_env(r$quo), cls == "abm_global" && is.null(s$by))
         why <- shape %||% if (is_rx_no(cp)) unclass(cp) else ""
         rows[[length(rows) + 1L]] <<- data.frame(
           step = paste0(prefix, i), class = cls, target = r$target,

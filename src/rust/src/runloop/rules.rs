@@ -1336,7 +1336,7 @@ pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Re
     ins.extend(sv);
     // SAFETY: the program is kept alive by the plan's descriptor.
     let prog = unsafe { &*gp.prog };
-    let res = match prog.compute(ins, n, 1)? {
+    let res = match prog.compute(ins, n, usize::from(gp.boxed.is_empty()))? {
         Ok(r) => r,
         Err(d) => {
             expr::note_decline(&d);
@@ -1345,6 +1345,15 @@ pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Re
     };
     let mut out = List::new(res.len())?;
     for (i, v) in res.iter().enumerate() {
+        if gp.boxed.get(i) == Some(&1) {
+            let mut one = List::new(1)?;
+            one.set_value(0, expr::to_r(v, v.len())?)?;
+            out.set_value(i, savvy::Sexp(one.inner()))?;
+            continue;
+        }
+        if v.len() != 1 {
+            return decline("a result of the wrong length");
+        }
         out.set_value(i, expr::to_r(v, 1)?)?;
     }
     if values_only {

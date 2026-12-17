@@ -324,6 +324,10 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
             }
             Node::Block(out)
         }
+        "for" => Node::For(slot(1)?, boxed(2)?, boxed(3)?),
+        "jump" => Node::Jump(
+            logicals_of(l.get_by_index(1).ok_or_else(|| bad("jump"))?.0)?.first() == Some(&1),
+        ),
         "let" => Node::Let(slot(1)?, boxed(2)?),
         "local" => Node::Local(slot(1)?),
         "set_local_elem" => Node::SetLocalElem(slot(1)?, boxed(2)?, boxed(3)?),
@@ -397,8 +401,9 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
             let base = l.get_by_index(2).and_then(|v| f64::try_from(v).ok());
             Node::Libm(Libm::Log(base.ok_or_else(|| bad("logb base"))?), boxed(1)?)
         }
-        "union" | "intersect" | "setdiff" | "as_lgl" | "numeric" | "integer" => {
+        "concat" | "union" | "intersect" | "setdiff" | "as_lgl" | "numeric" | "integer" => {
             let v = match op.as_str() {
+                "concat" => Vec1::Concat,
                 "union" => Vec1::Union,
                 "intersect" => Vec1::Intersect,
                 "setdiff" => Vec1::Setdiff,
@@ -496,7 +501,12 @@ fn draws(n: &Node) -> bool {
         | Node::SampleInt(..)
         | Node::RDist(..)
         | Node::RankRandom(..) => true,
-        Node::Const(_) | Node::Input(_) | Node::N | Node::ConstVec(_) | Node::Local(_) => false,
+        Node::Const(_)
+        | Node::Input(_)
+        | Node::N
+        | Node::ConstVec(_)
+        | Node::Local(_)
+        | Node::Jump(_) => false,
         Node::Unary(_, x)
         | Node::Libm(_, x)
         | Node::Reduce(_, x)
@@ -513,6 +523,7 @@ fn draws(n: &Node) -> bool {
         | Node::Index(a, b)
         | Node::Elem(a, b)
         | Node::ShortLogic(_, a, b)
+        | Node::For(_, a, b)
         | Node::SetLocalElem(_, a, b)
         | Node::SetLocalIdx(_, a, b) => draws(a) || draws(b),
         Node::Fun(_, a)
@@ -615,6 +626,8 @@ fn runif_sites_of(n: &Node, solo: bool) -> Option<usize> {
         | Node::If(..)
         | Node::Block(..)
         | Node::Let(..)
+        | Node::For(..)
+        | Node::Jump(..)
         | Node::Local(..)
         | Node::SetLocalElem(..)
         | Node::SetLocalIdx(..)
@@ -1816,7 +1829,8 @@ impl RxProgram {
             body(None)?
         };
         Ok(match res {
-            Ok(r) if r.iter().any(|v| v.len() != out_n && v.len() != 1) => {
+            // (`out_n` 0: any length)
+            Ok(r) if out_n != 0 && r.iter().any(|v| v.len() != out_n && v.len() != 1) => {
                 Err(Decline("a result of the wrong length"))
             }
             other => other,

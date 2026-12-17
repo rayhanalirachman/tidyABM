@@ -585,3 +585,114 @@ test_that("a helper defined anew is used by the next run of the same go block", 
   f <- function(x) x + 1
   expect_equal(run(), 4)
 })
+
+test_that("for loops, break/next, and local helper functions compile and agree with R", {
+  withr::local_options(tidyABM.rng = "r")
+  setup <- abm_setup(agents = abm_agents(n = 7, x = ~seq_len(n) / 3, y = 2, k = 3L),
+                     globals = list(g = 2, z = 0))
+  run1 <- function(go, eng) {
+    withr::local_options(tidyABM.engine = eng)
+    as.list(abm_run(setup, go, ticks = 4, seed = 1, progress = FALSE)$agents)
+  }
+  h <- function(x, a) {
+    lo <- 0 * x; hi <- x
+    for (i in 1:30) { mid <- (lo + hi) / 2; up <- mid^2 < a; lo[up] <- mid[up]; hi[!up] <- mid[!up] }
+    lo
+  }
+  h2 <- function(x, a) { f <- function(u) a * u + b; b <- 3; for (i in seq_len(3)) x <- f(x) / 2; x }
+  h3 <- function(x, a) { f <- function(a) a + x; g1 <- function(x) f(x); g1(a) + x }
+  h3b <- function(x, a) { f <- function(u) u + q; q <- 2; g1 <- function(v) { q2 <- f(v); q2 * a }; g1(x) }
+  h4 <- function(x, n) { s <- 0 * x; for (i in seq_len(n)) s <- s + i; s }
+  h5 <- function(x, n) { for (i in seq_len(n)) q <- x; if (n > 0) q else x }
+  h6 <- function(x) { s <- 0 * x; for (i in 1:3) for (j in seq_len(i)) s <- s + i * j * x; s }
+  h7 <- function(x, a) { s <- 0; for (i in 1:4) s <- s + a; s }
+  h8 <- function(v) { s <- 0; for (i in seq_along(v)) s <- s + v[[i]]; s }
+  h9 <- function(x) { r <- x; for (i in 1:2) r <- r * 2; r }
+  b1 <- function(v, a) { s <- 0; for (j in seq_along(v)) { if (v[j] > a) break; s <- s + v[j] }; s }
+  b2 <- function(v, a) {
+    s <- 0
+    for (j in seq_along(v)) {
+      if (v[j] < a) next
+      for (q in 1:3) { if (q == 2) break; s <- s + q }
+      s <- s + v[j]
+    }
+    s
+  }
+  b3 <- function(v, a) {
+    o <- v
+    for (j in seq_along(v)) { left <- min(a, o[j]); o[j] <- o[j] - left; a <- a - left; if (a <= 0) break }
+    o
+  }
+  cases <- list(
+    fixed = abm_go(abm_rules(y ~ h(x, g), .scope = "population")),
+    closure = abm_go(abm_rules(x ~ h2(x, y))),
+    closure_shadow = abm_go(abm_rules(x ~ h3(x, y))),
+    closure_nested = abm_go(abm_rules(x ~ h3b(x, y))),
+    zero = abm_go(abm_rules(y ~ h4(x, z))),
+    unbound = abm_go(abm_rules(y ~ h5(x, z))),
+    column = abm_go(abm_rules(y ~ { for (i in 1:3) { y2 <- x + 1; x <- y2 * 2 }; x }, .scope = "population")),
+    loopvar = abm_go(abm_rules(y ~ { s <- 0 * x; for (k in c(1, 5)) { if (k > 2) s[k] <- k else s <- s + x }; s + k }, .scope = "population")),
+    nested = abm_go(abm_rules(y ~ h6(x))),
+    arg_once = abm_go(abm_rules(y ~ h7(x, x * 2 + 1))),
+    global = abm_go(abm_global(z ~ h8(x)), abm_rules(y ~ z)),
+    value = abm_go(abm_rules(y ~ if_else(x > 1, h9(x), 0))),
+    brk = abm_go(abm_global(z ~ b1(x, g)), abm_rules(y ~ z)),
+    nxt = abm_go(abm_global(z ~ b2(x, g / 2)), abm_rules(y ~ z)),
+    put = abm_go(abm_rules(y ~ b3(x, g), .scope = "population"))
+  )
+  for (nm in names(cases)) {
+    expect_identical(run1(cases[[nm]], "auto"), run1(cases[[nm]], "r"), info = nm)
+  }
+  expect_true(all(rx_coverage(cases$fixed)$path == "rust"))
+  expect_true(all(rx_coverage(cases$brk)$path == "rust"))
+  expect_true(all(rx_coverage(cases$put)$path == "rust"))
+})
+
+test_that("list globals and non-literal c() compile and agree with R", {
+  withr::local_options(tidyABM.rng = "r")
+  G <- list(
+    g = 2, z = 0, v = list(c(1, 2, 3)), i = list(1:3), l = list(c(TRUE, NA)),
+    s = list(c("a", "b")), nm = list(c(a = 1, b = 2)), f = list(factor(c("u", "w"))),
+    d = list(as.Date("2020-01-01")), r = list(list(p = c(5, 6), q = 1L, sub = list(w = 9))),
+    nul = list(NULL), two = list(1, c(4, 5)), m = list(matrix(1:4 / 2, 2)), e = list(numeric())
+  )
+  setup <- abm_setup(agents = abm_agents(n = 7, x = ~seq_len(n) / 3, y = 2, k = 3L), globals = G)
+  run1 <- function(go, eng) {
+    withr::local_options(tidyABM.engine = eng)
+    tryCatch({
+      o <- abm_run(setup, go, ticks = 4, seed = 1, progress = FALSE)
+      list(as.list(o$agents), as.list(as.data.frame(o$model)))
+    }, error = function(e) paste("ERR", conditionMessage(e)))
+  }
+  st <- function(...) abm_go(abm_global(...), abm_rules(y ~ z))
+  cases <- list(
+    read = abm_go(abm_rules(y ~ v[[1]][k] + x)),
+    write = st(v ~ list(v[[1]] * 2), z ~ sum(v[[1]])),
+    grow = st(v ~ list(c(v[[1]], sum(x))), z ~ length(v[[1]])),
+    ring = st(v ~ list(c(tail(v[[1]], 2), g)), z ~ v[[1]][1]),
+    rec = st(z ~ r[[1]]$p[2] + r[[1]]$q),
+    recsub = st(z ~ r[[1]]$sub$w),
+    recmiss = st(z ~ length(r[[1]]$zz)),
+    second = st(z ~ two[[2]][2]),
+    both = st(v ~ list(v[[1]] + 1), v ~ list(v[[1]] * 2), z ~ v[[1]][2]),
+    read_old = st(z ~ v[[1]][1], v ~ list(v[[1]] + 1)),
+    c_intdbl = st(v ~ list(c(i[[1]], 1.5)), z ~ sum(v[[1]])),
+    c_lglint = st(i ~ list(c(l[[1]], 4L)), z ~ length(i[[1]])),
+    c_str = st(s ~ list(c(s[[1]], "c")), z ~ length(s[[1]])),
+    c_empty = st(v ~ list(c(e[[1]], 3L))),
+    names = st(nm ~ list(nm[[1]] * 2), z ~ nm[[1]][2]),
+    fac = st(f ~ list(c(f[[1]], f[[1]]))),
+    date = st(d ~ list(c(d[[1]], d[[1]]))),
+    mat = st(z ~ sum(m[[1]])),
+    col = st(v ~ list(x + 1), z ~ v[[1]][7]),
+    na = st(l ~ list(c(l[[1]], NA)), z ~ length(l[[1]])),
+    draw = st(v ~ list(runif(1) + v[[1]]), z ~ v[[1]][1]),
+    drawrule = abm_go(abm_rules(y ~ x + runif(n()) * v[[1]][1])),
+    smp = abm_go(abm_rules(k ~ sample.int(3, n(), TRUE, prob = v[[1]]), .scope = "population"))
+  )
+  for (nm in names(cases)) {
+    expect_identical(run1(cases[[nm]], "auto"), run1(cases[[nm]], "r"), info = nm)
+  }
+  expect_true(all(rx_coverage(cases$ring)$path == "rust"))
+  expect_true(all(rx_coverage(cases$recsub)$path == "rust"))
+})

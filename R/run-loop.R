@@ -924,7 +924,7 @@ rl_prep_global <- function(step, state, mode = TRUE) {
   rl_scope_bind(list(kind = 2L, scope_match = FALSE,
                      groups = list(list(name = "", prog = p$prog$.ptr, cols = p$cols,
                                         globs = p$globs, targets = p$targets, scope = p$scope,
-                                        ew = FALSE))),
+                                        ew = FALSE, boxed = p$boxed))),
                 if (length(p$scope)) list(p$env))
 }
 

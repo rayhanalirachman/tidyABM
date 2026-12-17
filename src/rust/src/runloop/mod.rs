@@ -1293,6 +1293,8 @@ struct GroupPlan {
     /// (empty: every rule is in `prog`); `ridx` its index in `step$rules`
     order: Vec<i32>,
     ridx: Vec<i32>,
+    /// a global step: 1 for each target written as `list(value)` (empty: none)
+    boxed: Vec<i32>,
     /// the targets of every rule in `order`
     all_targets: Vec<SEXP>,
     /// the standing match's columns the program reads (after the scope values)
@@ -1799,6 +1801,7 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             mcols,
             order: ints(b"order")?,
             ridx: ints(b"ridx")?,
+            boxed: ints(b"boxed")?,
             all_targets,
             name: chars(name)?.first().copied().ok_or_else(|| bad("name"))?,
             prog,
@@ -2716,6 +2719,31 @@ fn bare_except_names(x: SEXP) -> savvy::Result<bool> {
     Ok(same != 0)
 }
 
+/// The bare atomic vector at `path` in the list `v`: `#k` the k-th element, else a
+/// name, parts set apart by `\x1f` (`rx_list_globals()`).
+fn list_elt(mut v: SEXP, path: &[u8]) -> savvy::Result<Option<SEXP>> {
+    for part in path.split(|&c| c == 0x1f) {
+        // SAFETY: reading the type tag of an element of a protected list.
+        if unsafe { rapi::TYPEOF(v) } != VECSXP || !bare_except_names(v)? {
+            return Ok(None);
+        }
+        let k = match part.strip_prefix(b"#") {
+            Some(k) => std::str::from_utf8(k)
+                .ok()
+                .and_then(|k| k.parse().ok())
+                .map(|k: usize| k - 1),
+            None => names_of(v)?.iter().position(|&nm| bytes(nm) == part),
+        };
+        match k {
+            Some(k) if k < len(v) => v = elt(v, k),
+            _ => return Ok(None),
+        }
+    }
+    // SAFETY: as above.
+    let ok = is_atomic_sexp(unsafe { rapi::TYPEOF(v) }) && all_bare(&[v])?;
+    Ok(ok.then_some(v))
+}
+
 /// Like [`read_globals`] + [`inputs`], plus resolves synthetic `<global>\x1f<key>`
 /// entries (compiled from `g[["key"]]`) directly from named atomic globals without
 /// allocating an R scalar. Returns `Ok(false)` when a global/key is missing or
@@ -2766,6 +2794,16 @@ fn read_globals_vals<'a>(st: SEXP, globs: &[SEXP], out: &mut Vec<Vals<'a>>) -> s
             let v = elt(gl_s, j);
             // SAFETY: reading type tag of protected global SEXP `v`.
             let t = unsafe { rapi::TYPEOF(v) };
+            if t == VECSXP {
+                let Some(v) = list_elt(v, key)? else {
+                    return Ok(false);
+                };
+                let Some(vv) = expr::vals_of(v, false)? else {
+                    return Ok(false);
+                };
+                out.push(vv);
+                continue;
+            }
             if !is_atomic_sexp(t) || !bare_except_names(v)? {
                 return Ok(false);
             }

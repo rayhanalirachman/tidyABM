@@ -1486,3 +1486,19 @@ test_that("abm_neighbours 1-D band abs(col - own_col) < c / <= c uses Band1D and
   )
   expect_engines_agree(m_sp, go_sp, ticks = 2, seed = 8)
 })
+
+test_that("multi-group exec_by and checks/until narrow to relevant groups", {
+  m <- abm_setup(
+    agents = list(
+      firms = abm_agents(n = 15, sector = ~rep(1:3, 5), rev = ~seq_len(n) * 1.0, share = 0),
+      households = abm_agents(n = 200, cash = ~seq_len(n) * 0.5)
+    )
+  )
+  go <- abm_go(
+    abm_rules(share ~ rev / sum(rev), .by = sector),
+    abm_rules(rev ~ rev + 1, when = .group == "firms")
+  )
+  expect_engines_agree(m, go, ticks = 3, seed = 11,
+                       checks = list(ok = ~sum(rev, na.rm = TRUE) > 0),
+                       until = ~sum(rev, na.rm = TRUE) > 500)
+})

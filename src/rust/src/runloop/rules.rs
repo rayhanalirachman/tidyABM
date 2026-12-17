@@ -1230,12 +1230,6 @@ pub(super) fn exec_global_bool(plan: &Plan, st: SEXP) -> savvy::Result<Option<bo
         }
         xs.len()
     } else {
-        for &c in &gp.cols {
-            match stacked_pad(groups, c, &sizes)? {
-                Some(v) => ins.push(v),
-                None => return decline("a column of another kind"),
-            }
-        }
         0
     };
     if !st_all_bare(&xs)? {
@@ -1263,7 +1257,15 @@ pub(super) fn exec_global_bool(plan: &Plan, st: SEXP) -> savvy::Result<Option<bo
     ins.extend(sv);
     // SAFETY: the program is kept alive by the plan's descriptor.
     let prog = unsafe { &*gp.prog };
-    let res = match prog.compute(ins, n, 1)? {
+    let win = if ng > 1 {
+        let Some(w) = stack_cols(prog, groups, &gp.cols, &sizes, n, &mut ins)? else {
+            return decline("a column of another kind");
+        };
+        Some(w)
+    } else {
+        None
+    };
+    let res = match prog.compute_win(ins, n, 1, win)? {
         Ok(r) => r,
         Err(d) => {
             expr::note_decline(&d);
@@ -1804,13 +1806,35 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             None => return decline("a group without columns"),
         }
     }
-    let n: usize = sizes.iter().sum();
+    // SAFETY: the program is kept alive by the plan's descriptor.
+    let prog = unsafe { &*gp.prog };
+    // narrow to the contiguous span of groups that hold the `.by` column when no rule
+    // writes `.by` or draws (groups lacking `.by` are all-NA and untouched by commit)
+    let has_draws = (0..gp.targets.len()).any(|k| prog.draws_rule(k));
+    let g_span = if ng > 1 && !has_draws && !gp.targets.contains(&by) {
+        let mut first = ng;
+        let mut last = 0;
+        for g in 0..ng {
+            if find(names_of(elt(groups, g))?, by).is_some() {
+                first = first.min(g);
+                last = g + 1;
+            }
+        }
+        if first < last {
+            first..last
+        } else {
+            return Ok(Some(keep(st)?));
+        }
+    } else {
+        0..ng
+    };
+    let n: usize = sizes[g_span.clone()].iter().sum();
     if n == 0 {
         return Ok(Some(keep(st)?));
     }
     let mut ins: Vec<Vals> = Vec::with_capacity(gp.cols.len() + gp.globs.len());
     for &c in &gp.cols {
-        match stacked_pad(groups, c, &sizes)? {
+        match stacked_pad_of(groups, c, &sizes, g_span.clone())? {
             Some(v) => ins.push(v),
             None => return decline("a column of another kind"),
         }
@@ -1830,7 +1854,7 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         return decline("a global or scope value of an unsupported type");
     };
     ins.extend(more);
-    let Some(key0) = stacked_pad(groups, by, &sizes)? else {
+    let Some(key0) = stacked_pad_of(groups, by, &sizes, g_span.clone())? else {
         return decline("a key of another kind");
     };
     let taking: Vec<bool> = match &key0 {
@@ -1842,8 +1866,6 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         Vals::Str(_) => return decline("a string key"),
     };
     let all_taking = taking.iter().all(|&t| t);
-    // SAFETY: the program is kept alive by the plan's descriptor.
-    let prog = unsafe { &*gp.prog };
     // what this step has written, by target, for later rules' keys and old values
     let mut written: Vec<(SEXP, Vals)> = Vec::new();
     let mut values: Vec<Vals> = Vec::with_capacity(gp.targets.len());
@@ -1870,13 +1892,14 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let old = match old_w {
                 Some(v) => Some(v),
                 None => {
-                    let present = (0..ng)
+                    let present = g_span
+                        .clone()
                         .filter(|&g| find(names_of(elt(groups, g)).unwrap_or(&[]), t).is_some())
                         .count();
                     if present == 0 {
                         None
                     } else {
-                        match stacked_pad(groups, t, &sizes)? {
+                        match stacked_pad_of(groups, t, &sizes, g_span.clone())? {
                             Some(v) => Some(v),
                             None => return decline("an old target of another kind"),
                         }
@@ -1905,21 +1928,56 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     for (k, &t) in gp.targets.iter().enumerate() {
         let mut start = 0;
         for (g, &sz) in sizes.iter().enumerate() {
-            let rows_g: Vec<usize> = (start..start + sz).collect();
-            start += sz;
+            let in_span = g_span.contains(&g);
+            let rows_start = start;
+            if in_span {
+                start += sz;
+            }
             if sz == 0 {
                 continue;
             }
             let gs = cur.as_ref().map_or(groups, |h| h.get());
             let base = elt(gs, g);
-            let v = ce::take(&values[k], &rows_g);
-            let tp = &taking[rows_g[0]..rows_g[0] + sz];
+            let tp_opt = in_span.then(|| &taking[rows_start..rows_start + sz]);
+            let any_take = tp_opt.is_some_and(|tp| tp.iter().any(|&b| b));
+            if !any_take && find(names_of(base)?, t).is_some() {
+                continue;
+            }
             // the new column is held here from the moment it exists (`to_r()`
             // returns it unprotected; anything allocating after it could free it)
             let mut hold = List::new(1)?;
-            let col = if tp.iter().all(|&b| b) {
+            let col = if let Some(tp) = tp_opt.filter(|tp| tp.iter().all(|&b| b)) {
+                let _ = tp;
+                let rows_g: Vec<usize> = (rows_start..rows_start + sz).collect();
+                let v = ce::take(&values[k], &rows_g);
                 expr::to_r(&v, sz)?
+            } else if !any_take {
+                // new target column on an untouched group: typed all-NA vector of length `sz`
+                let na_v = match &values[k] {
+                    Vals::Lgl(_) => Vals::Lgl(std::borrow::Cow::Owned(vec![
+                        tidyabm_core::sample::NA_INT;
+                        sz
+                    ])),
+                    Vals::Int(_) => Vals::Int(std::borrow::Cow::Owned(vec![
+                        tidyabm_core::sample::NA_INT;
+                        sz
+                    ])),
+                    Vals::Dbl(_) => {
+                        // SAFETY: reading a static of R's (R_NaReal).
+                        let na = unsafe { rapi::R_NaReal };
+                        Vals::Dbl(std::borrow::Cow::Owned(vec![na; sz]))
+                    }
+                    Vals::Str(_) => {
+                        // SAFETY: reading a static of R's (R_NaString).
+                        let na = unsafe { rapi::R_NaString as usize };
+                        Vals::Str(std::borrow::Cow::Owned(vec![na; sz]))
+                    }
+                };
+                expr::to_r(&na_v, sz)?
             } else {
+                let rows_g: Vec<usize> = (rows_start..rows_start + sz).collect();
+                let v = ce::take(&values[k], &rows_g);
+                let tp = tp_opt.expect("any_take implies in_span");
                 let old = match find(names_of(base)?, t) {
                     Some(j) => {
                         let c = elt(base, j);

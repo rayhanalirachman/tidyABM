@@ -367,25 +367,32 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
             };
             Node::Vec1(v, (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?)
         }
-        "sort" | "order" => {
+        "sort" | "order" | "order2" => {
             let flag = |i: usize| -> savvy::Result<i32> {
                 let v = logicals_of(l.get_by_index(i).ok_or_else(|| bad("sort flag"))?.0)?;
                 v.first().copied().ok_or_else(|| bad("sort flag"))
             };
-            let dec = flag(2)? == 1;
+            let two = op == "order2";
+            let fi = if two { 3 } else { 2 };
+            let dec = flag(fi)? == 1;
             let v = if op == "sort" {
                 Vec1::Sort(dec)
             } else {
                 Vec1::Order(
                     dec,
-                    match flag(3)? {
+                    match flag(fi + 1)? {
                         0 => 0,
                         1 => 1,
                         _ => 2,
                     },
                 )
             };
-            Node::Vec1(v, vec![arg(1)?])
+            let args = if two {
+                vec![arg(1)?, arg(2)?]
+            } else {
+                vec![arg(1)?]
+            };
+            Node::Vec1(v, args)
         }
         "match" | "duplicated" => {
             // a literal `nomatch` / `fromLast`

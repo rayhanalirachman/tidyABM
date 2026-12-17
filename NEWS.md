@@ -30,10 +30,11 @@
   the default `fast` generator, keeping row order; `options(tidyABM.rng = "r")`
   still matches R's tie order), and radius `abm_neighbours()` (parallelised for
   large populations).
-* Faster: `for` loops (`break`, `next`), local helper functions inside helpers,
-  `c(x, y)` on non-literals, and list-valued globals (`g[[1]]`, `g$f`,
-  `g ~ list(...)`) now run in Rust. A model that draws in a list-global step
-  gives different numbers for the same seed than before (with
+* Faster: `for` loops (`break`, `next`), local helper functions and random draws
+  inside helpers, two-key `order(x, y)`, `c(x, y)` on non-literals, and
+  list-valued globals (`g[[1]]`, `g$f`, `g ~ list(...)`) now run in Rust. A
+  model that draws in a newly compiled helper or list-global step gives
+  different numbers for the same seed than before (with
   `options(tidyABM.rng = "r")` it does not).
 * Faster: steps with more than one group where a column exists in only some of them
   (`.by` rules) or is integer in one and double in another, `rnorm()`/`runif()` with

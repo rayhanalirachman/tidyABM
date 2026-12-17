@@ -2265,7 +2265,11 @@ fn vec1<'a>(op: Vec1, mut vals: Vec<Vals<'a>>, h: &dyn Host) -> R<Vals<'a>> {
             Ok(pick_rows(&x, o.into_iter()))
         }
         Vec1::Order(dec, na) => {
-            let o = order_rows(&x, dec, na)?;
+            let o = if let Some(y) = vals.pop() {
+                order_rows2(&x, &y, dec, na)?
+            } else {
+                order_rows(&x, dec, na)?
+            };
             Ok(Vals::Int(Cow::Owned(
                 o.into_iter().map(|i| i as i32 + 1).collect(),
             )))
@@ -2776,6 +2780,73 @@ fn scalar_int(v: &Vals) -> R<i64> {
         return Err(Decline("an argument that is not one whole number"));
     }
     Ok(x as i64)
+}
+
+/// Two-key `order(x, y, decreasing =, na.last =)` (0-based, stable on ties).
+pub(crate) fn order_rows2(x: &Vals, y: &Vals, dec: bool, na: u8) -> R<Vec<usize>> {
+    if x.len() != y.len() {
+        return Err(Decline("order() of unequal lengths"));
+    }
+    let n = x.len();
+    if n > u32::MAX as usize {
+        return Err(Decline("order() of a long vector"));
+    }
+    let flip = if dec { u64::MAX } else { 0 };
+    let to_keys = |v: &Vals| -> R<Vec<Option<u64>>> {
+        match v {
+            Vals::Dbl(xs) => Ok(xs
+                .iter()
+                .map(|&e| {
+                    if e.is_nan() {
+                        None
+                    } else {
+                        let b = (if e == 0.0 { 0.0 } else { e }).to_bits();
+                        let k = if b >> 63 == 1 { !b } else { b | (1 << 63) };
+                        Some(k ^ flip)
+                    }
+                })
+                .collect()),
+            Vals::Int(xs) | Vals::Lgl(xs) => Ok(xs
+                .iter()
+                .map(|&e| {
+                    if e == NA_INT {
+                        None
+                    } else {
+                        Some(((e as u32 ^ 0x8000_0000) as u64) ^ flip)
+                    }
+                })
+                .collect()),
+            Vals::Str(_) => Err(Decline("order() of strings")),
+        }
+    };
+    let (kx, ky) = (to_keys(x)?, to_keys(y)?);
+    let mut idx: Vec<usize> = if na == 2 {
+        (0..n)
+            .filter(|&i| kx[i].is_some() && ky[i].is_some())
+            .collect()
+    } else {
+        (0..n).collect()
+    };
+    let cmp_opt = |a: Option<u64>, b: Option<u64>| match (a, b) {
+        (Some(p), Some(q)) => p.cmp(&q),
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => {
+            if na == 1 {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Less
+            }
+        }
+        (Some(_), None) => {
+            if na == 1 {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            }
+        }
+    };
+    idx.sort_by(|&a, &b| cmp_opt(kx[a], kx[b]).then_with(|| cmp_opt(ky[a], ky[b])));
+    Ok(idx)
 }
 
 /// The rows of `x` in `order(x, decreasing =, na.last =)` order (0-based). R's

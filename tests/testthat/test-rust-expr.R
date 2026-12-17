@@ -549,10 +549,11 @@ test_that("a model's own helpers are compiled in, and R gives the same", {
   dots <- function(...) sum(...)
   opt <- function(x = 1) x + 1
   again <- function(x) if (x > 0) again(x - 1) else x
-  none <- rx_coverage(abm_go(abm_rules(a ~ noisy(x), b ~ free(x), c ~ dots(x), d ~ again(x),
-                                       e ~ clamp(lo = 1), f ~ clamp(runif(1)), g ~ drawn(x),
+  none <- rx_coverage(abm_go(abm_rules(b ~ free(x), c ~ dots(x), d ~ again(x),
+                                       e ~ clamp(lo = 1), f ~ clamp(runif(1)),
                                        h ~ clamp({ u <- x; u }))))
-  expect_equal(none$path, rep("r", 8))
+  expect_equal(none$path, rep("r", 6))
+  expect_equal(rx_coverage(abm_go(abm_rules(a ~ noisy(x), g ~ drawn(x))))$path, c("rust", "rust"))
 
   # a helper works on its own copy, and a wrong call is R's error
   first0 <- function(x) { x[[1]] <- 0; sum(x) }
@@ -695,4 +696,39 @@ test_that("list globals and non-literal c() compile and agree with R", {
   }
   expect_true(all(rx_coverage(cases$ring)$path == "rust"))
   expect_true(all(rx_coverage(cases$recsub)$path == "rust"))
+})
+
+test_that("helpers that draw and two-key order(x, y) compile and agree with R", {
+  withr::local_options(tidyABM.rng = "r")
+  setup <- abm_setup(
+    agents = abm_agents(
+      n = 10,
+      x = ~c(2, 1, 2, NA, 1, 3, 2, 1, NA, 3),
+      y = ~c(5, 2, 1, 4, NA, 1, 1, 2, 3, 2),
+      z = 0
+    )
+  )
+  jitter_h <- function(v, s = 0.5) {
+    u <- runif(1)
+    v + s * u
+  }
+  go_draw <- abm_go(abm_rules(z ~ jitter_h(y, 0.25)))
+  expect_equal(rx_coverage(go_draw)$path, "rust")
+  run1 <- function(go, eng) {
+    withr::local_options(tidyABM.engine = eng)
+    abm_run(setup, go, ticks = 2, seed = 3, progress = FALSE)$agents
+  }
+  expect_identical(run1(go_draw, "auto"), run1(go_draw, "r"))
+
+  for (dec in c(FALSE, TRUE)) {
+    for (nl in list(TRUE, FALSE, NA)) {
+      go_ord <- if (identical(nl, NA)) {
+        rlang::inject(abm_go(abm_global(s ~ sum(order(x, y, decreasing = !!dec, na.last = NA)))))
+      } else {
+        rlang::inject(abm_go(abm_rules(z ~ order(x, y, decreasing = !!dec, na.last = !!nl), .scope = "population")))
+      }
+      expect_equal(rx_coverage(go_ord)$path, "rust")
+      expect_identical(run1(go_ord, "auto"), run1(go_ord, "r"))
+    }
+  }
 })

@@ -767,9 +767,17 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
     }
     v
   }
-  if (fn %in% c("order", "prod")) {
-    if (length(m$...) != 1L || !is.null(names(m$...))) no(paste0("`", fn, "()` of other than one vector"))
+  if (fn == "prod") {
+    if (length(m$...) != 1L || !is.null(names(m$...))) no("`prod()` of other than one vector")
     m$x <- m$...[[1]]
+  }
+  if (fn == "order") {
+    if (!length(m$...) %in% 1:2 || !is.null(names(m$...))) no("`order()` of other than one or two vectors")
+    m$x <- m$...[[1]]
+    if (length(m$...) == 2L) {
+      return(list("order2", walk(m$...[[1]]), walk(m$...[[2]]),
+                  flag(m$decreasing, FALSE), flag(m$na.last, TRUE, TRUE)))
+    }
   }
   if (is.null(m$x)) no(paste0("`", fn, "()` without `x`"))
   x <- walk(m$x)
@@ -912,11 +920,15 @@ rx_inline <- function(e, env, used, depth = 0L, own = character()) {
   }
   free <- if (identical(inner, env)) own
   body <- rx_tail(rx_inline(body, inner, used, depth + 1L, c(free, names(formals(f)), rx_assigned(body))))
-  heads <- unique(rx_calls(list(args, body)))
-  if (!all(heads %in% c("n", "~", rx_fn_names)) || any(c("return", "$", rx_draw_heads) %in% heads) ||
-      "n" %in% rx_calls(body) || !rx_heads_ok(setdiff(rx_calls(body), "~"), inner)) {
+  arg_heads <- unique(rx_calls(args))
+  body_heads <- unique(rx_calls(body))
+  heads <- unique(c(arg_heads, body_heads))
+  if (!all(heads %in% c("n", "~", rx_fn_names)) || any(c("return", "$") %in% heads) ||
+      any(rx_draw_heads %in% arg_heads) ||
+      "n" %in% body_heads || !rx_heads_ok(setdiff(body_heads, "~"), inner)) {
     return(e)
   }
+  body_draws <- any(rx_draw_heads %in% body_heads)
   set <- rx_assigned(body)
   id <- used$id <- (used$id %||% 0L) + 1L
   bound <- union(names(formals(f)), set)
@@ -927,8 +939,8 @@ rx_inline <- function(e, env, used, depth = 0L, own = character()) {
     a <- if (p %in% names(args)) args[[p]] else formals(f)[[p]]
     if (is.null(a)) return(e)
     # a name or a literal the body only reads stands where the argument does, as does
-    # any argument it reads once (not once per turn of a loop)
-    if (!p %in% set && (!is.call(a) || (sum(all.names(body) == p) < 2L && !"for" %in% heads))) {
+    # any argument it reads once (not once per turn of a loop or past a draw)
+    if (!p %in% set && (!is.call(a) || (!body_draws && sum(all.names(body) == p) < 2L && !"for" %in% heads))) {
       to[[p]] <- a
     } else {
       lets <- c(lets, call("<-", to[[p]], a))

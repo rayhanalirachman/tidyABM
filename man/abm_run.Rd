@@ -87,6 +87,8 @@ either option it is one core on Windows and in an R GUI such as RStudio
 (where forking is unsafe). Use \code{cores = 1} inside workers of your own.
 
 Each worker is forked with \code{\link[parallel:mclapply]{parallel::mclapply()}} and holds its own memory.
+On Unix, the first run stays in this session to time whether forking pays;
+short sweeps finish on one core.
 Windows cannot fork: there the runs go to a pool of R sessions started for
 the sweep (\code{\link[parallel:makePSOCKcluster]{parallel::makePSOCKcluster()}}), each with the caller's attached
 packages, \code{tidyABM} options and global workspace, which costs a second or

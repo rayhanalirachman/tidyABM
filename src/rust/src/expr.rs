@@ -37,8 +37,17 @@ pub struct RxProgram {
     cse_slots: usize,
     fast_cache: std::cell::RefCell<Option<(usize, usize, Option<ce::FastDblProg>)>>,
     fused: std::cell::RefCell<FusedCache>,
+    /// each rule split for [`RxProgram::compute_groups`], once asked for
+    segs: std::cell::RefCell<Vec<Option<Option<std::rc::Rc<Seg>>>>>,
     // the IR list: keeps the literal strings' CHARSXPs alive
     _ir: H,
+}
+
+/// A rule's passes over all groups, and the program of their elementwise parts.
+struct Seg {
+    per_row: Vec<bool>,
+    lifted: tidyabm_core::segment::Lifted,
+    prog: RxProgram,
 }
 
 /// Fewer rows than this are not worth looking a fused program up for.
@@ -745,9 +754,13 @@ struct RHost<'r> {
     na_str: usize,
     /// an R condition caught while calling R back, re-raised after `eval()`
     err: Option<savvy::Error>,
+    win: Option<Box<tidyabm_core::window::Windows>>,
 }
 
 impl Host for RHost<'_> {
+    fn windows(&mut self) -> Option<&mut Option<Box<tidyabm_core::window::Windows>>> {
+        Some(&mut self.win)
+    }
     fn na_real(&self) -> f64 {
         self.na_real
     }
@@ -1173,6 +1186,7 @@ impl RxProgram {
                 cse_slots,
                 fast_cache: std::cell::RefCell::new(None),
                 fused: std::cell::RefCell::new(FusedCache::default()),
+                segs: std::cell::RefCell::new(Vec::new()),
                 _ir: ir,
             })
         })
@@ -1338,6 +1352,7 @@ impl RxProgram {
                         na_real: h.na_real,
                         na_str: h.na_str,
                         err: None,
+                        win: None,
                     };
                     gprog.eval_cond_gated(ins, n, &pure_h, || rng.next_unif_fast(), scratch)
                 };
@@ -1400,6 +1415,7 @@ impl RxProgram {
             na_real,
             na_str,
             err: None,
+            win: None,
         };
         let Ok(mut fc) = self.fused.try_borrow_mut() else {
             return Ok(None);
@@ -1471,6 +1487,7 @@ impl RxProgram {
             na_real,
             na_str,
             err: None,
+            win: None,
         };
         let Ok(mut fc) = self.fused.try_borrow_mut() else {
             return Ok(false);
@@ -1550,6 +1567,7 @@ impl RxProgram {
                 na_real,
                 na_str,
                 err: None,
+                win: None,
             };
             let mut res = Vec::with_capacity(self.rules.len());
             for (k, rule) in self.rules.iter().enumerate() {
@@ -1631,6 +1649,125 @@ impl RxProgram {
         } else {
             self.eval_one(k, ins, n, None, Vec::new())
         }
+    }
+
+    /// Rule `k` once per group in passes over all of them ([`tidyabm_core::segment`]):
+    /// `ins` are laid out group after group, the groups of `sizes` rows; the result too.
+    /// `None` where it must be evaluated group by group (nothing is drawn then).
+    pub(crate) fn compute_groups(
+        &self,
+        k: usize,
+        ins: &[Vals],
+        per_row: &[bool],
+        sizes: &[usize],
+        n: usize,
+        rng: Option<&mut RRng>,
+    ) -> savvy::Result<Option<Result<Vals<'static>, Decline>>> {
+        use tidyabm_core::segment;
+        if ins
+            .iter()
+            .zip(per_row)
+            .any(|(v, &r)| v.len() != if r { n } else { 1 })
+        {
+            return Ok(None);
+        }
+        let seg = {
+            let mut segs = self.segs.borrow_mut();
+            if segs.len() <= k {
+                segs.resize_with(self.rules.len(), || None);
+            }
+            match &segs[k] {
+                Some(None) => return Ok(None),
+                Some(Some(s)) if s.per_row == per_row => s.clone(),
+                _ => {
+                    let made = match segment::lift(&self.rules[k], per_row) {
+                        None => None,
+                        Some(lifted) => Some(std::rc::Rc::new(Seg {
+                            per_row: per_row.to_vec(),
+                            prog: RxProgram {
+                                rules: lifted.rules.clone(),
+                                writes: vec![None; lifted.rules.len()],
+                                draws: false,
+                                cse_slots: 0,
+                                fast_cache: std::cell::RefCell::new(None),
+                                fused: std::cell::RefCell::new(FusedCache::default()),
+                                segs: std::cell::RefCell::new(Vec::new()),
+                                _ir: store::keep(self._ir.get())?,
+                            },
+                            lifted,
+                        })),
+                    };
+                    segs[k] = Some(made.clone());
+                    match made {
+                        Some(s) => s,
+                        None => return Ok(None),
+                    }
+                }
+            }
+        };
+        let l = &seg.lifted;
+        let mut all: Vec<Vals> = ins
+            .iter()
+            .map(|v| tidyabm_core::expr::lend(v, None))
+            .collect();
+        // the draws group after group, each group's sites in the rule's order
+        if !l.sites.is_empty() {
+            let Some(r) = rng else {
+                return Ok(None);
+            };
+            let mut cols = vec![vec![0.0; n]; l.sites.len()];
+            let mut at = 0;
+            for &s in sizes {
+                for (c, d) in cols.iter_mut().zip(&l.sites) {
+                    let f = if d.norm {
+                        rapi::Rf_rnorm
+                    } else {
+                        rapi::Rf_runif
+                    };
+                    let g = &mut c[at..at + s];
+                    if d.per_row {
+                        r.fill(g, Draw::Rmath2(f, d.a, d.b))?;
+                    } else {
+                        r.fill(&mut g[..1], Draw::Rmath2(f, d.a, d.b))?;
+                        let x = g[0];
+                        g.fill(x);
+                    }
+                }
+                at += s;
+            }
+            if cols.iter().flatten().any(|x| x.is_nan()) {
+                return Ok(Some(Err(Decline("runif()/rnorm() made NaN (R warns)"))));
+            }
+            all.extend(cols.into_iter().map(|c| Vals::Dbl(Cow::Owned(c))));
+        }
+        let mut h = self.host(None, Vec::new());
+        // a reduction reads only values made before it: the arguments are in that order
+        for a in &l.aggs {
+            let arg = |j: usize, all: &[Vals]| -> savvy::Result<Result<Vals<'static>, Decline>> {
+                Ok(seg.prog.compute_one(j, all, n)?.map(owned))
+            };
+            let x = match (&a.of, a.keep) {
+                (None, _) => None,
+                (Some(_), _) => match arg(a.arg, &all)? {
+                    Ok(v) => Some(v),
+                    Err(d) => return Ok(Some(Err(d))),
+                },
+            };
+            let c = match a.keep {
+                None => None,
+                Some(j) => match arg(j, &all)? {
+                    Ok(v) => Some(v),
+                    Err(d) => return Ok(Some(Err(d))),
+                },
+            };
+            match a.spread(x, c, sizes, n, &mut h) {
+                Ok(v) => all.push(v),
+                Err(d) => return Ok(Some(Err(d))),
+            }
+        }
+        Ok(Some(
+            seg.prog.compute_one(l.rules.len() - 1, &all, n)?.map(owned),
+        ))
     }
 
     /// Rule `k` as [`RxProgram::compute_one`], drawing from `rng` the caller already
@@ -1716,6 +1853,7 @@ impl RxProgram {
             na_real,
             na_str,
             err: None,
+            win: None,
         }
     }
 
@@ -1768,9 +1906,25 @@ impl RxProgram {
     /// condition raised while calling R back is the outer `Err`.
     pub(crate) fn compute<'a>(
         &self,
+        ins: Vec<Vals<'a>>,
+        n: usize,
+        out_n: usize,
+    ) -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
+        self.compute_win(ins, n, out_n, None)
+    }
+
+    pub(crate) fn rules(&self) -> &[Node] {
+        &self.rules
+    }
+
+    /// [`RxProgram::compute`] over several stacked groups, `win` telling which rows of
+    /// each column count.
+    pub(crate) fn compute_win<'a>(
+        &self,
         mut ins: Vec<Vals<'a>>,
         n: usize,
         out_n: usize,
+        mut win: Option<Box<tidyabm_core::window::Windows>>,
     ) -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
         // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
         let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
@@ -1781,6 +1935,7 @@ impl RxProgram {
                 na_real,
                 na_str,
                 err: None,
+                win: win.take(),
             };
             if let Some(r) = self.fused_rules(0, self.rules.len(), true, &ins, n, &mut h) {
                 return match r {
@@ -1862,6 +2017,7 @@ impl RxProgram {
                 na_real,
                 na_str,
                 err: None,
+                win: None,
             };
             if let Some(r) = self.fused_rules(start, end, false, ins, n, &mut h) {
                 return match r {
@@ -1989,6 +2145,7 @@ impl<'r> Evaluator<'r> {
                 na_real,
                 na_str,
                 err: None,
+                win: None,
             },
         }
     }
@@ -2057,6 +2214,7 @@ pub(crate) fn assign_rows(
         na_real,
         na_str,
         err: None,
+        win: None,
     };
     Ok(ce::assign_rows(old, value.clone(), rows, &h))
 }
@@ -2072,6 +2230,7 @@ pub(crate) fn with_host<T>(f: impl FnOnce(&dyn Host) -> T) -> T {
         na_real,
         na_str,
         err: None,
+        win: None,
     };
     f(&h)
 }

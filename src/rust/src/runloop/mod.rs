@@ -3841,10 +3841,21 @@ fn stacked_col<'a>(groups: SEXP, name: SEXP) -> savvy::Result<Option<Vals<'a>>> 
 /// `None` (decline) when no group has it, when some hold strings and some do not,
 /// or a column has attributes.
 fn stacked_pad<'a>(groups: SEXP, name: SEXP, sizes: &[usize]) -> savvy::Result<Option<Vals<'a>>> {
+    stacked_pad_of(groups, name, sizes, 0..len(groups))
+}
+
+/// [`stacked_pad`] of the groups `which` alone.
+fn stacked_pad_of<'a>(
+    groups: SEXP,
+    name: SEXP,
+    sizes: &[usize],
+    which: std::ops::Range<usize>,
+) -> savvy::Result<Option<Vals<'a>>> {
     use std::borrow::Cow;
-    let ng = len(groups);
+    let sizes = &sizes[which.clone()];
+    let (ng, g0) = (which.len(), which.start);
     if ng == 1 {
-        let g = elt(groups, 0);
+        let g = elt(groups, g0);
         let Some(j) = find(names_of(g)?, name) else {
             return Ok(None);
         };
@@ -3855,7 +3866,7 @@ fn stacked_pad<'a>(groups: SEXP, name: SEXP, sizes: &[usize]) -> savvy::Result<O
         return expr::vals_of(col, false);
     }
     let mut parts: Vec<Option<SEXP>> = Vec::with_capacity(ng);
-    for k in 0..ng {
+    for k in which {
         let g = elt(groups, k);
         parts.push(find(names_of(g)?, name).map(|j| elt(g, j)));
     }

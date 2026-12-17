@@ -11,7 +11,9 @@ pub mod more;
 pub mod neighbours;
 pub mod reduce;
 pub mod sample;
+pub mod segment;
 pub mod store;
+pub mod window;
 pub mod xoshiro;
 
 use std::any::Any;

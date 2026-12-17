@@ -25,6 +25,22 @@ fn eval_per_group(
             }
         })
         .collect();
+    let rows: Vec<bool> = (0..ins.len()).map(&per_row).collect();
+    let whole =
+        |rng: Option<&mut crate::rng::RRng>| prog.compute_groups(k, &laid, &rows, sizes, n, rng);
+    let w = if prog.draws_rule(k) {
+        crate::rng::with_rng(|r| whole(Some(r)))?
+    } else {
+        whole(None)?
+    };
+    match w {
+        Some(Ok(v)) => return Ok(Some(tidyabm_core::segment::scatter(v, order))),
+        Some(Err(d)) => {
+            expr::note_decline(&d);
+            return Ok(None);
+        }
+        None => {}
+    }
     let run = |mut rng: Option<&mut crate::rng::RRng>| -> savvy::Result<Result<Vec<Vals<'static>>, Decline>> {
         let mut parts = Vec::with_capacity(sizes.len());
         let mut sliced = Vec::with_capacity(laid.len());
@@ -1264,6 +1280,77 @@ pub(super) fn exec_global_bool(plan: &Plan, st: SEXP) -> savvy::Result<Option<bo
     Ok(None)
 }
 
+/// The columns `cols` of several groups stacked and put before the values in `ins`, with
+/// the rows each is known in; a column only read there holds no other row.
+fn stack_cols(
+    prog: &expr::RxProgram,
+    groups: SEXP,
+    cols: &[SEXP],
+    sizes: &[usize],
+    n: usize,
+    ins: &mut Vec<Vals>,
+) -> savvy::Result<Option<Box<tidyabm_core::window::Windows>>> {
+    use tidyabm_core::window::{Col, Windows};
+    let ng = sizes.len();
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(sizes.iter().scan(0, |s, &x| {
+            *s += x;
+            Some(*s)
+        }))
+        .collect();
+    let gnames = names_of(groups)?;
+    let mut spans = Vec::with_capacity(cols.len());
+    let mut win = Windows {
+        n,
+        cols: Vec::with_capacity(cols.len()),
+    };
+    for &c in cols {
+        let (mut first, mut last) = (ng, 0);
+        for g in 0..ng {
+            if find(names_of(elt(groups, g))?, c).is_some() {
+                first = first.min(g);
+                last = g + 1;
+            }
+        }
+        if first >= last {
+            (first, last) = (0, ng);
+        }
+        let runs = if bytes(c) == b".group" && gnames.len() == ng {
+            (0..ng)
+                .map(|g| (gnames[g] as usize, (starts[g], starts[g + 1])))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        win.cols.push(Col {
+            rows: (starts[first], starts[last]),
+            compact: false,
+            runs,
+        });
+        spans.push(first..last);
+    }
+    // the values stand where they will once the columns are put before them
+    let mut all: Vec<Vals> = cols
+        .iter()
+        .map(|_| Vals::Lgl(std::borrow::Cow::Borrowed(&[])))
+        .collect();
+    all.append(ins);
+    let mut full = vec![false; cols.len()];
+    for r in prog.rules() {
+        win.mark_full(r, &all, &mut full);
+    }
+    for (k, &c) in cols.iter().enumerate() {
+        win.cols[k].compact = !full[k];
+        let of = if full[k] { 0..ng } else { spans[k].clone() };
+        match stacked_pad_of(groups, c, sizes, of)? {
+            Some(v) => all[k] = v,
+            None => return Ok(None),
+        }
+    }
+    *ins = all;
+    Ok(Some(Box::new(win)))
+}
+
 /// `abm_global()` natively (also for one group): each
 /// rule over all groups stacked, the later rules seeing the earlier writes.
 pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Result<Option<H>> {
@@ -1303,12 +1390,6 @@ pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Re
         }
         xs.len()
     } else {
-        for &c in &gp.cols {
-            match stacked_pad(groups, c, &sizes)? {
-                Some(v) => ins.push(v),
-                None => return decline("a column of another kind"),
-            }
-        }
         0
     };
     if !st_all_bare(&xs)? {
@@ -1336,7 +1417,15 @@ pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Re
     ins.extend(sv);
     // SAFETY: the program is kept alive by the plan's descriptor.
     let prog = unsafe { &*gp.prog };
-    let res = match prog.compute(ins, n, usize::from(gp.boxed.is_empty()))? {
+    let win = if ng > 1 {
+        let Some(w) = stack_cols(prog, groups, &gp.cols, &sizes, n, &mut ins)? else {
+            return decline("a column of another kind");
+        };
+        Some(w)
+    } else {
+        None
+    };
+    let res = match prog.compute_win(ins, n, usize::from(gp.boxed.is_empty()), win)? {
         Ok(r) => r,
         Err(d) => {
             expr::note_decline(&d);

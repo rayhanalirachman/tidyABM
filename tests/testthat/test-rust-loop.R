@@ -1347,3 +1347,50 @@ test_that("a seeded run does not depend on the runs before it or on its measures
     expect_identical(run(list(a = ~sum(z), b = ~max(z)))$agents, cold$agents, info = k)
   }
 })
+
+test_that("multi-group window narrowing agrees with R on NAs, empty groups, missing cols, mixed types", {
+  m <- abm_setup(
+    agents = list(
+      firms = abm_agents(n = 12, x = ~c(1:10, NA, 12), k = ~seq_len(n), only_f = ~seq_len(n) * 2),
+      households = abm_agents(n = 30, x = ~seq_len(n) / 2, k = ~seq_len(n) * 1.5),
+      empty = abm_agents(n = 0, x = numeric())
+    ),
+    globals = list(s_all = 0, s_f = 0, mx = 0, mn = 0, any_hi = FALSE)
+  )
+  go <- abm_go(
+    abm_global(
+      s_all ~ sum(x, na.rm = TRUE),
+      s_f ~ sum(only_f, na.rm = TRUE),
+      mx ~ max(k, na.rm = TRUE),
+      mn ~ min(only_f, na.rm = TRUE),
+      any_hi ~ any(only_f > 10, na.rm = TRUE)
+    ),
+    abm_rules(x ~ x + 0.1, when = .group == "firms")
+  )
+  expect_engines_agree(m, go, ticks = 3, seed = 7)
+})
+
+test_that("single-pass per-group (.by) rules agree with R on singletons, NAs, when, and draws", {
+  m <- abm_setup(
+    agents = abm_agents(
+      n = 40,
+      grp = ~c(1L, rep(2:9, length.out = n - 1L)),
+      x = ~ifelse(seq_len(n) %% 7 == 0, NA_real_, seq_len(n) / 3),
+      y = 0,
+      z = 0
+    )
+  )
+  go <- abm_go(
+    abm_rules(
+      y ~ sum(x, na.rm = TRUE) / n(),
+      z ~ x - mean(x, na.rm = TRUE) + runif(1),
+      .by = grp
+    ),
+    abm_rules(
+      y ~ max(y, na.rm = TRUE) + runif(n()),
+      .by = grp,
+      when = !is.na(x)
+    )
+  )
+  expect_engines_agree(m, go, ticks = 4, seed = 19)
+})

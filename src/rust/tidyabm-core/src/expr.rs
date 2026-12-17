@@ -346,6 +346,10 @@ pub trait Host {
     /// Is the string all ASCII? (ASCII strings are never marked with an encoding,
     /// so two ASCII strings at different addresses differ.)
     fn str_ascii(&self, s: usize) -> bool;
+    /// What is known of the stacked groups' columns, when there are several groups.
+    fn windows(&mut self) -> Option<&mut Option<Box<crate::window::Windows>>> {
+        None
+    }
     /// `runif(n)` from R's generator.
     fn runif(&mut self, n: usize) -> Result<Vec<f64>, Decline>;
     /// Rmath over `m` rows, operands of length 1 or `m`: 0 `R_pow(x, y)`,
@@ -900,6 +904,17 @@ fn eval_with<'a>(
     mut cse: Option<&mut [Option<Vals<'a>>]>,
     locals: &mut Vec<Option<Vals<'a>>>,
 ) -> R<Vals<'a>> {
+    if let Node::Reduce(..) | Node::ReduceNaRm(..) | Node::Extreme(..) | Node::AnyAll(..) = node {
+        if let Some(w) = h.windows().and_then(Option::take) {
+            let v = w
+                .narrow(node, inputs)
+                .map(|(sub, m)| eval_with(node, &sub, m, h, None, &mut Vec::new()).map(owned));
+            *h.windows().expect("taken from it") = Some(w);
+            if let Some(v) = v {
+                return v;
+            }
+        }
+    }
     match node {
         Node::Cse(slot, last, inner) => {
             if let Some(c) = cse {
@@ -1542,6 +1557,104 @@ fn eval_fr8<'a>(
 
 /// Whether `node` contains blocks, locals, mutations, or short-circuiting logic
 /// (for which CSE is skipped so it never hoists across mutations or lazy evaluation).
+/// The reduction `of` of the one argument `x`.
+pub fn reduce_one(of: &Node, x: Vals<'_>, h: &mut dyn Host) -> R<Vals<'static>> {
+    let m = x.len();
+    eval(of, &[x], m, h).map(owned)
+}
+
+/// `x[c]` with a condition per element.
+pub fn index_lgl<'a>(x: Vals<'a>, c: &[i32], h: &dyn Host) -> Vals<'a> {
+    match x {
+        Vals::Dbl(v) => Vals::Dbl(Cow::Owned(keep_where(&v, c, h.na_real()))),
+        Vals::Int(v) => Vals::Int(Cow::Owned(keep_where(&v, c, NA_INT))),
+        Vals::Lgl(v) => Vals::Lgl(Cow::Owned(keep_where(&v, c, NA_INT))),
+        Vals::Str(v) => Vals::Str(Cow::Owned(keep_where(&v, c, h.na_str()))),
+    }
+}
+
+/// `v` holding its own elements.
+pub fn owned(v: Vals<'_>) -> Vals<'static> {
+    match v {
+        Vals::Lgl(x) => Vals::Lgl(Cow::Owned(x.into_owned())),
+        Vals::Int(x) => Vals::Int(Cow::Owned(x.into_owned())),
+        Vals::Dbl(x) => Vals::Dbl(Cow::Owned(x.into_owned())),
+        Vals::Str(x) => Vals::Str(Cow::Owned(x.into_owned())),
+    }
+}
+
+impl Node {
+    /// `f` of each direct child, in evaluation order.
+    pub fn each_child(&self, f: &mut dyn FnMut(&Node)) {
+        match self {
+            Node::Const(_)
+            | Node::Input(_)
+            | Node::N
+            | Node::ConstVec(_)
+            | Node::Runif
+            | Node::Jump(_)
+            | Node::Local(_) => {}
+            Node::Unary(_, a)
+            | Node::Libm(_, a)
+            | Node::Reduce(_, a)
+            | Node::ReduceNaRm(_, a)
+            | Node::Cast(_, a)
+            | Node::Abs(a)
+            | Node::AnyAll(_, _, a)
+            | Node::SeqLen(a)
+            | Node::SeqAlong(a)
+            | Node::Length(a)
+            | Node::RankRandom(a)
+            | Node::Let(_, a)
+            | Node::Cse(_, _, a) => f(a),
+            Node::Bin(_, a, b)
+            | Node::In(a, b)
+            | Node::Index(a, b)
+            | Node::Elem(a, b)
+            | Node::Rand(_, a, b)
+            | Node::SetLocalElem(_, a, b)
+            | Node::SetLocalIdx(_, a, b)
+            | Node::For(_, a, b)
+            | Node::ShortLogic(_, a, b)
+            | Node::Draw1(_, a, b) => {
+                f(a);
+                f(b)
+            }
+            Node::IfElse(a, b, c) | Node::Between(a, b, c) | Node::BaseIfElse(a, b, c) => {
+                f(a);
+                f(b);
+                f(c)
+            }
+            Node::If(a, b, c) => {
+                f(a);
+                f(b);
+                c.iter().for_each(|c| f(c))
+            }
+            Node::CaseWhen(pairs, def) => {
+                for (c, v) in pairs {
+                    f(c);
+                    f(v)
+                }
+                def.iter().for_each(|d| f(d))
+            }
+            Node::PMinMax(_, a)
+            | Node::Fun(_, a)
+            | Node::Coalesce(a)
+            | Node::Block(a)
+            | Node::Extreme(_, _, a)
+            | Node::Vec1(_, a) => a.iter().for_each(f),
+            Node::Sample(x, sz, _, prob) | Node::SampleInt(x, sz, _, prob) => {
+                f(x);
+                sz.iter().chain(prob).for_each(|s| f(s))
+            }
+            Node::RDist(_, _, a, b) => {
+                f(a);
+                b.iter().for_each(|b| f(b))
+            }
+        }
+    }
+}
+
 fn has_imperative(node: &Node) -> bool {
     match node {
         Node::Block(..)
@@ -3492,12 +3605,7 @@ fn index<'a>(x: Vals<'a>, i: &Vals, h: &dyn Host) -> R<Vals<'a>> {
     // `x[cond]`, one condition per element: kept without a list of positions
     if let Vals::Lgl(c) = i {
         if c.len() == m {
-            return Ok(match x {
-                Vals::Dbl(v) => Vals::Dbl(Cow::Owned(keep_where(&v, c, h.na_real()))),
-                Vals::Int(v) => Vals::Int(Cow::Owned(keep_where(&v, c, NA_INT))),
-                Vals::Lgl(v) => Vals::Lgl(Cow::Owned(keep_where(&v, c, NA_INT))),
-                Vals::Str(v) => Vals::Str(Cow::Owned(keep_where(&v, c, h.na_str()))),
-            });
+            return Ok(index_lgl(x, c, h));
         }
     }
     // one pass over the positions (checked first), no list of them in between

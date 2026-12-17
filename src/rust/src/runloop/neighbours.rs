@@ -801,7 +801,6 @@ struct CsrIn<'a> {
     sorted_j: &'a [u32],
     sorted_d: &'a [f64],
     na_real: f64,
-    nan: f64,
 }
 
 struct CsrBlk<'a> {
@@ -822,8 +821,17 @@ fn csr_threaded(
     bsz: usize,
 ) -> Option<Vec<Option<Vec<f64>>>> {
     let n_expr = inp.fns.iter().filter(|&&f| f != 0).count();
-    prog.with_fast_prog(1, 1 + n_expr, |fp| {
-        let fp = fp?;
+    let ins = csr_shape(inp);
+    let fp = &prog.fused_prog(1, 1 + n_expr, &ins)?;
+    // a column of another type is not gathered; strings need R
+    let dbl = |v: &Option<Vals>| matches!(v, None | Some(Vals::Dbl(_)));
+    let other = |(k, (c, o))| !(dbl(c) && dbl(o)) && fp.reads(k);
+    if inp.cand.iter().zip(inp.own).enumerate().any(other)
+        || inp.rest.iter().any(|v| matches!(v, Vals::Str(_)))
+    {
+        return None;
+    }
+    {
         let mut cols: Vec<Option<Vec<f64>>> = inp
             .fns
             .iter()
@@ -851,7 +859,18 @@ fn csr_threaded(
         });
         drop(its);
         (!bail.load(std::sync::atomic::Ordering::Relaxed)).then_some(cols)
-    })
+    }
+}
+
+/// Inputs of the kinds and shapes every block of `inp` has (two rows).
+fn csr_shape<'a>(inp: &CsrIn<'a>) -> Vec<Vals<'a>> {
+    let col = |d: &'static [f64]| Vals::Dbl(std::borrow::Cow::Borrowed(d));
+    let cols = inp.cand.iter().zip(inp.own).map(|(c, o)| match (c, o) {
+        (Some(Vals::Dbl(_)), _) | (None, Some(Vals::Dbl(_))) => col(&[0.0, 0.0]),
+        (None, None) if inp.need_dist => col(&[0.0, 0.0]),
+        _ => col(&[0.0]),
+    });
+    cols.chain(inp.rest.iter().cloned()).collect()
 }
 
 #[derive(Default)]
@@ -859,7 +878,7 @@ struct CsrBlkScratch {
     seg_agent: Vec<usize>,
     seg_end: Vec<usize>,
     bufs: Vec<Vec<f64>>,
-    fast: tidyabm_core::expr::FastScratch,
+    fused: tidyabm_core::fused::FusedScratch,
     recycle: Vec<f64>,
 }
 
@@ -869,7 +888,7 @@ thread_local! {
 }
 
 /// One block of focal agents; `false` when the program cannot run on these inputs.
-fn csr_block(fp: &tidyabm_core::expr::FastDblProg, inp: &CsrIn, blk: &mut CsrBlk) -> bool {
+fn csr_block(fp: &tidyabm_core::fused::FusedProg, inp: &CsrIn, blk: &mut CsrBlk) -> bool {
     use std::borrow::Cow;
     let a = blk.start;
     let b = a + blk.seen.len();
@@ -885,7 +904,7 @@ fn csr_block(fp: &tidyabm_core::expr::FastDblProg, inp: &CsrIn, blk: &mut CsrBlk
             seg_agent,
             seg_end,
             bufs,
-            fast,
+            fused,
             recycle,
         } = &mut *sc;
         seg_agent.clear();
@@ -935,15 +954,15 @@ fn csr_block(fp: &tidyabm_core::expr::FastDblProg, inp: &CsrIn, blk: &mut CsrBlk
         if !fp.can_run(&ins, np) {
             return false;
         }
-        if fp.eval(&ins, inp.na_real, inp.nan, fast).is_err() {
+        let Ok(res) = expr::with_host(|h| fp.eval(&ins, np, h, &[], fused)) else {
             return false;
-        }
+        };
         let mut k = 0;
         for (r, &f) in inp.fns.iter().enumerate() {
             if f == 0 {
                 continue;
             }
-            let Vals::Dbl(x) = fp.outputs()[k].as_vals(&ins, fast) else {
+            let Vals::Dbl(x) = &res[k] else {
                 return false;
             };
             let xs: &[f64] = if x.len() == 1 && np > 1 {
@@ -3259,7 +3278,6 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         } else {
             Vec::new()
         };
-        let mut fast_scratch = tidyabm_core::expr::FastScratch::default();
         let mut dbl_recycle: Vec<f64> = Vec::new();
 
         let gather_into = |src: &Vals, idx: &[usize], dst: &mut Vals<'static>| {
@@ -3381,13 +3399,8 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     }
                 }
                 if n_expr_rules > 0 {
-                    match prog.eval_range_with_scratch(
-                        1,
-                        1 + n_expr_rules,
-                        &pair_ins,
-                        np,
-                        &mut fast_scratch,
-                        |expr_idx, v| {
+                    let mut each =
+                        |expr_idx: usize, v: Vals| -> savvy::Result<Result<(), Decline>> {
                             let r = expr_to_rule[expr_idx];
                             let f = fns[r];
                             match (f, &v) {
@@ -3529,9 +3542,18 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                                 _ => return Err(bad("pair summary fn")),
                             }
                             Ok(Ok(()))
-                        },
-                    )? {
-                        Ok(()) => {}
+                        };
+                    let mut done = prog.compute_range(1, 1 + n_expr_rules, &pair_ins, np)?;
+                    if let Ok(res) = &mut done {
+                        for (k, v) in std::mem::take(res).into_iter().enumerate() {
+                            if let Err(d) = each(k, v)? {
+                                done = Err(d);
+                                break;
+                            }
+                        }
+                    }
+                    match done {
+                        Ok(_) => {}
                         Err(d) => {
                             expr::note_decline(&d);
                             return Ok(None);
@@ -3563,8 +3585,6 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 } = &mut *scr;
                 let (nth, bsz) = block_plan(n, total);
                 if nth > 1 && !has_dx_dy && n_expr_rules > 0 && fns.iter().all(|&f| f <= 2) {
-                    // SAFETY: reading a static of R's (R_NaN).
-                    let nan = unsafe { rapi::R_NaN };
                     let inp = CsrIn {
                         cand: &cand,
                         own: &own,
@@ -3576,7 +3596,6 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         sorted_j,
                         sorted_d,
                         na_real,
-                        nan,
                     };
                     if let Some(cols) = csr_threaded(prog, &inp, &mut seen, n, nth, bsz) {
                         for (r, c) in cols.into_iter().enumerate() {

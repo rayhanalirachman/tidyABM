@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 /// Rows per chunk: eight registers of doubles fit the L1 cache.
-pub const CHUNK: usize = 256;
+pub const CHUNK: usize = 1024;
 
 /// The program cannot give `eval`'s answer here; run the tree evaluator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1193,12 +1193,23 @@ impl FusedProg {
 
     /// Does `ins` have the signature this program was compiled for?
     pub fn can_run(&self, ins: &[Vals<'_>], n: usize) -> bool {
-        n >= 2
-            && ins.len() == self.sig.len()
+        ins.len() == self.sig.len()
             && ins
                 .iter()
                 .zip(&self.sig)
                 .all(|(v, s)| Ty::of(v) == s.0 && v.len() == if s.1 { 1 } else { n })
+    }
+
+    /// Does the program read input `k`?
+    pub fn reads(&self, k: usize) -> bool {
+        let of = |o: &Opd| matches!(o.src, Src::In(j) if j == k);
+        let mut ops = self.pro.iter().chain(&self.body);
+        ops.any(|o| o.s.iter().any(of))
+            || self.outs.iter().any(|o| match o {
+                OutSpec::Pass(j) => *j == k,
+                OutSpec::One(o) => of(o),
+                OutSpec::Buf(..) => false,
+            })
     }
 
     /// The number of `runif(n)` draws to supply to [`FusedProg::eval`].
@@ -2572,7 +2583,7 @@ mod tests {
         let (mut compiled, mut refused, mut agreed, mut declined) = (0, 0, 0, 0);
         let mut multi_chunk = 0;
         for case in 0..30_000 {
-            let n = [2, 3, 17, 255, 256, 257, 520][rng.index(7) as usize];
+            let n = [2, 3, 17, CHUNK - 1, CHUNK, CHUNK + 1, CHUNK * 2 + 8][rng.index(7) as usize];
             let tys = vec![
                 Ty::Dbl,
                 Ty::Dbl,

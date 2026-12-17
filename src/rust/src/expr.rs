@@ -35,7 +35,6 @@ pub struct RxProgram {
     writes: Vec<Option<usize>>,
     draws: bool,
     cse_slots: usize,
-    fast_cache: std::cell::RefCell<Option<(usize, usize, Option<ce::FastDblProg>)>>,
     fused: std::cell::RefCell<FusedCache>,
     /// each rule split for [`RxProgram::compute_groups`], once asked for
     segs: std::cell::RefCell<Vec<Option<Option<std::rc::Rc<Seg>>>>>,
@@ -1184,7 +1183,6 @@ impl RxProgram {
                 writes,
                 draws,
                 cse_slots,
-                fast_cache: std::cell::RefCell::new(None),
                 fused: std::cell::RefCell::new(FusedCache::default()),
                 segs: std::cell::RefCell::new(Vec::new()),
                 _ir: ir,
@@ -1689,7 +1687,6 @@ impl RxProgram {
                                 writes: vec![None; lifted.rules.len()],
                                 draws: false,
                                 cse_slots: 0,
-                                fast_cache: std::cell::RefCell::new(None),
                                 fused: std::cell::RefCell::new(FusedCache::default()),
                                 segs: std::cell::RefCell::new(Vec::new()),
                                 _ir: store::keep(self._ir.get())?,
@@ -2066,65 +2063,6 @@ impl RxProgram {
             body(None)
         }
     }
-
-    /// Evaluate pure rules `start..end` over `n` rows of `ins`, reusing `scratch`
-    /// via [`ce::FastDblProg`] when applicable, passing each rule's result to `on_rule`.
-    pub(crate) fn eval_range_with_scratch<'a, F>(
-        &self,
-        start: usize,
-        end: usize,
-        ins: &[Vals<'a>],
-        n: usize,
-        scratch: &mut ce::FastScratch,
-        mut on_rule: F,
-    ) -> savvy::Result<Result<(), Decline>>
-    where
-        F: FnMut(usize, Vals<'_>) -> savvy::Result<Result<(), Decline>>,
-    {
-        if start > end || end > self.rules.len() {
-            return Err(bad("rule range out of range"));
-        }
-        if self.writes[start..end].iter().any(Option::is_some) {
-            return Err(bad("compute_range with writes"));
-        }
-        if !self.rules[start..end].iter().any(draws) {
-            let mut fc = self.fast_cache.borrow_mut();
-            if !matches!(fc.as_ref(), Some((s, e, _)) if *s == start && *e == end) {
-                *fc = Some((
-                    start,
-                    end,
-                    ce::FastDblProg::compile(&self.rules[start..end], self.cse_slots),
-                ));
-            }
-            if let Some((_, _, Some(ref fp))) = *fc {
-                if fp.can_run(ins, n) {
-                    // SAFETY: reading statics of R's (R_NaReal and R_NaN).
-                    let (na_real, nan) = unsafe { (rapi::R_NaReal, rapi::R_NaN) };
-                    return match fp.eval(ins, na_real, nan, scratch) {
-                        Ok(()) => {
-                            for (idx, out) in fp.outputs().iter().enumerate() {
-                                if let Err(d) = on_rule(idx, out.as_vals(ins, scratch))? {
-                                    return Ok(Err(d));
-                                }
-                            }
-                            Ok(Ok(()))
-                        }
-                        Err(d) => Ok(Err(d)),
-                    };
-                }
-            }
-        }
-        let res = match self.compute_range(start, end, ins, n)? {
-            Ok(r) => r,
-            Err(d) => return Ok(Err(d)),
-        };
-        for (idx, v) in res.into_iter().enumerate() {
-            if let Err(d) = on_rule(idx, v)? {
-                return Ok(Err(d));
-            }
-        }
-        Ok(Ok(()))
-    }
 }
 
 /// One host held across many evaluations of several programs (a sequential
@@ -2279,25 +2217,13 @@ fn rdist_out(v: Vec<f64>, as_int: bool) -> Vals<'static> {
 }
 
 impl RxProgram {
-    /// Runs `f` with the compiled fast program for rules `start..end`, or `None` when it
-    /// does not apply (a rule draws, or the rules are not plain double arithmetic).
-    pub(crate) fn with_fast_prog<T>(
-        &self,
-        start: usize,
-        end: usize,
-        f: impl FnOnce(Option<&ce::FastDblProg>) -> T,
-    ) -> T {
-        if start > end || end > self.rules.len() || self.rules[start..end].iter().any(draws) {
-            return f(None);
+    /// The fused program of rules `start..end` for inputs like `ins` (none is one row of a
+    /// longer column), or `None` when a rule draws or does not compile.
+    pub(crate) fn fused_prog(&self, start: usize, end: usize, ins: &[Vals]) -> Option<FusedProg> {
+        let rules = self.rules.get(start..end)?;
+        if rules.iter().any(draws) {
+            return None;
         }
-        let mut fc = self.fast_cache.borrow_mut();
-        if !matches!(fc.as_ref(), Some((s, e, _)) if *s == start && *e == end) {
-            *fc = Some((
-                start,
-                end,
-                ce::FastDblProg::compile(&self.rules[start..end], self.cse_slots),
-            ));
-        }
-        f(fc.as_ref().and_then(|(_, _, p)| p.as_ref()))
+        with_host(|h| FusedProg::compile(rules, &vec![None; rules.len()], ins, h))
     }
 }

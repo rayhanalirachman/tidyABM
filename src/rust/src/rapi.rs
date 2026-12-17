@@ -83,6 +83,10 @@ extern "C" {
         fun: unsafe extern "C" fn(*mut std::os::raw::c_void) -> SEXP,
         data: *mut std::os::raw::c_void,
     ) -> SEXP;
+    // src/unwind.c: no attributes (1), some (0), unknown (-1, R before 4.5)
+    pub fn tidyabm_bare(x: SEXP) -> c_int;
+    pub fn R_PreserveObject(x: SEXP);
+    pub fn R_ReleaseObject(x: SEXP);
 }
 
 /// Run `f` inside `R_UnwindProtect` (src/unwind.c): an R error or a warning turned

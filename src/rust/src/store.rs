@@ -6,7 +6,6 @@
 use crate::rapi::{self, SexpType, INTSXP, LGLSXP, REALSXP, STRSXP, VECSXP};
 use crate::{run, typed_error};
 use savvy::ffi::SEXP;
-use savvy::protect::{insert_to_preserved_list, release_from_preserved_list};
 use savvy::{
     savvy, ListSexp, NullSexp, OwnedIntegerSexp, OwnedListSexp, OwnedLogicalSexp, OwnedRealSexp,
     OwnedStringSexp, Sexp, StringSexp,
@@ -16,34 +15,129 @@ use std::rc::Rc;
 use std::sync::Arc;
 use tidyabm_core::store::{self as cs, ColData, Column, Group, Values, NA_CODE};
 
-/// An R object kept alive while Rust holds it (an entry in savvy's preserved list,
-/// released on drop; dropping never allocates, so it is safe in a finalizer).
+/// An R object kept alive while Rust holds it: an element of [`SLOTS`]'s list, emptied
+/// on drop (that never allocates, so it is safe in a finalizer).
 pub struct Kept {
     sexp: SEXP,
-    token: SEXP,
+    slot: usize,
+}
+
+/// One preserved R list whose elements are the kept objects, and its free places:
+/// keeping an object is a store, where a list cell each had to be allocated (under
+/// `protect`) for every intermediate of every step.
+struct Slots {
+    list: SEXP,
+    free: Vec<usize>,
+}
+
+/// Touched on R's main thread only, as everything that holds an [`H`] (an `Rc`) is.
+struct MainThread(std::cell::UnsafeCell<Slots>);
+// SAFETY: see above; a thread-local would cost a call per access on macOS.
+unsafe impl Sync for MainThread {}
+
+static SLOTS: MainThread = MainThread(std::cell::UnsafeCell::new(Slots {
+    list: std::ptr::null_mut(),
+    free: Vec::new(),
+}));
+
+/// `f` on the pool. No `f` here enters R code, so no two borrows overlap.
+fn slots<T>(f: impl FnOnce(&mut Slots) -> T) -> T {
+    // SAFETY: main thread; `f` does not call back into `slots()`.
+    f(unsafe { &mut *SLOTS.0.get() })
+}
+
+/// A free place of the pool, taken. The list doubles when it is full.
+fn take_slot() -> savvy::Result<usize> {
+    if let Some(i) = slots(|p| p.free.pop()) {
+        return Ok(i);
+    }
+    let old = slots(|p| p.list);
+    // SAFETY: main thread; reading a length of the preserved list.
+    let n = if old.is_null() {
+        0
+    } else {
+        unsafe { rapi::Rf_xlength(old) as usize }
+    };
+    let m = (2 * n).max(256);
+    // SAFETY: main thread; `new` is protected while filled and then preserved.
+    let new = unsafe {
+        rapi::protect_value(rapi::R_NilValue, move || {
+            let new = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, m as isize));
+            for k in 0..n as isize {
+                rapi::SET_VECTOR_ELT(new, k, rapi::VECTOR_ELT(old, k));
+            }
+            rapi::R_PreserveObject(new);
+            if n > 0 {
+                rapi::R_ReleaseObject(old);
+            }
+            rapi::Rf_unprotect(1);
+            new
+        })
+    }?;
+    slots(|p| {
+        p.list = new;
+        p.free.extend((n + 1..m).rev());
+    });
+    Ok(n)
+}
+
+/// Store `x` in place `i`, taken from [`take_slot`].
+///
+/// # Safety
+///
+/// Main thread; neither allocates nor raises, so it may run inside `protect`.
+unsafe fn fill_slot(i: usize, x: SEXP) {
+    let list = slots(|p| p.list);
+    // SAFETY: `i` is a place of the list, which only ever grows.
+    unsafe { rapi::SET_VECTOR_ELT(list, i as isize, x) };
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        release_from_preserved_list(self.token);
+        // SAFETY: main thread; the place is this object's own.
+        unsafe { fill_slot(self.slot, rapi::R_NilValue) };
+        slots(|p| p.free.push(self.slot));
     }
 }
 
 pub(crate) type H = Rc<Kept>;
 
-/// Keep `x` alive (main thread; the list insertion allocates, hence `protect`).
+/// Keep `x` alive (main thread).
 pub(crate) fn keep(x: SEXP) -> savvy::Result<H> {
-    // SAFETY: main thread (every caller is an entry point); `x` is reachable from
-    // an argument of the current `.Call` or already kept, so it is protected.
-    let token =
-        unsafe { rapi::protect_value(rapi::R_NilValue, move || insert_to_preserved_list(x)) }?;
-    Ok(Rc::new(Kept { sexp: x, token }))
+    let kept = Kept {
+        sexp: x,
+        slot: take_slot()?,
+    };
+    // SAFETY: main thread (every caller is an entry point); growing the pool allocates,
+    // but `x` is reachable from an argument of the current `.Call` or already kept.
+    unsafe { fill_slot(kept.slot, x) };
+    Ok(Rc::new(kept))
 }
 
-/// A [`Kept`] for `sexp`, already inserted into the preserved list as `token`
-/// (inside the same protected call that made `sexp`, so it was never unprotected).
-pub(crate) fn kept_from(sexp: SEXP, token: SEXP) -> H {
-    Rc::new(Kept { sexp, token })
+/// Build a new R object with `f` inside `protect` and keep it before anything
+/// else can allocate.
+///
+/// # Safety
+///
+/// Main thread; `f` must not panic and may use only objects protected by the
+/// caller.
+pub(crate) unsafe fn build<F: FnOnce() -> SEXP + Copy>(f: F) -> savvy::Result<H> {
+    let slot = take_slot()?;
+    // an R error in `f` drops this and gives the place back
+    // SAFETY: reading a static of R's.
+    let mut kept = Kept {
+        sexp: unsafe { rapi::R_NilValue },
+        slot,
+    };
+    // SAFETY: caller's contract; nothing allocates between `f` and the store.
+    kept.sexp = unsafe {
+        rapi::protect_value(rapi::R_NilValue, move || {
+            let x = f();
+            fill_slot(slot, x);
+            x
+        })
+    }?;
+    Ok(Rc::new(kept))
 }
 
 impl Kept {
@@ -59,17 +153,9 @@ pub(crate) struct List(H, usize);
 
 impl List {
     pub(crate) fn new(n: usize) -> savvy::Result<Self> {
-        // SAFETY: main thread (every caller is an entry point); the new list is
-        // protected while it is inserted into the preserved list.
-        let (x, token) = unsafe {
-            rapi::protect_value((rapi::R_NilValue, rapi::R_NilValue), move || {
-                let x = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, n as isize));
-                let token = insert_to_preserved_list(x);
-                rapi::Rf_unprotect(1);
-                (x, token)
-            })
-        }?;
-        Ok(List(kept_from(x, token), n))
+        // SAFETY: main thread (every caller is an entry point).
+        let x = unsafe { build(move || rapi::Rf_allocVector(VECSXP, n as isize)) }?;
+        Ok(List(x, n))
     }
 
     pub(crate) fn inner(&self) -> SEXP {
@@ -91,29 +177,23 @@ impl List {
 /// `x` has none (the copy is then `identical()` to the bare `empty`).
 fn donor(x: SEXP, ty: SexpType, empty: SEXP) -> savvy::Result<Option<H>> {
     // SAFETY: main thread; `x` and `empty` are protected (argument / kept). The new
-    // vector is protected while the attributes are copied and compared, and is
-    // inserted into the preserved list inside the same protected call, so it is
-    // never reachable by the collector unprotected. No panic inside.
-    let (t, token) = unsafe {
-        rapi::protect_value((rapi::R_NilValue, rapi::R_NilValue), move || {
+    // vector is protected while the attributes are copied and compared. No panic inside.
+    let t = unsafe {
+        build(move || {
             let t = rapi::Rf_protect(rapi::Rf_allocVector(ty, 0));
             rapi::SHALLOW_DUPLICATE_ATTRIB(t, x);
             // flags 16: identical()'s defaults
             let bare = rapi::R_compute_identical(t, empty, 16) != 0;
-            let token = if bare {
+            rapi::Rf_unprotect(1);
+            if bare {
                 rapi::R_NilValue
             } else {
-                insert_to_preserved_list(t)
-            };
-            rapi::Rf_unprotect(1);
-            (t, token)
+                t
+            }
         })
     }?;
     // SAFETY: reading a static of R's.
-    if token == unsafe { rapi::R_NilValue } {
-        return Ok(None);
-    }
-    Ok(Some(Rc::new(Kept { sexp: t, token })))
+    Ok((t.get() != unsafe { rapi::R_NilValue }).then_some(t))
 }
 
 /// The `CHARSXP`s of character vector `x` (protected by the caller), as a slice

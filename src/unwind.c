@@ -8,11 +8,15 @@
  * sigsetjmp(buf, 0) saves neither. The rest is the same as savvy's wrapper: on
  * an R condition the token comes back tagged in its low bit, and the Rust side
  * hands it to savvy as `Error::Aborted`, which continues R's unwind.
+ *
+ * One preserved token serves every call: R writes to it only when a call jumps,
+ * and the jump is continued from it before another can start.
  */
 #include <setjmp.h>
 #include <stdint.h>
 
 #include <Rinternals.h>
+#include <Rversion.h>
 
 #ifdef _WIN32
 typedef jmp_buf tabm_jmp;
@@ -29,13 +33,25 @@ static void tabm_jump(void *jmpbuf, Rboolean jump) {
 }
 
 SEXP tidyabm_unwind_protect(SEXP (*fun)(void *data), void *data) {
-  SEXP token = PROTECT(R_MakeUnwindCont());
+  static SEXP token = NULL;
+  if (token == NULL) {
+    SEXP made = PROTECT(R_MakeUnwindCont());
+    R_PreserveObject(made);
+    UNPROTECT(1);
+    token = made;
+  }
   tabm_jmp jmpbuf;
   if (TABM_SETJMP(jmpbuf)) {
-    /* kept protected, as savvy does: R's unwind resets the stack */
     return (SEXP) ((uintptr_t) token | 1);
   }
-  SEXP res = R_UnwindProtect(fun, data, tabm_jump, &jmpbuf, token);
-  UNPROTECT(1);
-  return res;
+  return R_UnwindProtect(fun, data, tabm_jump, &jmpbuf, token);
+}
+
+/* Has `x` no attributes? 1 yes, 0 no, -1 this R cannot say (before 4.5) */
+int tidyabm_bare(SEXP x) {
+#if R_VERSION >= R_Version(4, 5, 0)
+  return !ANY_ATTRIB(x);
+#else
+  return -1;
+#endif
 }

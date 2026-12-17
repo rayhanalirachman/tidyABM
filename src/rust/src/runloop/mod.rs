@@ -5,10 +5,9 @@
 
 use crate::expr::{self, RxProgram};
 use crate::rapi::{self, INTSXP, STRSXP, VECSXP};
-use crate::store::{self, keep, kept_from, List, H};
+use crate::store::{self, build, keep, List, H};
 use crate::{reduce, run, typed_error};
 use savvy::ffi::SEXP;
-use savvy::protect::insert_to_preserved_list;
 use savvy::{savvy, IntegerSexp, LogicalSexp, NullSexp, OwnedListSexp, Sexp};
 use tidyabm_core::expr::{Decline, Vals};
 
@@ -27,27 +26,6 @@ use population::{exec_birth, exec_death};
 use rules::{exec_by, exec_global, exec_global_bool, exec_global_by, exec_rules};
 use seq::exec_seq;
 use tell_link::{exec_draw, exec_link, exec_pairs, exec_tell};
-
-/// Build a new R object with `f` inside `protect` and keep it before anything
-/// else can allocate.
-///
-/// # Safety
-///
-/// Main thread; `f` must not panic and may use only objects protected by the
-/// caller.
-unsafe fn build<F: FnOnce() -> SEXP + Copy>(f: F) -> savvy::Result<H> {
-    // SAFETY: caller's contract; the result is protected while it is inserted
-    // into the preserved list.
-    let (x, tok) = unsafe {
-        rapi::protect_value((rapi::R_NilValue, rapi::R_NilValue), move || {
-            let x = rapi::Rf_protect(f());
-            let tok = insert_to_preserved_list(x);
-            rapi::Rf_unprotect(1);
-            (x, tok)
-        })
-    }?;
-    Ok(kept_from(x, tok))
-}
 
 /// `f(ints...)` evaluated in R.
 ///
@@ -781,8 +759,11 @@ fn cached_sym(pick: fn(&PreInterned) -> SEXP, fallback: &std::ffi::CStr) -> savv
 /// attributes are copied onto a new empty vector, which is compared with a bare
 /// one; all in one protected call.)
 pub(crate) fn all_bare(xs: &[SEXP]) -> savvy::Result<bool> {
-    if xs.is_empty() {
-        return Ok(true);
+    // SAFETY: main thread; the `xs` are protected; reads one flag each.
+    match xs.iter().map(|&x| unsafe { rapi::tidyabm_bare(x) }).min() {
+        None | Some(1) => return Ok(true),
+        Some(0) => return Ok(false),
+        _ => {}
     }
     let (p, n) = (xs.as_ptr(), xs.len());
     // SAFETY: main thread; the `xs` are protected by the caller; the two new vectors
@@ -2704,6 +2685,10 @@ fn inputs_named<'a>(xs: &[SEXP]) -> savvy::Result<Option<Vec<Vals<'a>>>> {
 
 /// Does `x` have no attributes other than optional `names`?
 fn bare_except_names(x: SEXP) -> savvy::Result<bool> {
+    // SAFETY: main thread; `x` is protected by the caller; reads one flag.
+    if unsafe { rapi::tidyabm_bare(x) } == 1 {
+        return Ok(true);
+    }
     // SAFETY: reading type tag of protected SEXP `x`.
     let t = unsafe { rapi::TYPEOF(x) };
     // SAFETY: main thread; `x` is kept by the caller; the two new vectors are
@@ -5123,9 +5108,11 @@ impl RunLoop {
         match out {
             Some(h) => {
                 self.declines[i] = 0;
-                if !matches!(self.kinds[i], 7 | 8 | 10) {
-                    *schema_dirty = true;
-                }
+                *schema_dirty = match self.kinds[i] {
+                    7 | 8 | 10 => *schema_dirty,
+                    2 => !self.same_globals_key(h.get())?,
+                    _ => true,
+                };
                 Ok(StepOutcome::NewState(h))
             }
             None => {
@@ -5281,6 +5268,16 @@ impl RunLoop {
         Ok(unsafe { rapi::TYPEOF(rx) } == rapi::LGLSXP
             && len(rx) == 1
             && unsafe { *rapi::LOGICAL_RO(rx) } == 1)
+    }
+
+    /// Is the schema key of the state before an `abm_global()` step also that of `st`,
+    /// the state after it? The key holds the globals' names and which are functions: a
+    /// step sets bare values, so it stands when no global is new and none was a function.
+    fn same_globals_key(&self, st: SEXP) -> savvy::Result<bool> {
+        let (ng, named) = (self.key_buf[0], self.key_buf[1]);
+        let functions = &self.key_buf[2 + named..2 + named + ng];
+        let now = find_str(st, b"globals")?.map_or(0, |i| len(elt(st, i)));
+        Ok(now == ng && functions.iter().all(|&f| f == 0))
     }
 
     fn native_now(&self, i: usize) -> bool {

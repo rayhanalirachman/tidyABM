@@ -369,6 +369,28 @@ fn m2<A: Copy, B: Copy, O: Copy>(
     }
 }
 
+/// `f(...f(f(a1, a2), a3)...)` per row, one argument after the other.
+#[inline(always)]
+fn fold<'a, T: Lane>(
+    mut args: impl Iterator<Item = Vw<'a, T>>,
+    len: usize,
+    o: &mut [T],
+    f: impl Fn(T, T) -> T,
+) {
+    let o = &mut o[..len];
+    match args.next() {
+        Some(Vw::V(s)) => o.copy_from_slice(s),
+        Some(Vw::S(x)) => o.fill(x),
+        None => unreachable!("pmin()/pmax() of nothing is not compiled"),
+    }
+    for a in args {
+        match a {
+            Vw::S(q) => o.iter_mut().for_each(|r| *r = f(*r, q)),
+            Vw::V(s) => o.iter_mut().zip(s).for_each(|(r, &q)| *r = f(*r, q)),
+        }
+    }
+}
+
 /// `if_else()`'s pick per row.
 #[inline(always)]
 fn sel2<T: Lane>(c: Vw<'_, i32>, t: Vw<'_, T>, f: Vw<'_, T>, na: T, len: usize, o: &mut [T]) {
@@ -1326,31 +1348,29 @@ impl<'a, 'v> Run<'a, 'v> {
                 )
             }),
             K::IntArith(bop) => self.with_dst::<i32>(op.d, |st, o| {
-                let mut ovf = false;
-                m2(
-                    st.v::<i32>(s[0], c0, len),
-                    st.v::<i32>(s[1], c0, len),
-                    len,
-                    o,
-                    |p, q| {
-                        if p == NA_INT || q == NA_INT {
-                            return NA_INT;
-                        }
-                        let r = match bop {
-                            Bin::Add => i64::from(p) + i64::from(q),
-                            Bin::Sub => i64::from(p) - i64::from(q),
-                            _ => i64::from(p) * i64::from(q),
-                        };
-                        match i32::try_from(r) {
-                            Ok(r) if r != NA_INT => r,
-                            _ => {
-                                ovf = true;
-                                0
-                            }
-                        }
-                    },
-                );
-                if ovf {
+                let (a, b) = (st.v::<i32>(s[0], c0, len), st.v::<i32>(s[1], c0, len));
+                // one loop per operation, without a branch in it: they vectorise
+                let mut bad = 0;
+                let mut put = |p: i32, q: i32, r: i32, over: bool| {
+                    let na = (p == NA_INT) | (q == NA_INT);
+                    bad |= i32::from(!na & (over | (r == NA_INT)));
+                    i32::pick(na, NA_INT, r)
+                };
+                match bop {
+                    Bin::Add => m2(a, b, len, o, |p, q| {
+                        let r = p.wrapping_add(q);
+                        put(p, q, r, (p ^ r) & (q ^ r) < 0)
+                    }),
+                    Bin::Sub => m2(a, b, len, o, |p, q| {
+                        let r = p.wrapping_sub(q);
+                        put(p, q, r, (p ^ q) & (p ^ r) < 0)
+                    }),
+                    _ => m2(a, b, len, o, |p, q| {
+                        let w = i64::from(p) * i64::from(q);
+                        put(p, q, w as i32, w != i64::from(w as i32))
+                    }),
+                }
+                if bad != 0 {
                     st.bad.set(true);
                 }
             }),
@@ -1532,41 +1552,26 @@ impl<'a, 'v> Run<'a, 'v> {
                 })
             }),
             K::PMinMaxI(max) => self.with_dst::<i32>(op.d, |st, o| {
-                let mut vs = [Vw::S(0i32); 8];
-                for (j, a) in s.iter().enumerate() {
-                    vs[j] = st.v::<i32>(*a, c0, len);
-                }
-                let vs = &vs[..s.len()];
-                for (i, d) in o[..len].iter_mut().enumerate() {
-                    let mut r = at(vs[0], i);
-                    for v in &vs[1..] {
-                        let q = at(*v, i);
-                        if r == NA_INT || q == NA_INT {
-                            r = NA_INT;
-                            break;
-                        }
-                        if (max && q > r) || (!max && q < r) {
-                            r = q;
-                        }
-                    }
-                    *d = r;
+                let args = s.iter().map(|a| st.v::<i32>(*a, c0, len));
+                if max {
+                    fold(args, len, o, |r, q| {
+                        i32::pick((r == NA_INT) | (q == NA_INT), NA_INT, r.max(q))
+                    })
+                } else {
+                    // `NA` is the least integer
+                    fold(args, len, o, |r, q| r.min(q))
                 }
             }),
             K::PMinMaxD(max) => self.with_dst::<f64>(op.d, |st, o| {
-                let mut vs = [Vw::S(0f64); 8];
-                for (j, a) in s.iter().enumerate() {
-                    vs[j] = st.v::<f64>(*a, c0, len);
-                }
-                let vs = &vs[..s.len()];
-                for (i, d) in o[..len].iter_mut().enumerate() {
-                    let mut r = at(vs[0], i);
-                    for v in &vs[1..] {
-                        let q = at(*v, i);
-                        if pminmax_takes(max, r, q) {
-                            r = q;
-                        }
-                    }
-                    *d = r;
+                let args = s.iter().map(|a| st.v::<f64>(*a, c0, len));
+                if max {
+                    fold(args, len, o, |r, q| {
+                        f64::pick(pminmax_takes(true, r, q), q, r)
+                    })
+                } else {
+                    fold(args, len, o, |r, q| {
+                        f64::pick(pminmax_takes(false, r, q), q, r)
+                    })
                 }
             }),
             K::Sel(0) => self.with_dst::<i32>(op.d, |st, o| {

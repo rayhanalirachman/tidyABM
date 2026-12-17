@@ -4,6 +4,7 @@
 //! After editing this file run `savvy-cli update .` from the package root to
 //! regenerate `R/000-wrappers.R`, `src/init.c` and `src/rust/api.h`.
 
+mod alloc;
 mod expr;
 mod rapi;
 mod reduce;
@@ -17,6 +18,9 @@ use savvy::{
 };
 use tidyabm_core::sample::{self, RDraws, NA_INT};
 use tidyabm_core::{guard, on_worker, ERROR_PREFIX, VERSION};
+
+#[global_allocator]
+static ALLOC: alloc::Small = alloc::Small;
 
 /// Run an entry point's body under tidyABM's panic guard; a panic becomes an error
 /// whose message starts with `tidyabm_core::PANIC_PREFIX`.

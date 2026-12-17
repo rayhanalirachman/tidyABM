@@ -11,6 +11,7 @@ SEXP savvy_rs_reduce__ffi(SEXP c_arg__op, SEXP c_arg__x, SEXP c_arg__na_rm);
 SEXP savvy_rs_rx_reason__ffi(void);
 SEXP savvy_rs_sample_int__ffi(SEXP c_arg__n, SEXP c_arg__size, SEXP c_arg__replace);
 SEXP savvy_rs_stack_ticks__ffi(SEXP c_arg__pieces, SEXP c_arg__ticks);
+SEXP savvy_rs_stack_values__ffi(SEXP c_arg__rows, SEXP c_arg__named);
 SEXP savvy_rs_test_error__ffi(SEXP c_arg__msg);
 SEXP savvy_rs_test_panic__ffi(SEXP c_arg__msg, SEXP c_arg__worker);
 SEXP savvy_rs_test_rng_fail__ffi(SEXP c_arg__n, SEXP c_arg__how);

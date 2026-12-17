@@ -5,7 +5,7 @@
 
 use crate::expr::{self, RxProgram};
 use crate::rapi::{self, INTSXP, STRSXP, VECSXP};
-use crate::store::{self, keep, kept_from, H};
+use crate::store::{self, keep, kept_from, List, H};
 use crate::{reduce, run, typed_error};
 use savvy::ffi::SEXP;
 use savvy::protect::insert_to_preserved_list;
@@ -394,7 +394,8 @@ pub(super) fn can_write_in_place(
 
 /// Overwrite an existing private bare atomic column `c` in-place when its type
 /// matches `val` (or widens `Int`/`Lgl` -> `REALSXP` without changing rank),
-/// writing only `active_rows` or `mask` rows when given, or all `0..n`.
+/// writing only `active_rows` or `mask` rows when given, or all `0..n` (a row out of
+/// `mask` is written with its own value, which saves a branch per row).
 pub(super) fn write_col_in_place(
     c: SEXP,
     val: &Vals<'_>,
@@ -430,15 +431,11 @@ pub(super) fn write_col_in_place(
                     if src.len() == 1 {
                         let s0 = src[0];
                         for (i, &b) in m.iter().enumerate() {
-                            if b {
-                                *dst.add(i) = s0;
-                            }
+                            *dst.add(i) = if b { s0 } else { *dst.add(i) };
                         }
                     } else {
                         for (i, &b) in m.iter().enumerate() {
-                            if b {
-                                *dst.add(i) = src[i];
-                            }
+                            *dst.add(i) = if b { src[i] } else { *dst.add(i) };
                         }
                     }
                 } else if src.len() == 1 {
@@ -469,15 +466,11 @@ pub(super) fn write_col_in_place(
                     if src.len() == 1 {
                         let s0 = cvt(src[0]);
                         for (i, &b) in m.iter().enumerate() {
-                            if b {
-                                *dst.add(i) = s0;
-                            }
+                            *dst.add(i) = if b { s0 } else { *dst.add(i) };
                         }
                     } else {
                         for (i, &b) in m.iter().enumerate() {
-                            if b {
-                                *dst.add(i) = cvt(src[i]);
-                            }
+                            *dst.add(i) = if b { cvt(src[i]) } else { *dst.add(i) };
                         }
                     }
                 } else if src.len() == 1 {
@@ -508,15 +501,11 @@ pub(super) fn write_col_in_place(
                     if src.len() == 1 {
                         let s0 = src[0];
                         for (i, &b) in m.iter().enumerate() {
-                            if b {
-                                *dst.add(i) = s0;
-                            }
+                            *dst.add(i) = if b { s0 } else { *dst.add(i) };
                         }
                     } else {
                         for (i, &b) in m.iter().enumerate() {
-                            if b {
-                                *dst.add(i) = src[i];
-                            }
+                            *dst.add(i) = if b { src[i] } else { *dst.add(i) };
                         }
                     }
                 } else if src.len() == 1 {
@@ -648,7 +637,7 @@ pub(super) fn commit_group_col(
             return Ok(None);
         }
     }
-    let mut hold = OwnedListSexp::new(1, false)?;
+    let mut hold = List::new(1)?;
     hold.set_value(0, expr::to_r(val, n)?)?;
     let col_sexp = elt(hold.inner(), 0);
     let g2 = set_named(g, target, col_sexp)?;
@@ -796,24 +785,27 @@ pub(crate) fn all_bare(xs: &[SEXP]) -> savvy::Result<bool> {
         return Ok(true);
     }
     let (p, n) = (xs.as_ptr(), xs.len());
-    // SAFETY: main thread; the `xs` are protected by the caller; each pair of new
-    // vectors is protected while compared; `p` points at `n` SEXPs.
+    // SAFETY: main thread; the `xs` are protected by the caller; the two new vectors
+    // are protected while compared; `p` points at `n` SEXPs.
     let bare = unsafe {
         rapi::protect_value(0, move || {
+            let a = rapi::Rf_protect(rapi::Rf_allocVector(INTSXP, 0));
+            let b = rapi::Rf_protect(rapi::Rf_allocVector(INTSXP, 0));
+            let mut same = 1;
             for k in 0..n {
-                let x = *p.add(k);
-                let t = rapi::TYPEOF(x);
-                let a = rapi::Rf_protect(rapi::Rf_allocVector(t, 0));
-                rapi::SHALLOW_DUPLICATE_ATTRIB(a, x);
-                let b = rapi::Rf_protect(rapi::Rf_allocVector(t, 0));
+                // a value unchanged from one tick to the next is one object
+                if k > 0 && *p.add(k) == *p.add(k - 1) {
+                    continue;
+                }
+                rapi::SHALLOW_DUPLICATE_ATTRIB(a, *p.add(k));
                 // flags 16: identical()'s defaults
-                let same = rapi::R_compute_identical(a, b, 16);
-                rapi::Rf_unprotect(2);
+                same = rapi::R_compute_identical(a, b, 16);
                 if same == 0 {
-                    return 0;
+                    break;
                 }
             }
-            1
+            rapi::Rf_unprotect(2);
+            same
         })
     }?;
     Ok(bare != 0)
@@ -3799,7 +3791,7 @@ fn stacked_col<'a>(groups: SEXP, name: SEXP) -> savvy::Result<Option<Vals<'a>>> 
     if ng == 1 {
         return expr::vals_of(parts[0], false);
     }
-    let mut l = OwnedListSexp::new(ng, false)?;
+    let mut l = List::new(ng)?;
     for (k, &p) in parts.iter().enumerate() {
         l.set_value(k, Sexp(p))?;
     }
@@ -3807,8 +3799,9 @@ fn stacked_col<'a>(groups: SEXP, name: SEXP) -> savvy::Result<Option<Vals<'a>>> 
 }
 
 /// Column `name` of every group stacked as `vctrs::vec_rbind()` stacks it: `NA`
-/// for a group that lacks it. `None` (decline) when no group has it, the groups
-/// hold it in different types, or a column has attributes.
+/// for a group that lacks it, and the common type of logical, integer and double.
+/// `None` (decline) when no group has it, when some hold strings and some do not,
+/// or a column has attributes.
 fn stacked_pad<'a>(groups: SEXP, name: SEXP, sizes: &[usize]) -> savvy::Result<Option<Vals<'a>>> {
     use std::borrow::Cow;
     let ng = len(groups);
@@ -3833,17 +3826,37 @@ fn stacked_pad<'a>(groups: SEXP, name: SEXP, sizes: &[usize]) -> savvy::Result<O
         return Ok(None);
     }
     // SAFETY: reading type tags.
-    let t = unsafe { rapi::TYPEOF(present[0]) };
-    // SAFETY: as above.
-    if present.iter().any(|&p| unsafe { rapi::TYPEOF(p) } != t) {
+    let mut types: Vec<_> = present
+        .iter()
+        .map(|&p| unsafe { rapi::TYPEOF(p) })
+        .collect();
+    let mixed = types.iter().any(|&t| t != types[0]);
+    if mixed
+        && !types
+            .iter()
+            .all(|t| [rapi::LGLSXP, INTSXP, rapi::REALSXP].contains(t))
+    {
         return Ok(None);
     }
+    types.sort_by_key(|&t| {
+        [rapi::LGLSXP, INTSXP, rapi::REALSXP]
+            .iter()
+            .position(|&x| x == t)
+    });
+    let t = types[types.len() - 1];
     // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
     let mut out: Option<Vals<'a>> = None;
     for (k, p) in parts.iter().enumerate() {
         let v: Vals<'a> = match p {
             Some(x) => match expr::vals_of(*x, false)? {
+                Some(Vals::Lgl(v) | Vals::Int(v)) if mixed && t == INTSXP => Vals::Int(v),
+                Some(v @ (Vals::Lgl(_) | Vals::Int(_))) if mixed => {
+                    let Ok(v) = tidyabm_core::expr::as_dbl(v, na_real) else {
+                        return Ok(None);
+                    };
+                    Vals::Dbl(v)
+                }
                 Some(v) => v,
                 None => return Ok(None),
             },
@@ -4287,7 +4300,7 @@ fn slice_tibble(x: SEXP, keep: &[bool]) -> savvy::Result<Option<H>> {
     }
     let rows: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
     let n = rows.len();
-    let mut hold = OwnedListSexp::new(ncol, false)?;
+    let mut hold = List::new(ncol)?;
     for (j, &c) in cols.iter().enumerate() {
         let Some(v) = expr::vals_of(c, false)? else {
             return Ok(None);
@@ -4479,6 +4492,68 @@ fn rs_stack_ticks(pieces: Sexp, ticks: IntegerSexp) -> savvy::Result<Sexp> {
         Some(h) => Ok(Sexp(h.get())),
         None => Ok(NullSexp.into()),
     })
+}
+
+/// The `k`-th values of the lists in `rows` as one column per `k`: the globals or
+/// the measures of every tick. A column is `NULL` unless every value is a bare
+/// logical/integer/double/string of length 1, of one type; the result is `NULL` when
+/// the lists differ in length or (`named`) in their names.
+/// @noRd
+#[savvy]
+fn rs_stack_values(rows: Sexp, named: bool) -> savvy::Result<Sexp> {
+    run(|| {
+        let n = len(rows.0);
+        let lists: Vec<SEXP> = (0..n).map(|i| elt(rows.0, i)).collect();
+        let Some(&first) = lists.first() else {
+            return Ok(NullSexp.into());
+        };
+        let width = len(first);
+        let names = names_of(first)?;
+        for &l in &lists {
+            // SAFETY: reading a type tag.
+            let list = unsafe { rapi::TYPEOF(l) } == VECSXP;
+            if !list || len(l) != width || (named && names_of(l)? != names) {
+                return Ok(NullSexp.into());
+            }
+        }
+        let mut out = List::new(width)?;
+        let mut cells: Vec<SEXP> = Vec::with_capacity(n);
+        for k in 0..width {
+            cells.clear();
+            cells.extend(lists.iter().map(|&l| elt(l, k)));
+            // SAFETY: reading type tags.
+            let t = unsafe { rapi::TYPEOF(cells[0]) };
+            let same = |&c: &SEXP| unsafe { rapi::TYPEOF(c) } == t && len(c) == 1;
+            if !is_atomic_sexp(t) || !cells.iter().all(same) || !all_bare(&cells)? {
+                continue;
+            }
+            let col = match t {
+                STRSXP => Vals::Str(
+                    cells
+                        .iter()
+                        .map(|&c| Ok(store::chars_of(c)?[0] as usize))
+                        .collect::<savvy::Result<_>>()?,
+                ),
+                rapi::REALSXP => Vals::Dbl(first_of::<f64>(&cells, t)?.into()),
+                INTSXP => Vals::Int(first_of::<i32>(&cells, t)?.into()),
+                _ => Vals::Lgl(first_of::<i32>(&cells, t)?.into()),
+            };
+            out.set_value(k, expr::to_r(&col, n)?)?;
+        }
+        Ok(Sexp(out.inner()))
+    })
+}
+
+/// The first value of each of `cells`, bare vectors of type `t` (`T`'s) and length 1.
+fn first_of<T: Copy>(cells: &[SEXP], t: rapi::SexpType) -> savvy::Result<Vec<T>> {
+    cells
+        .iter()
+        .map(|&c| {
+            let v = store::numbers_of::<T>(c, t)?;
+            v.and_then(|v| v.first().copied())
+                .ok_or_else(|| bad("an unreadable value"))
+        })
+        .collect()
 }
 
 /// Check whether a `VECSXP` column is bare (`Some(false)`) or carries only

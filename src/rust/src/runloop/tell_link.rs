@@ -824,6 +824,16 @@ pub(super) fn exec_tell(
                         return Ok(None);
                     };
                     k += 1;
+                    // ids held as doubles; a fraction is left to R, which truncates it
+                    let whole = |x: f64| f64::from(x as i32) == x || x.is_nan();
+                    let tv = match tv {
+                        Vals::Dbl(v) if v.iter().all(|&x| whole(x)) => Vals::Int(
+                            v.iter()
+                                .map(|&x| if x.is_nan() { NA_INT } else { x as i32 })
+                                .collect(),
+                        ),
+                        tv => tv,
+                    };
                     let (s, r): (Vec<usize>, Vec<i32>) = match &tv {
                         Vals::Int(tgt) if tgt.len() == 1 => {
                             let id = tgt[0];
@@ -1129,7 +1139,7 @@ pub(super) fn exec_tell(
                 let Some(new) = build_tell_col(old, msg, pairs, sz, resolve == 8, na_real)? else {
                     return Ok(None);
                 };
-                let mut hold = OwnedListSexp::new(1, false)?;
+                let mut hold = List::new(1)?;
                 hold.set_value(0, expr::to_r(&new, sz)?)?;
                 let g2 = set_named(g, t, elt(hold.inner(), 0))?;
                 // SAFETY: reading a static of R's (unused name: `j` is in range).
@@ -1173,7 +1183,7 @@ pub(super) fn exec_tell(
 
     let max_writes = msgs.len() * touched_groups.len();
     let mut writes: Vec<TellWrite> = Vec::with_capacity(max_writes);
-    let mut out_list: Option<OwnedListSexp> = None;
+    let mut out_list: Option<List> = None;
     let mut out_len = 0usize;
 
     for (r, msg) in msgs.iter().enumerate() {
@@ -1192,7 +1202,7 @@ pub(super) fn exec_tell(
                 };
                 let list = match out_list.as_mut() {
                     Some(l) => l,
-                    None => out_list.insert(OwnedListSexp::new(max_writes, false)?),
+                    None => out_list.insert(List::new(max_writes)?),
                 };
                 list.set_value(out_len, Sexp(nc.inner()))?;
                 writes.push(TellWrite::Alloc {
@@ -1267,7 +1277,7 @@ pub(super) fn exec_tell(
             };
             let list = match out_list.as_mut() {
                 Some(l) => l,
-                None => out_list.insert(OwnedListSexp::new(max_writes, false)?),
+                None => out_list.insert(List::new(max_writes)?),
             };
             list.set_value(out_len, expr::to_r(&new, sz)?)?;
             writes.push(TellWrite::Alloc {
@@ -1436,7 +1446,7 @@ fn build_collect_col(
     msg: &Vals<'_>,
     members: &[Vec<usize>],
     pairs: &[(usize, usize)],
-) -> savvy::Result<Option<OwnedListSexp>> {
+) -> savvy::Result<Option<List>> {
     // SAFETY: reading a type tag.
     if unsafe { rapi::TYPEOF(col) } != VECSXP || len(col) != sz {
         return decline("collect target that is not a list column");
@@ -1464,7 +1474,7 @@ fn build_collect_col(
     if !ok_col {
         return decline("collect target with unsupported attributes");
     }
-    let mut new_col = OwnedListSexp::new(sz, false)?;
+    let mut new_col = List::new(sz)?;
     for i in 0..sz {
         new_col.set_value(i, Sexp(elt(col, i)))?;
     }
@@ -1473,7 +1483,7 @@ fn build_collect_col(
         new_col.set_value(row, expr::to_r(&part, part.len())?)?;
     }
     let nc_p = new_col.inner();
-    // SAFETY: main thread; `new_col` is protected by `OwnedListSexp`; setting
+    // SAFETY: main thread; `new_col` is protected by `List`; setting
     // `class = "AsIs"` matches `vctrs::vec_cast_common(list, I(list))`.
     unsafe {
         rapi::protect(move || {
@@ -1759,7 +1769,7 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         None => false,
                     };
                 if !fwd_done {
-                    let mut hold = OwnedListSexp::new(1, false)?;
+                    let mut hold = List::new(1)?;
                     hold.set_value(0, expr::to_r(&fwd, m)?)?;
                     let col_s = elt(hold.inner(), 0);
                     let e1 = set_named(base, fwd_name, col_s)?;
@@ -1774,7 +1784,7 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         None => false,
                     };
                 if !back_done {
-                    let mut hold = OwnedListSexp::new(1, false)?;
+                    let mut hold = List::new(1)?;
                     hold.set_value(0, expr::to_r(&b, m)?)?;
                     let col_s = elt(hold.inner(), 0);
                     let e2 = set_named(base2, back_name, col_s)?;
@@ -1799,7 +1809,7 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         continue;
                     }
                 }
-                let mut hold = OwnedListSexp::new(1, false)?;
+                let mut hold = List::new(1)?;
                 hold.set_value(0, expr::to_r(&fwd, m)?)?;
                 let col_s = elt(hold.inner(), 0);
                 let e1 = set_named(base, fwd_name, col_s)?;
@@ -2062,7 +2072,7 @@ fn exec_link_rel(
     };
     // SAFETY: reading statics of R's.
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-    let mut out = OwnedListSexp::new(ecn.len(), false)?;
+    let mut out = List::new(ecn.len())?;
     for (j, &cn) in ecn.iter().enumerate() {
         if j == fi_col {
             let mut nf = Vec::with_capacity(total);
@@ -2328,7 +2338,7 @@ pub(super) fn exec_link(
             nf.push(a);
             nt.push(b);
         }
-        let mut out = OwnedListSexp::new(2, false)?;
+        let mut out = List::new(2)?;
         out.set_value(0, expr::to_r(&Vals::Int(Cow::Owned(nf)), total)?)?;
         out.set_value(1, expr::to_r(&Vals::Int(Cow::Owned(nt)), total)?)?;
         let frame = tbl_frame_named(out.inner(), &[c"from", c"to"], total)?;
@@ -2353,6 +2363,13 @@ pub(super) fn exec_link(
             rapi::R_BlankString
         })?))
     }
+}
+
+/// The agents' rows at one end of a relation's pairs: ids that are the rows
+/// (counted from 1), or the rows looked up.
+enum Ends<'a> {
+    Ids(&'a [i32]),
+    Rows(Vec<usize>),
 }
 
 /// `abm_pairs(via = <rel>, ..., .when =)` natively ([run_pairs()]):
@@ -2391,8 +2408,8 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let need_from = gp.wslot.contains(&1);
     let need_to = gp.wslot.contains(&2);
     let need_agents = need_from || need_to;
-    let mut fi: Vec<usize> = Vec::new();
-    let mut ti: Vec<usize> = Vec::new();
+    // the rows of the pairs' ends: `from`, `to`
+    let mut ends = [Ends::Ids(&[]), Ends::Ids(&[])];
     let mut groups_sexp = nil;
     let mut sizes: Vec<usize> = Vec::new();
     if need_agents {
@@ -2423,48 +2440,33 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if ef.len() != m || et.len() != m {
             return decline("malformed relation edges");
         }
-        if ids_are_rows(groups_sexp)?.is_some() {
-            if need_from {
-                fi.reserve(m);
-                for &f in ef {
-                    if f < 1 || (f as usize) > n_ag {
-                        return decline("relation endpoint not in population");
-                    }
-                    fi.push(f as usize - 1);
-                }
-            }
-            if need_to {
-                ti.reserve(m);
-                for &t in et {
-                    if t < 1 || (t as usize) > n_ag {
-                        return decline("relation endpoint not in population");
-                    }
-                    ti.push(t as usize - 1);
-                }
-            }
+        let by_row = ids_are_rows(groups_sexp)?.is_some();
+        let index = if by_row {
+            None
         } else {
             let Some(Vals::Int(all_ids)) = stacked_col_named(groups_sexp, b".id", &sizes)? else {
                 return decline("ids that are not integers");
             };
-            let at_id = IdIndex::new(&all_ids);
-            if need_from {
-                fi.reserve(m);
-                for &f in ef {
-                    let Some(a) = at_id.get(f) else {
-                        return decline("relation endpoint not in population");
-                    };
-                    fi.push(a);
-                }
+            Some(IdIndex::new(&all_ids))
+        };
+        for (end, (ids, need)) in ends.iter_mut().zip([(ef, need_from), (et, need_to)]) {
+            if !need {
+                continue;
             }
-            if need_to {
-                ti.reserve(m);
-                for &t in et {
-                    let Some(b) = at_id.get(t) else {
+            *end = match &index {
+                None => {
+                    // (without an early exit, so it vectorises)
+                    let inside = |&i: &i32| i >= 1 && i as usize <= n_ag;
+                    if !ids.iter().fold(true, |ok, i| ok & inside(i)) {
                         return decline("relation endpoint not in population");
-                    };
-                    ti.push(b);
+                    }
+                    Ends::Ids(ids)
                 }
-            }
+                Some(at_id) => match ids.iter().map(|&i| at_id.get(i)).collect() {
+                    Some(r) => Ends::Rows(r),
+                    None => return decline("relation endpoint not in population"),
+                },
+            };
         }
     }
     let enms = names_of(edges)?;
@@ -2488,8 +2490,12 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 let Some(v) = stacked_pad(groups_sexp, c, &sizes)? else {
                     return decline("agent column of another kind");
                 };
-                let idx = if vk == 1 { &fi } else { &ti };
-                ins.push(tidyabm_core::expr::take(&v, idx));
+                ins.push(match &ends[usize::from(vk == 2)] {
+                    Ends::Ids(x) => {
+                        tidyabm_core::expr::take_at(&v, x.iter().map(|&i| i as usize - 1))
+                    }
+                    Ends::Rows(r) => tidyabm_core::expr::take(&v, r),
+                });
             }
             _ => return Err(bad("pairs vkind")),
         }
@@ -2529,7 +2535,7 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         return Err(bad("pairs rule count"));
     }
     let mask_ref: Option<&[bool]> = if has_when { Some(&keep_row) } else { None };
-    let mut out = OwnedListSexp::new(vals.len(), false)?;
+    let mut out = List::new(vals.len())?;
     let mut allocs: Vec<(usize, SEXP)> = Vec::new();
     for (i, (&tg, v)) in gp.targets.iter().zip(vals).enumerate() {
         let Some(ej) = find(enms, tg) else {

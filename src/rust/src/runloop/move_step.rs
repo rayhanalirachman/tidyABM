@@ -392,7 +392,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 }
             }
         } else {
-            let mut wg_list = OwnedListSexp::new(ks.len(), false)?;
+            let mut wg_list = List::new(ks.len())?;
             for (p, &k) in ks.iter().enumerate() {
                 wg_list.set_value(p, Sexp(elt(groups, k)))?;
             }
@@ -702,7 +702,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 } else {
                     cm.nx_vals
                 };
-                let mut hold = OwnedListSexp::new(1, false)?;
+                let mut hold = List::new(1)?;
                 hold.set_value(0, expr::to_r(&Vals::Dbl(Cow::Owned(full_x)), cm.sz)?)?;
                 let xn = cached_char(|s| s.x_ch.get(), c".x")?;
                 let col_s = elt(hold.inner(), 0);
@@ -726,7 +726,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     } else {
                         ny_vals
                     };
-                    let mut hold = OwnedListSexp::new(1, false)?;
+                    let mut hold = List::new(1)?;
                     hold.set_value(0, expr::to_r(&Vals::Dbl(Cow::Owned(full_y)), cm.sz)?)?;
                     let yn = cached_char(|s| s.y_ch.get(), c".y")?;
                     let col_s = elt(hold.inner(), 0);
@@ -751,7 +751,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     } else {
                         nc_vals
                     };
-                    let mut hold = OwnedListSexp::new(1, false)?;
+                    let mut hold = List::new(1)?;
                     hold.set_value(0, expr::to_r(&Vals::Int(Cow::Owned(full_c)), cm.sz)?)?;
                     let cn = unsafe { build(|| rapi::Rf_mkChar(c".cell".as_ptr())) }?;
                     let col_s = elt(hold.inner(), 0);

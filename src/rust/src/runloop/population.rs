@@ -1038,7 +1038,7 @@ fn attach_draws(
     let from: Vec<i32> = [ef, &nf[..]].concat();
     let to: Vec<i32> = [et, &nt[..]].concat();
     let n = from.len();
-    let mut hold = OwnedListSexp::new(2, false)?;
+    let mut hold = List::new(2)?;
     hold.set_value(0, expr::to_r(&Vals::Int(std::borrow::Cow::Owned(from)), n)?)?;
     hold.set_value(1, expr::to_r(&Vals::Int(std::borrow::Cow::Owned(to)), n)?)?;
     let hp = hold.inner();

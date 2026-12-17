@@ -515,3 +515,73 @@ test_that("the later native functions give R's bits, or decline", {
   # (every one of them is native for some inputs, not merely declined)
   expect_identical(names(native)[native < 10L], character())
 })
+
+test_that("a model's own helpers are compiled in, and R gives the same", {
+  gini <- function(x) {
+    x <- sort(x)
+    n <- length(x)
+    if (n < 2 || sum(x) == 0) return(NA_real_)
+    sum((2 * seq_len(n) - n - 1) * x) / (n * sum(x))
+  }
+  clamp <- function(x, lo = 0, hi = 1) pmin(pmax(x, lo), hi)
+  half <- function(v) clamp(v / 2, hi = 3)
+  scaled <- function(x, by) { m <- mean(x); m <- m + by; x / m }
+  setup <- abm_setup(agents = abm_agents(n = 12, w = ~runif(n, 0, 4), x = 0),
+                     globals = list(g = 0, k = 5))
+  go <- abm_go(
+    abm_rules(x ~ half(w) + clamp(w, hi = 2), w ~ scaled(w, g) + clamp(x) * runif(n())),
+    abm_global(g ~ gini(w) + gini(w[w > 100 & FALSE | w > 1])))
+  expect_equal(rx_coverage(go)$path, rep("rust", 3))
+  run <- function(engine) {
+    withr::local_options(tidyABM.engine = engine, tidyABM.rng = "r")
+    abm_run(setup, go, ticks = 6, seed = 1,
+            measures = list(a = ~gini(w), b = ~gini(w[w > 1e6]), c = ~sum(half(x)) + k))
+  }
+  r <- run("r")
+  expect_equal(run("rust"), r, tolerance = 1e-12)
+  expect_true(all(is.na(r$model$b)) && !anyNA(r$model$a))
+
+  # left to R: draws, names from outside, `...`, a missing argument, recursion
+  k0 <- 2
+  noisy <- function(x) x + runif(1)
+  drawn <- function(x) { sample <- sample(x, 1); sample }
+  free <- function(x) x * k0
+  dots <- function(...) sum(...)
+  opt <- function(x = 1) x + 1
+  again <- function(x) if (x > 0) again(x - 1) else x
+  none <- rx_coverage(abm_go(abm_rules(a ~ noisy(x), b ~ free(x), c ~ dots(x), d ~ again(x),
+                                       e ~ clamp(lo = 1), f ~ clamp(runif(1)), g ~ drawn(x),
+                                       h ~ clamp({ u <- x; u }))))
+  expect_equal(none$path, rep("r", 8))
+
+  # a helper works on its own copy, and a wrong call is R's error
+  first0 <- function(x) { x[[1]] <- 0; sum(x) }
+  go <- abm_go(abm_rules(x ~ { v <- w; s <- first0(v); v + s }))
+  expect_equal(rx_coverage(go)$path, "rust")
+  one <- function(engine, go) {
+    withr::local_options(tidyABM.engine = engine)
+    abm_run(setup, go, ticks = 1, seed = 1)$agents$x
+  }
+  expect_equal(one("rust", go), one("r", go))
+  wrong <- abm_go(abm_rules(x ~ w + opt(z = 1)))
+  expect_error(one("rust", wrong), "unused argument")
+})
+
+test_that("a helper defined anew is used by the next run of the same go block", {
+  withr::local_options(tidyABM.engine = "rust")
+  f <- function(x) x + 1
+  m <- function(x) sum(x)
+  setup <- abm_setup(agents = abm_agents(n = 3, x = 0))
+  go <- abm_go(abm_rules(x ~ f(x)))
+  ms <- list(s = ~m(x))
+  run <- function() abm_run(setup, go, ticks = 4, seed = 1, measures = ms)$model$s[[5]]
+  expect_equal(c(run(), run()), c(12, 12))
+  f <- function(x) x + 2
+  expect_equal(run(), 24)
+  m <- function(x) mean(x)
+  expect_equal(run(), 8)
+  f <- function(x) x + NROW(x)
+  expect_equal(run(), 12)
+  f <- function(x) x + 1
+  expect_equal(run(), 4)
+})

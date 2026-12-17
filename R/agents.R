@@ -222,7 +222,7 @@ materialise_agents <- function(spec, group_name, id_offset = 0L,
 #' @noRd
 front_cols <- function(cols, front, n) {
   nms <- names(cols)
-  tibble::new_tibble(unclass(cols)[c(front, nms[!nms %in% front])], nrow = n)
+  new_tbl(unclass(cols)[c(front, nms[!nms %in% front])], n)
 }
 
 #' Say which setup formula failed, and what it could have read

@@ -52,6 +52,41 @@ impl Kept {
     }
 }
 
+/// savvy's `OwnedListSexp` for the run loop: an unnamed list to fill, made under
+/// [`rapi::protect`] (savvy's own constructor makes two system calls on macOS, see
+/// src/unwind.c).
+pub(crate) struct List(H, usize);
+
+impl List {
+    pub(crate) fn new(n: usize) -> savvy::Result<Self> {
+        // SAFETY: main thread (every caller is an entry point); the new list is
+        // protected while it is inserted into the preserved list.
+        let (x, token) = unsafe {
+            rapi::protect_value((rapi::R_NilValue, rapi::R_NilValue), move || {
+                let x = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, n as isize));
+                let token = insert_to_preserved_list(x);
+                rapi::Rf_unprotect(1);
+                (x, token)
+            })
+        }?;
+        Ok(List(kept_from(x, token), n))
+    }
+
+    pub(crate) fn inner(&self) -> SEXP {
+        self.0.get()
+    }
+
+    pub(crate) fn set_value(&mut self, i: usize, v: impl Into<Sexp>) -> savvy::Result<()> {
+        if i >= self.1 {
+            return Err(savvy::Error::new("list index out of range"));
+        }
+        // SAFETY: main thread; `i` is in range and the list is kept; storing neither
+        // allocates nor raises.
+        unsafe { rapi::SET_VECTOR_ELT(self.inner(), i as isize, v.into().0) };
+        Ok(())
+    }
+}
+
 /// `x`'s attributes on a new zero-length vector of type `ty`, kept; `None` when
 /// `x` has none (the copy is then `identical()` to the bare `empty`).
 fn donor(x: SEXP, ty: SexpType, empty: SEXP) -> savvy::Result<Option<H>> {

@@ -1447,3 +1447,23 @@ test_that("sin(), cos(), tan(), tanh() and log(x, base) are native, within the l
     expect_identical(run_error("rust", m, go), run_error("r", m, go))
   }
 })
+
+test_that("columns only some groups have, or hold as another type, stay native", {
+  half <- function(z) 2 / (1 + exp(z))
+  twice <- function(z) { y <- z + z; y * z }
+  setup <- abm_setup(
+    agents = list(firm = abm_agents(n = 5, firm = ~seq_len(n), wage = ~runif(n), sales = 0, s = 1L),
+                  hh = abm_agents(n = 30, firm = ~sample.int(5, n, TRUE) + 0, inc = 0, dep = ~runif(n))),
+    globals = list(sd0 = 0.5))
+  go <- abm_go(
+    abm_rules(inc ~ if_else(.group == "hh", sum(wage[.group == "firm"]), 0), .by = firm),
+    abm_rules(wage ~ if_else(runif(n()) < 0.5, wage * half(wage - 1), twice(wage)) / 2),
+    abm_rules(dep ~ if (sd0 > 0) twice(dep) / 2 else dep),
+    abm_rules(sales ~ 0, dep ~ dep + rnorm(n(), inc, dep * sd0 + 0.1)^2),
+    abm_rules(dep ~ dep + runif(n(), 0, dep)),
+    abm_match(pair = "one_of", eligible = .group == "hh", among = .group == "firm",
+              abm_tell(sales ~ dep, to = firm, when = .group == "hh", .resolve = "sum")))
+  got <- expect_native_agree(setup, go, "partial and mixed-type columns")
+  expect(got$stats[[2]] == 0L && got$stats[[4]] == 0L,
+         paste("not fully native:", paste(got$stats, collapse = " ")))
+})

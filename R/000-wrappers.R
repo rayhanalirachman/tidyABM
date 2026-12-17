@@ -139,6 +139,15 @@ NULL
   .Call(savvy_rs_stack_ticks__impl, `pieces`, `ticks`)
 }
 
+#' The `k`-th values of the lists in `rows` as one column per `k`: the globals or
+#' the measures of every tick. A column is `NULL` unless every value is a bare
+#' logical/integer/double/string of length 1, of one type; the result is `NULL` when
+#' the lists differ in length or (`named`) in their names.
+#' @noRd
+`rs_stack_values` <- function(`rows`, `named`) {
+  .Call(savvy_rs_stack_values__impl, `rows`, `named`)
+}
+
 #' Return a typed Rust error (test helper for the error path).
 #' @noRd
 `rs_test_error` <- function(`msg`) {

@@ -104,6 +104,11 @@ SEXP savvy_rs_stack_ticks__impl(SEXP c_arg__pieces, SEXP c_arg__ticks) {
     return handle_result(res);
 }
 
+SEXP savvy_rs_stack_values__impl(SEXP c_arg__rows, SEXP c_arg__named) {
+    SEXP res = savvy_rs_stack_values__ffi(c_arg__rows, c_arg__named);
+    return handle_result(res);
+}
+
 SEXP savvy_rs_test_error__impl(SEXP c_arg__msg) {
     SEXP res = savvy_rs_test_error__ffi(c_arg__msg);
     return handle_result(res);
@@ -219,6 +224,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"savvy_rs_rx_reason__impl", (DL_FUNC) &savvy_rs_rx_reason__impl, 0},
     {"savvy_rs_sample_int__impl", (DL_FUNC) &savvy_rs_sample_int__impl, 3},
     {"savvy_rs_stack_ticks__impl", (DL_FUNC) &savvy_rs_stack_ticks__impl, 2},
+    {"savvy_rs_stack_values__impl", (DL_FUNC) &savvy_rs_stack_values__impl, 2},
     {"savvy_rs_test_error__impl", (DL_FUNC) &savvy_rs_test_error__impl, 1},
     {"savvy_rs_test_panic__impl", (DL_FUNC) &savvy_rs_test_panic__impl, 2},
     {"savvy_rs_test_rng_fail__impl", (DL_FUNC) &savvy_rs_test_rng_fail__impl, 2},

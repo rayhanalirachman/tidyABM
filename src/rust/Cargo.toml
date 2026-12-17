@@ -18,6 +18,10 @@ tidyabm-core = { path = "tidyabm-core" }
 [workspace]
 members = ["tidyabm-core"]
 
+# `pkgload::load_all()` builds this profile; unoptimised, a model runs up to 12x slower
+[profile.dev]
+opt-level = 3
+
 [profile.release]
 # Panics must become R errors, never abort the R session (PLAN.md, spike S4).
 # savvy's template default is "abort".

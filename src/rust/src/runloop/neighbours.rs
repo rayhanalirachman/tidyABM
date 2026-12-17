@@ -4481,7 +4481,7 @@ fn nb_cache_of(e: SEXP, focal: &[i32], nbr: &[i32], m: usize) -> savvy::Result<H
     use std::borrow::Cow;
     let n2 = focal.len();
     let ncol = if m == 0 { 2 } else { 4 };
-    let mut hold = OwnedListSexp::new(ncol, false)?;
+    let mut hold = List::new(ncol)?;
     hold.set_value(0, expr::to_r(&Vals::Int(Cow::Borrowed(focal)), n2)?)?;
     hold.set_value(1, expr::to_r(&Vals::Int(Cow::Borrowed(nbr)), n2)?)?;
     if m > 0 {

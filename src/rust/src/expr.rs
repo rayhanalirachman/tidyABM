@@ -899,6 +899,13 @@ impl Host for RHost<'_> {
                 6 => (rgeom2, |p, _| {
                     p > 0.0 && p <= 1.0 && ((1.0 - p) / p).is_finite()
                 }),
+                // `runif()`, `rnorm()` with a parameter per row
+                7 => (rapi::Rf_runif, |a, b| {
+                    a.is_finite() && b.is_finite() && a <= b
+                }),
+                8 => (rapi::Rf_rnorm, |a, b| {
+                    a.is_finite() && b.is_finite() && b >= 0.0
+                }),
                 _ => return Err(Decline("unknown rdist kind")),
             };
             let mut v = vec![0.0; n];

@@ -213,8 +213,7 @@ run_meta <- function(spec) {
   if (all(vapply(vals, function(v) is.list(v) || (is.atomic(v) && !is.null(v) &&
                                                   is.null(attributes(v))), NA)) &&
       all(nzchar(nms)) && !anyDuplicated(nms) && !any(nms %in% c(".run", ".rep"))) {
-    return(tibble::new_tibble(c(list(.run = spec$.run, .rep = spec$.rep), vals),
-                              nrow = 1L))
+    return(new_tbl(c(list(.run = spec$.run, .rep = spec$.rep), vals), 1L))
   }
   meta <- tibble::tibble(.run = spec$.run, .rep = spec$.rep)
   if (length(vals)) meta <- dplyr::bind_cols(meta, tibble::as_tibble(vals))
@@ -438,7 +437,7 @@ measure_row <- function(quos, state, t, reads = read_vars(quos), plan = NULL) {
     if (is.null(dim(val)) && length(val) == 1L) val else list(val)
   })
   names(vals) <- names(quos)
-  tibble::new_tibble(c(list(tick = t), vals), nrow = 1L)
+  new_tbl(c(list(tick = t), vals), 1L)
 }
 
 #' Stop the run if any check is not `TRUE` at tick `t`

@@ -1195,7 +1195,7 @@ pub(super) fn exec_seq(
             for c in cols.iter().filter(|c| c.dirty) {
                 let gs = cur.as_ref().map_or(groups, |h| h.get());
                 let base = g2.as_ref().map_or_else(|| elt(gs, j), |h| h.get());
-                let mut hold = OwnedListSexp::new(1, false)?;
+                let mut hold = List::new(1)?;
                 hold.set_value(0, expr::to_r(&c.vals, sizes[j])?)?;
                 g2 = Some(set_named(base, c.name, elt(hold.inner(), 0))?);
             }
@@ -1215,7 +1215,7 @@ pub(super) fn exec_seq(
                 continue;
             }
             let base = gcur.as_ref().map_or(gl, |h| h.get());
-            let mut hold = OwnedListSexp::new(1, false)?;
+            let mut hold = List::new(1)?;
             hold.set_value(0, expr::to_r(v, 1)?)?;
             gcur = Some(set_named(base, *name, elt(hold.inner(), 0))?);
         }
@@ -1237,7 +1237,7 @@ pub(super) fn exec_seq(
                 let mut e2: Option<H> = None;
                 for c in rs.cols.iter().filter(|c| c.dirty) {
                     let base = e2.as_ref().map_or(edges0, |h| h.get());
-                    let mut hold = OwnedListSexp::new(1, false)?;
+                    let mut hold = List::new(1)?;
                     hold.set_value(0, expr::to_r(&c.vals, rs.nrows)?)?;
                     e2 = Some(set_named(base, c.name, elt(hold.inner(), 0))?);
                 }

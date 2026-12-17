@@ -213,7 +213,7 @@ fn write_rel_rule_col(
         }
         _ => return Ok(None),
     };
-    let mut hold = OwnedListSexp::new(1, false)?;
+    let mut hold = List::new(1)?;
     hold.set_value(0, expr::to_r(&new_col, ef.len())?)?;
     // SAFETY: reading statics of R's (indices are in range).
     let blank = unsafe { rapi::R_BlankString };
@@ -303,7 +303,7 @@ pub(super) fn exec_rules(
         n: usize,
         active: Option<Vec<usize>>,
         mask: Option<Vec<bool>>,
-        out: Option<OwnedListSexp>,
+        out: Option<List>,
         writes: Vec<RuleWrite>,
     }
     let mut results: Vec<GroupCommit> = Vec::new();
@@ -977,7 +977,7 @@ pub(super) fn exec_rules(
         }
         let total_targets = group_vals.len();
         let mut writes: Vec<RuleWrite> = Vec::with_capacity(total_targets);
-        let mut out: Option<OwnedListSexp> = None;
+        let mut out: Option<List> = None;
         let mut out_len = 0usize;
         for (i, v) in group_vals.into_iter().enumerate() {
             let t = group_targets[i];
@@ -1014,7 +1014,7 @@ pub(super) fn exec_rules(
                 continue;
             }
             if out.is_none() {
-                out = Some(OwnedListSexp::new(total_targets - i, false)?);
+                out = Some(List::new(total_targets - i)?);
             }
             let list = out.as_mut().expect("out allocated");
             let col_sexp = match mask {
@@ -1343,7 +1343,7 @@ pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Re
             return Ok(None);
         }
     };
-    let mut out = OwnedListSexp::new(res.len(), false)?;
+    let mut out = List::new(res.len())?;
     for (i, v) in res.iter().enumerate() {
         out.set_value(i, expr::to_r(v, 1)?)?;
     }
@@ -1429,7 +1429,7 @@ pub(super) fn exec_global_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> 
         return decline("no keys (R's error)");
     }
     // each key as a CHARSXP (`as.character(k)`), held in a list
-    let mut key_chr = OwnedListSexp::new(1, false)?;
+    let mut key_chr = List::new(1)?;
     {
         // `as.character()` of each integer key, made before entering R
         let digits: Vec<std::ffi::CString> = match &keys {
@@ -1570,7 +1570,7 @@ pub(super) fn exec_global_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> 
         }
         let (vals, nm) = out.ok_or_else(|| bad("gby no keys"))?;
         let k = vals.len();
-        let mut hold = OwnedListSexp::new(2, false)?;
+        let mut hold = List::new(2)?;
         hold.set_value(0, expr::to_r(&vals, k)?)?;
         {
             let (np, nl) = (nm.as_ptr(), nm.len());
@@ -1712,9 +1712,9 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     }
     let mut ins: Vec<Vals> = Vec::with_capacity(gp.cols.len() + gp.globs.len());
     for &c in &gp.cols {
-        match stacked_col(groups, c)? {
+        match stacked_pad(groups, c, &sizes)? {
             Some(v) => ins.push(v),
-            None => return decline("a column some group lacks or of another kind"),
+            None => return decline("a column of another kind"),
         }
     }
     let n_cols = ins.len();
@@ -1732,7 +1732,7 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         return decline("a global or scope value of an unsupported type");
     };
     ins.extend(more);
-    let Some(key0) = stacked_col(groups, by)? else {
+    let Some(key0) = stacked_pad(groups, by, &sizes)? else {
         return decline("a key of another kind");
     };
     let taking: Vec<bool> = match &key0 {
@@ -1755,10 +1755,10 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             .rev()
             .find(|(w, _)| *w == by)
             .map_or(&key0, |(_, v)| v);
-        let Some((order, sizes)) = ce::group_csr(key) else {
+        let Some((order, runs)) = ce::group_csr(key) else {
             return decline("a key of another kind");
         };
-        let Some(value) = eval_per_group(prog, k, &ins, |j| j < n_cols, &order, &sizes, n)? else {
+        let Some(value) = eval_per_group(prog, k, &ins, |j| j < n_cols, &order, &runs, n)? else {
             return Ok(None);
         };
         let value = if all_taking {
@@ -1778,7 +1778,7 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     if present == 0 {
                         None
                     } else {
-                        match stacked_col(groups, t)? {
+                        match stacked_pad(groups, t, &sizes)? {
                             Some(v) => Some(v),
                             None => return decline("an old target of another kind"),
                         }
@@ -1818,7 +1818,7 @@ pub(super) fn exec_by(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             let tp = &taking[rows_g[0]..rows_g[0] + sz];
             // the new column is held here from the moment it exists (`to_r()`
             // returns it unprotected; anything allocating after it could free it)
-            let mut hold = OwnedListSexp::new(1, false)?;
+            let mut hold = List::new(1)?;
             let col = if tp.iter().all(|&b| b) {
                 expr::to_r(&v, sz)?
             } else {

@@ -463,7 +463,7 @@ fn int_to_dbl(v: &[i32], na: f64) -> Vec<f64> {
         .collect()
 }
 
-pub(crate) fn as_dbl<'a>(v: Vals<'a>, na: f64) -> R<Cow<'a, [f64]>> {
+pub fn as_dbl<'a>(v: Vals<'a>, na: f64) -> R<Cow<'a, [f64]>> {
     match v {
         Vals::Dbl(d) => Ok(d),
         Vals::Int(i) | Vals::Lgl(i) => Ok(Cow::Owned(int_to_dbl(&i, na))),
@@ -1008,8 +1008,13 @@ fn eval_with<'a>(
             sample(x, sz, *replace, pr.as_deref(), h)
         }
         Node::Rand(norm, a, b) => {
-            let a = scalar_dbl(eval_with(a, inputs, n, h, cse.as_deref_mut(), locals)?, h)?;
-            let b = scalar_dbl(eval_with(b, inputs, n, h, cse, locals)?, h)?;
+            let a = eval_with(a, inputs, n, h, cse.as_deref_mut(), locals)?;
+            let b = eval_with(b, inputs, n, h, cse, locals)?;
+            if n > 0 && (a.len() != 1 || b.len() != 1) {
+                let (a, b) = (as_dbl(a, h.na_real())?, as_dbl(b, h.na_real())?);
+                return h.rdist(7 + u8::from(*norm), &a, &b, n);
+            }
+            let (a, b) = (scalar_dbl(a, h)?, scalar_dbl(b, h)?);
             let v = h.rand2(*norm, a, b, n)?;
             if v.iter().any(|x| x.is_nan()) {
                 return Err(Decline("runif()/rnorm() made NaN (R warns)"));
@@ -2968,6 +2973,13 @@ pub fn singletons(key: &Vals) -> bool {
 /// and logical keys of bounded span use a counting sort (no hashing, no sort, no
 /// allocation per group); anything else is built from `group_rows`.
 pub fn group_csr(key: &Vals) -> Option<(Vec<usize>, Vec<usize>)> {
+    // whole numbers held as doubles (an id column after a join) group as integers do
+    if let Vals::Dbl(v) = key {
+        let whole = |x: f64| f64::from(x as i32) == x && x as i32 != NA_INT;
+        if v.iter().all(|&x| whole(x)) {
+            return group_csr(&Vals::Int(v.iter().map(|&x| x as i32).collect()));
+        }
+    }
     if let Vals::Int(v) | Vals::Lgl(v) = key {
         // already sorted, no NA: the counting sort would return the identity
         if !v.is_empty() && v[0] != NA_INT && v.windows(2).all(|w| w[1] != NA_INT && w[0] <= w[1]) {
@@ -3030,11 +3042,16 @@ pub fn group_csr(key: &Vals) -> Option<(Vec<usize>, Vec<usize>)> {
 
 /// `v`'s elements at `rows`.
 pub fn take<'a>(v: &Vals, rows: &[usize]) -> Vals<'a> {
+    take_at(v, rows.iter().copied())
+}
+
+/// [`take()`] of rows worked out as they are read.
+pub fn take_at<'a>(v: &Vals, rows: impl Iterator<Item = usize>) -> Vals<'a> {
     match v {
-        Vals::Lgl(x) => Vals::Lgl(Cow::Owned(rows.iter().map(|&i| at(x, i)).collect())),
-        Vals::Int(x) => Vals::Int(Cow::Owned(rows.iter().map(|&i| at(x, i)).collect())),
-        Vals::Dbl(x) => Vals::Dbl(Cow::Owned(rows.iter().map(|&i| at(x, i)).collect())),
-        Vals::Str(x) => Vals::Str(Cow::Owned(rows.iter().map(|&i| at(x, i)).collect())),
+        Vals::Lgl(x) => Vals::Lgl(Cow::Owned(rows.map(|i| at(x, i)).collect())),
+        Vals::Int(x) => Vals::Int(Cow::Owned(rows.map(|i| at(x, i)).collect())),
+        Vals::Dbl(x) => Vals::Dbl(Cow::Owned(rows.map(|i| at(x, i)).collect())),
+        Vals::Str(x) => Vals::Str(Cow::Owned(rows.map(|i| at(x, i)).collect())),
     }
 }
 
@@ -3164,7 +3181,11 @@ fn whole(v: &Vals, lo: f64) -> R<usize> {
 fn reduce_na_rm<'a>(r: Red, x: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {
     Ok(match x {
         Vals::Dbl(v) => {
-            let kept: Vec<f64> = v.iter().copied().filter(|x| !x.is_nan()).collect();
+            let kept: Cow<[f64]> = if v.iter().fold(false, |any, x| any | x.is_nan()) {
+                v.iter().copied().filter(|x| !x.is_nan()).collect()
+            } else {
+                v
+            };
             Vals::Dbl(Cow::Owned(vec![match r {
                 Red::Sum => h.sum(&kept),
                 Red::Mean => h.mean(&kept),
@@ -5561,6 +5582,8 @@ pub(crate) mod tests {
             Vals::Lgl(Cow::Owned(vec![1, na, 0, 1, 0, na, 1])),
             Vals::Dbl(Cow::Owned(vec![0.0, -0.0, 2.5, 0.0, -1.0, 2.5])),
             Vals::Dbl(Cow::Owned(vec![1.0, f64::NAN])),
+            Vals::Dbl(Cow::Owned(vec![3.0, -0.0, 1.0, 3.0, 0.0, -7.0])),
+            Vals::Dbl(Cow::Owned(vec![3.0, -2_147_483_648.0, 1e12, 3.0])),
             Vals::Str(Cow::Owned(vec![1])),
         ];
         for k in &cases {

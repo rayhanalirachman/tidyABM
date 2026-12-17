@@ -75,20 +75,33 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   global_log <- vector("list", ticks + 1L)
   measure_log <- if (has_m) vector("list", ticks + 1L) else NULL
   # built lazily only if stacking falls back to R or zero rows are recorded
+  # (kept on the cache: a sweep recording only globals would build it every run)
   empty_fn <- function() {
-    snapshot(list(groups = lapply(model$groups, vctrs::vec_slice, 0L)), 0L)[0, , drop = FALSE]
+    none <- lapply(model$groups, vctrs::vec_slice, 0L)
+    if (is.null(cache$none) || !identical(cache$none, none)) {
+      out <- rl_population(list(snapshot(list(groups = none), 0L)))
+      if (is.null(cache)) return(out)
+      cache$none <- none
+      cache$empty <- out
+    }
+    cache$empty
   }
   # the recorded ticks' groups (zero copy), stacked once after the run (FR9b)
   slog <- vector("list", ticks + 1L)
   if (keep[[1]]) slog[[1]] <- state$groups
   global_log[[1]] <- global_cells(state, 0L)
   state0_globals <- state$globals
-  if (has_m) measure_log[[1]] <- measure_row(measures, state, 0L)
+  cache <- go$.cache
+  measure_reads <- if (!has_m) NULL else if (identical(cache$reads_of, measures)) cache$reads else read_vars(measures)
+  if (has_m && !is.null(cache)) {
+    cache$reads_of <- measures
+    cache$reads <- measure_reads
+  }
+  if (has_m) measure_log[[1]] <- measure_row(measures, state, 0L, measure_reads)
   if (has_c) check_row(checks, state, 0L)
 
   # `abm_repeat()` blocks flattened: cached on `go$.cache` across runs with the
   # same kernels, guarded by `in_use` so re-entrant runs get fresh plans & RunLoop
-  cache <- go$.cache
   gp <- rl_go_plan(go, kernels)
   steps <- gp$steps
   top_at <- gp$top_at
@@ -97,6 +110,8 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   if (use_cache) {
     cache$in_use <- TRUE
     on.exit(cache$in_use <- FALSE, add = TRUE)
+    # a helper compiled into a rule or a measure was defined anew: compile again
+    if (!rx_fns_same(cache$fns)) cache$r_schema <- cache$tick_key <- cache$loop <- NULL
     r_schema <- list(lapply(model$groups, names), names(model$globals),
                      model$lattice$on, length(model$relations))
     if (!identical(cache$r_schema, r_schema)) {
@@ -111,7 +126,6 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     steps <- plan_steps(steps)
   }
 
-  measure_reads <- if (has_m) read_vars(measures)
   check_reads <- if (has_c) read_vars(checks)
   measure_plan <- if (has_m) new.env(parent = emptyenv())
   # the measures the native program takes; the others R evaluates at a tick the
@@ -210,6 +224,10 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   # a kept loop keeps its compiled measures, checks and `until` while they are the same
   tick_key <- list(measures[mnat], checks, until)
   same_measures <- reuse && identical(cache$tick_key, tick_key)
+  if (use_cache && !same_measures) {
+    cache$fns <- unlist(lapply(c(steps, lapply(list(measures, checks, if (has_u) list(until = until)), rl_tick_step)),
+                               rl_step_fns), recursive = FALSE)
+  }
   if (use_cache) cache$tick_key <- tick_key
   # measures (1), checks (2), and run-level until (3) compiled as value-only global programs (FR9b)
   if (has_m || has_c || has_u) {
@@ -291,7 +309,7 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   }
 
   list(
-    population = rl_stack(slog, NULL, empty_fn),
+    population = rl_stack(slog, empty_fn),
     globals    = globals_tbl %||% global_table(global_log),
     measures   = if (is.null(measure_log)) NULL else rl_measures_table(measure_log, names(measures)),
     network    = strip_draws(state$edges),
@@ -340,6 +358,14 @@ rl_flatten <- function(steps, top = TRUE) {
   list(steps = out, at = at, kinds = kinds)
 }
 
+# the helpers compiled into a step's rules, or into a block's `until`
+rl_step_fns <- function(s) {
+  if (!is.null(s$until)) s <- rl_tick_step(list(until = s$until))
+  if (inherits(s, c("abm_rules", "abm_global"))) {
+    unlist(lapply(rx_rules(s), function(cp) if (!is_rx_no(cp)) cp$fns), recursive = FALSE)
+  }
+}
+
 # measures or checks as an `abm_global()`-like step the loop compiles into a
 # value-only program; `NULL` when there are none
 rl_tick_step <- function(quos) {
@@ -385,19 +411,14 @@ rl_measures_native <- function(measures, checks = NULL, model = NULL, ticks = In
 # measure (what `dplyr::bind_rows()` of the rows gives), else the rows bound
 rl_measures_table <- function(rows, nms) {
   rows <- lapply(rows, function(r) if (inherits(r, "tbl_df")) unclass(r)[-1L] else r)
-  ok_types <- c("logical", "integer", "double", "complex", "character", "raw")
-  cols <- vector("list", length(nms))
-  fast <- !anyDuplicated(nms) && !"tick" %in% nms
-  for (k in seq_along(nms)) {
-    if (!fast) break
-    v <- lapply(rows, .subset2, k)
-    t1 <- typeof(v[[1]])
-    fast <- t1 %in% ok_types && all(vapply(v, function(x) typeof(x) == t1 && length(x) == 1L &&
-                                             is.null(attributes(x)), NA))
-    if (fast) cols[[k]] <- unlist(v, use.names = FALSE)
-  }
   n <- length(rows)
-  if (fast) return(new_tbl(c(list(tick = seq.int(0L, n - 1L)), stats::setNames(cols, nms)), n))
+  if (!anyDuplicated(nms) && !"tick" %in% nms) {
+    cols <- rs_stack_values(rows, FALSE)
+    if (length(cols) == length(nms) && !any(vapply(cols, is.null, NA))) {
+      names(cols) <- nms
+      return(new_tbl(c(list(tick = seq.int(0L, n - 1L)), cols), n))
+    }
+  }
   dplyr::bind_rows(lapply(seq_len(n), function(i) {
     tibble::new_tibble(c(list(tick = i - 1L), stats::setNames(rows[[i]], nms)), nrow = 1L)
   }))
@@ -427,28 +448,22 @@ rl_prep_tick <- function(step, state) {
 # [global_cells()] puts in a list cell (a list column); `NULL` otherwise
 rl_globals_fast <- function(glog, global_log, g0) {
   n <- length(glog)
-  if (n < 2L || !all(vapply(global_log[-1L], is.null, NA))) return(NULL)
+  if (n < 2L || any(lengths(global_log[-1L]))) return(NULL)
   if (!length(g0) && !any(lengths(glog))) return(new_tbl(list(tick = seq.int(0L, n - 1L)), n))
   rows <- c(list(g0), glog[-1L])
   nms <- names(g0)
   if (!length(nms) || anyDuplicated(nms) || anyNA(nms) || !all(nzchar(nms)) ||
       "tick" %in% nms) return(NULL)
-  if (!all(vapply(rows, function(r) identical(names(r), nms), NA))) return(NULL)
-  ok_types <- c("logical", "integer", "double", "complex", "character", "raw")
-  cols <- vector("list", length(nms))
-  for (k in seq_along(nms)) {
+  # the globals of one bare value of one type at every tick; `NULL` for another
+  cols <- rs_stack_values(rows, TRUE)
+  if (is.null(cols)) return(NULL)
+  for (k in which(vapply(cols, is.null, NA))) {
     v <- lapply(rows, .subset2, nms[[k]])
     one <- lengths(v) == 1L
     if (any(one)) one[one] <- vapply(lapply(v[one], dim), is.null, NA)
-    if (!any(one)) {
-      cols[[k]] <- v
-      next
-    }
-    t1 <- typeof(v[[1]])
-    if (!all(one) || any(lengths(lapply(v, attributes))) ||
-        !all(vapply(v, typeof, "") == t1)) return(NULL)
-    cols[[k]] <- if (t1 %in% ok_types) unlist(v, use.names = FALSE)
-                 else if (t1 == "list") lapply(v, .subset2, 1L)
+    cols[[k]] <- if (!any(one)) v
+                 else if (all(one) && !any(lengths(lapply(v, attributes))) &&
+                          all(vapply(v, is.list, NA))) lapply(v, .subset2, 1L)
                  else return(NULL)
   }
   names(cols) <- nms
@@ -457,25 +472,18 @@ rl_globals_fast <- function(glog, global_log, g0) {
 
 # the recorded ticks: stacked in Rust when every column is a bare vector of one
 # type throughout, else R's own snapshots stacked by R
-rl_stack <- function(slog, snapshots, empty) {
-  kept <- which(!vapply(slog, is.null, NA))
-  if (!length(kept)) return(rl_population(snapshots, empty))
+rl_stack <- function(slog, empty) {
+  kept <- which(lengths(slog) > 0L)
+  if (!length(kept)) return(empty())
   cols <- rs_stack_ticks(slog[kept], as.integer(kept - 1L))
-  if (!is.null(cols)) return(tibble::new_tibble(cols, nrow = length(cols[[1]])))
-  snapshots <- vector("list", length(slog))
-  for (i in kept) snapshots[[i]] <- snapshot(list(groups = slog[[i]]), i - 1L)
-  rl_population(snapshots, empty)
+  if (!is.null(cols)) return(new_tbl(cols, length(cols[[1]])))
+  rl_population(lapply(kept, function(i) snapshot(list(groups = slog[[i]]), i - 1L)))
 }
 
 # the recorded ticks stacked, `tick`, `.id` and `.group` first, as run_once() does
-rl_population <- function(snapshots, empty) {
-  snapshots <- if (length(snapshots)) Filter(Negate(is.null), snapshots) else list()
-  population <- if (length(snapshots)) dplyr::bind_rows(snapshots)
-                else if (is.function(empty)) empty() else empty
-  front <- c("tick", ".id", ".group")
-  cols <- names(population)
-  tibble::new_tibble(unclass(population)[c(front, cols[!cols %in% front])],
-                     nrow = vctrs::vec_size(population))
+rl_population <- function(snapshots) {
+  population <- dplyr::bind_rows(snapshots)
+  front_cols(population, c("tick", ".id", ".group"), vctrs::vec_size(population))
 }
 
 # the last loop's counters (native steps run, declined, compiled; R callbacks),
@@ -574,7 +582,7 @@ rl_prep_memo <- function(step, state, slot, f) {
   # from a world of other dims measured `.dist` with those)
   geo <- list(state$space, state$lattice[c("type", "dims", "torus", "diagonals", "on")])
   sk <- list(geo, schema_key(state), Filter(is.function, state$globals), isTRUE(.bound$on),
-             RNGkind(), step$by, step$scope, step$via, step$default,
+             RNGkind(), step$by, step$scope, step$via, step$default, rl_step_fns(step),
              if (length(state$relations)) lapply(state$relations, function(r) names(r$edges)),
              if (inherits(step, "abm_neighbours")) {
                list(topo$efield, if (!is.null(topo)) drawn_names(state[[topo$efield]]))
@@ -828,7 +836,8 @@ rl_prep_rules_by <- function(step, state) {
   if (!planned(step, "rx_byshape", rx_by_ok(step))) return(FALSE)
   groups <- state$groups
   by <- by_columns(step$by)
-  cols <- Reduce(intersect, lapply(groups, names))
+  # (a column some group lacks is `NA` there, as the R engine pads it)
+  cols <- model_columns(groups)
   if (!by %in% cols) return(NULL)
   rel_names <- relation_derived_names(state$relations)
   if (length(rel_names)) {
@@ -839,9 +848,6 @@ rl_prep_rules_by <- function(step, state) {
   }
   p <- rx_program(step, seq_along(step$rules), cols, state$globals, global_step = "by")
   if (is_rx_no(p)) return(NULL)
-  # a column some group lacks is padded with NA by the R engine: not native
-  partial <- setdiff(model_columns(groups), cols)
-  if (any(c(p$names, p$targets) %in% partial)) return(NULL)
   # a target a rule reads must be one of the columns (else the R engine reads
   # what an earlier rule wrote where the program would read a global)
   if (!all(intersect(p$targets, p$names) %in% p$cols)) return(NULL)

@@ -262,7 +262,7 @@ rx_compile <- function(expr) {
         rhs <- walk(args[[2]])
         if (nm %in% locals) {
           slot <- match(nm, locals) - 1L
-        } else if (in_branch) {
+        } else if (in_branch && !grepl("^[.]f[0-9]+_", nm)) { # (a helper's own stay in its body)
           no("new local binding inside a branch")
         } else {
           slot <- length(locals)
@@ -849,6 +849,107 @@ rx_heads_ok <- function(heads, env) {
   TRUE
 }
 
+# A model's own helpers: a call of a closure written with the functions the IR
+# takes (`gini(wealth)`) is replaced by its body, the arguments bound to local
+# names first. Left alone (so the formula stays in R): `...`, an argument without a
+# value, a default other than a literal, anything that draws (R evaluates an
+# argument where it is first used), `n()`, and a name the body does not bind
+# itself. `used$fns` collects each helper as `list(name, env, fn)`.
+rx_inline <- function(e, env, used, depth = 0L) {
+  if (!is.call(e) || depth > 5L) return(e)
+  for (k in seq_along(e)[-1L]) {
+    if (is.call(e[[k]])) e[[k]] <- rx_inline(e[[k]], env, used, depth)
+  }
+  if (!is.symbol(e[[1]])) return(e)
+  nm <- as.character(e[[1]])
+  if (nm %in% c("n", "~", "::", rx_fn_names)) return(e)
+  f <- get0(nm, envir = env, mode = "function")
+  # (a package's functions are not the model's, and call many others; a function
+  # that calls itself has no end)
+  if (typeof(f) != "closure" || is.object(f) || isNamespace(environment(f)) ||
+      nm %in% all.names(body(f))) return(e)
+  used$fns <- c(used$fns, list(list(nm, env, f)))
+  if ("..." %in% names(formals(f))) return(e)
+  args <- as.list(match.call(f, e))[-1L] # (an error, as R's, leaves the formula alone)
+  # an argument that assigns does so where R first uses it
+  if (!all(startsWith(as.character(rx_assigned(args)), ".f"))) return(e)
+  body <- rx_tail(rx_inline(body(f), environment(f), used, depth + 1L))
+  heads <- unique(rx_calls(list(args, body)))
+  if (!all(heads %in% c("n", "~", rx_fn_names)) || any(c("return", rx_draw_heads) %in% heads) ||
+      "n" %in% rx_calls(body) || !rx_heads_ok(setdiff(rx_calls(body), "~"), environment(f))) {
+    return(e)
+  }
+  set <- rx_assigned(body)
+  id <- used$id <- (used$id %||% 0L) + 1L
+  bound <- union(names(formals(f)), set)
+  to <- rlang::set_names(lapply(paste0(".f", id, "_", bound), as.name), bound)
+  lets <- list()
+  for (p in names(formals(f))) {
+    if (!p %in% names(args) && (is.null(formals(f)[[p]]) || !is.atomic(formals(f)[[p]]))) return(e)
+    a <- if (p %in% names(args)) args[[p]] else formals(f)[[p]]
+    if (is.null(a)) return(e)
+    # a name or a literal the body only reads stands where the argument does, as does
+    # any argument it reads once
+    if (!p %in% set && (!is.call(a) || sum(all.names(body) == p) < 2L)) {
+      to[[p]] <- a
+    } else {
+      lets <- c(lets, call("<-", to[[p]], a))
+    }
+  }
+  if (!all(all.vars(body) %in% bound)) return(e)
+  as.call(c(list(as.name("{")), lets, rx_rename(body, to)))
+}
+
+# the functions called in `e` (a call, or a list of them), by name
+rx_calls <- function(e) {
+  if (!is.call(e) && !is.list(e)) return(character())
+  c(if (is.call(e) && is.symbol(e[[1]])) as.character(e[[1]]), unlist(lapply(as.list(e), rx_calls)))
+}
+# the names `e` (a call, or a list of them) assigns, `x[[i]] <- v` included
+rx_assigned <- function(e) {
+  if (!is.call(e) && !is.list(e)) return(character())
+  own <- if (is.call(e) && identical(e[[1]], quote(`<-`))) all.vars(e[[2]])[1L]
+  unique(c(own, unlist(lapply(as.list(e), rx_assigned))))
+}
+# `e` with its variables (not its functions) replaced
+rx_rename <- function(e, to) {
+  if (is.symbol(e)) return(to[[as.character(e)]] %||% e)
+  if (is.call(e)) for (k in seq_along(e)[-1L]) if (!is.null(e[[k]])) e[[k]] <- rx_rename(e[[k]], to)
+  e
+}
+# a function's body as one value: `return(x)` in the last place is `x`, and
+# `if (c) return(x)` with statements after it is `if (c) x else { ... }`
+rx_tail <- function(e) {
+  if (!is.call(e)) return(e)
+  if (identical(e[[1]], quote(return)) && length(e) == 2L) return(rx_tail(e[[2]]))
+  if (identical(e[[1]], quote(`if`))) {
+    for (k in seq_along(e)[-(1:2)]) e[k] <- list(rx_tail(e[[k]]))
+    return(e)
+  }
+  if (!identical(e[[1]], quote(`{`)) || length(e) < 2L) return(e)
+  for (k in seq_along(e)[-1L]) {
+    x <- e[[k]]
+    if (k == length(e)) {
+      e[k] <- list(rx_tail(x))
+    } else if (is.call(x) && identical(x[[1]], quote(`if`)) && length(x) == 3L && rx_returns(x[[3]])) {
+      rest <- as.call(c(quote(`{`), as.list(e)[(k + 1L):length(e)]))
+      return(as.call(c(as.list(e)[seq_len(k - 1L)],
+                       call("if", x[[2]], rx_tail(x[[3]]), rx_tail(rest)))))
+    }
+  }
+  e
+}
+rx_returns <- function(e) {
+  is.call(e) && (identical(e[[1]], quote(return)) ||
+                   (identical(e[[1]], quote(`{`)) && rx_returns(e[[length(e)]])))
+}
+
+# do the helpers a plan compiled in still stand under their names?
+rx_fns_same <- function(fns) {
+  for (f in fns) if (!identical(get0(f[[1]], envir = f[[2]], mode = "function"), f[[3]])) return(FALSE)
+  TRUE
+}
+
 #' `ir` with each name replaced by its input slot (0-based) in `names`
 #' @noRd
 rx_bind <- function(ir, names) {
@@ -871,29 +972,40 @@ rx_bind <- function(ir, names) {
 #' Each rule's compiled form, worked out once per run
 #' @noRd
 rx_rules <- function(step) {
-  planned(step, "rx_rules", lapply(step$rules, function(r) rx_compile_memo(rlang::quo_get_expr(r$quo))))
+  # (the other steps compile their rules again from the formula alone)
+  own <- inherits(step, c("abm_rules", "abm_global"))
+  planned(step, "rx_rules", lapply(step$rules, function(r) {
+    rx_compile_memo(rlang::quo_get_expr(r$quo), if (own) rlang::quo_get_env(r$quo))
+  }))
 }
 
-rx_compile_memo <- function(e) {
-  key <- paste0("c", rlang::obj_address(e))
+# `env`: where the model's own helpers are found, to compile them in
+rx_compile_memo <- function(e, env = NULL) {
+  bad <- !is.null(env) && !is.null(rx_bad_head(e))
+  key <- paste0(if (bad) "h" else "c", rlang::obj_address(e))
   hit <- .rx_cache[[key]]
-  if (is.null(hit) || !identical(hit$e, e)) {
+  if (is.null(hit) || !identical(hit$e, e) ||
+      (bad && !(identical(hit$env, env) && rx_fns_same(hit$out_fns)))) {
     if (length(.rx_cache) >= .rx_cache_max) rm(list = ls(.rx_cache), envir = .rx_cache)
-    hit <- list(e = e, out = rx_compile(e))
+    used <- new.env(parent = emptyenv())
+    out <- rx_compile(if (bad) tryCatch(rx_inline(e, env, used), error = function(err) e) else e)
+    if (bad && !is_rx_no(out)) out$fns <- used$fns
+    hit <- list(e = e, env = if (bad) env, out_fns = used$fns, out = out)
     assign(key, hit, envir = .rx_cache)
   }
   hit$out
 }
 
 # `RxProgram$new()` decodes its IR node by node (~150 us for a large rule): kept
-# for the session per formulas, names and writes
+# for the session per formulas, names and writes (and what they compile to, which a
+# helper's new definition changes)
 rx_new_program <- function(exprs, names, writes, irs) {
   key <- paste0("p", paste(vapply(exprs, rlang::obj_address, ""), collapse = ","),
                 "|", paste(names, collapse = "\r"), "|", paste(writes, collapse = ","))
   hit <- .rx_cache[[key]]
-  if (is.null(hit) || !identical(hit$exprs, exprs)) {
+  if (is.null(hit) || !identical(hit$irs, irs)) {
     if (length(.rx_cache) >= .rx_cache_max) rm(list = ls(.rx_cache), envir = .rx_cache)
-    hit <- list(exprs = exprs, prog = RxProgram$new(irs, writes))
+    hit <- list(exprs = exprs, irs = irs, prog = RxProgram$new(irs, writes))
     assign(key, hit, envir = .rx_cache)
   }
   hit$prog
@@ -943,6 +1055,10 @@ rx_program <- function(step, idx, cols, globals, global_step = FALSE,
         return(rx_no("a function name is masked"))
       }
     }
+  }
+  # (a global that is a function hides the helper of that name)
+  for (f in unlist(lapply(comp, `[[`, "fns"), recursive = FALSE)) {
+    if (is.function(globals[[f[[1]]]])) return(rx_no("a function name is masked"))
   }
   if (!rx_rng_heads_ok(heads)) return(rx_no("an RNG kind the Rust path was not verified under"))
   # `quantile()`'s names, left off in Rust: only where R drops them too (a rule's column)
@@ -1071,7 +1187,7 @@ rx_coverage <- function(go) {
       shape <- if (!is.null(s$by) && cls == "abm_global" &&
                    !rlang::is_symbol(rlang::quo_get_expr(s$by))) "`.by` other than a name"
       for (r in s$rules) {
-        cp <- rx_compile(rlang::quo_get_expr(r$quo))
+        cp <- rx_compile_memo(rlang::quo_get_expr(r$quo), rlang::quo_get_env(r$quo))
         why <- shape %||% if (is_rx_no(cp)) unclass(cp) else ""
         rows[[length(rows) + 1L]] <<- data.frame(
           step = paste0(prefix, i), class = cls, target = r$target,

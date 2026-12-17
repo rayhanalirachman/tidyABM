@@ -1115,7 +1115,7 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
             TwoGroupOutcome::Fallback => {}
         }
     }
-    let _active_hold: Option<OwnedListSexp>;
+    let _active_hold: Option<List>;
     let groups = match &mt.active_groups {
         None => all_groups,
         Some(active) => {
@@ -1144,7 +1144,7 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                 }));
             }
             let gnames = names_of(all_groups)?;
-            let mut sub = OwnedListSexp::new(active.len(), false)?;
+            let mut sub = List::new(active.len())?;
             for (p, &nm) in active.iter().enumerate() {
                 let Some(k) = find(gnames, nm) else {
                     return decline("active group not found");
@@ -1862,13 +1862,17 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                 let ns = subs.len();
                 let nc = cands.len();
                 let nv = ns * nc;
-                let mut si = Vec::with_capacity(nv);
-                let mut ci = Vec::with_capacity(nv);
-                for &s in &subs {
-                    for &c in &cands {
-                        si.push(s);
-                        ci.push(c);
-                    }
+                // the pairs' rows, chooser by chooser, for the inputs that need them
+                let wants = |kinds: &[i32]| cost_cols.iter().any(|(vk, _, _)| kinds.contains(vk));
+                let mut si = Vec::new();
+                if wants(&[1, 2, 3]) {
+                    si.reserve(nv);
+                    subs.iter().for_each(|&s| si.resize(si.len() + nc, s));
+                }
+                let mut ci = Vec::new();
+                if wants(&[0, 3]) {
+                    ci.reserve(nv);
+                    subs.iter().for_each(|_| ci.extend_from_slice(&cands));
                 }
                 let mut sub_pos: Option<Vec<u32>> = None;
                 let mut cand_pos: Option<Vec<u32>> = None;
@@ -1928,8 +1932,17 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                             } else {
                                 (&rd.ef, &rd.et)
                             };
+                            // ids in a row are looked up without a search (`NA` is out of range)
+                            let first = match row_of {
+                                IdIndex::Shift { min, .. } => Some(min),
+                                _ => None,
+                            };
                             let place = |id: i32, at: &[u32]| {
-                                row_of.get(id).map(|s| at[s]).filter(|&p| p != NO_ROW)
+                                let p = match first {
+                                    Some(min) => at.get(id.wrapping_sub(min) as u32 as usize),
+                                    None => row_of.get(id).map(|s| &at[s]),
+                                };
+                                p.copied().filter(|&p| p != NO_ROW)
                             };
                             // the last tie of a pair stands
                             macro_rules! fill {
@@ -1966,8 +1979,8 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                         return Ok(None);
                     }
                 };
-                let costs: Vec<f64> = match &val {
-                    Vals::Dbl(x) => x.to_vec(),
+                let mut costs: Vec<f64> = match val {
+                    Vals::Dbl(x) => x.into_owned(),
                     Vals::Int(x) => x
                         .iter()
                         .map(|&v| if v == NA_INT { f64::NAN } else { f64::from(v) })
@@ -1976,25 +1989,23 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                     Vals::Lgl(_) | Vals::Str(_) => return Ok(None),
                 };
                 let mut picked: Vec<(i32, i32, f64)> = Vec::with_capacity(ns);
-                for (a, &s) in subs.iter().enumerate() {
-                    let sid = ids[s];
-                    let base = a * nc;
-                    let mut best: Option<(f64, i32)> = None;
-                    for (b, &c) in cands.iter().enumerate() {
-                        let cid = ids[c];
-                        if sid == cid {
-                            continue;
-                        }
-                        let v = costs[base + b];
-                        if v.is_nan() {
-                            continue;
-                        }
-                        if best.map_or(true, |(m, _)| v < m) {
-                            best = Some((v, cid));
+                for (row, &s) in costs.chunks_exact_mut(nc).zip(&subs) {
+                    // not itself (`cands` is in order)
+                    if let Ok(own) = cands.binary_search(&s) {
+                        row[own] = f64::NAN;
+                    }
+                    let (mut least, mut at) = (f64::INFINITY, usize::MAX);
+                    for (b, &v) in row.iter().enumerate() {
+                        if v < least {
+                            (least, at) = (v, b);
                         }
                     }
-                    if let Some((bv, cid)) = best {
-                        picked.push((sid, cid, bv));
+                    // nothing below `Inf`: the first that is not missing, if any
+                    let at = (at != usize::MAX)
+                        .then_some(at)
+                        .or_else(|| row.iter().position(|v| !v.is_nan()));
+                    if let Some(at) = at {
+                        picked.push((ids[s], ids[cands[at]], row[at]));
                     }
                 }
                 picked.sort_by_key(|&(sid, _, _)| sid);

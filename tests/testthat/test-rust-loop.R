@@ -1435,3 +1435,28 @@ test_that("Tahap 4: nearest, weighted one_of (including tied weights under fast)
     }
   }
 })
+
+test_that("one_of with among = .dist <= r uses spatial buckets and agrees with R", {
+  for (tor in c(TRUE, FALSE)) {
+    # 2-D pure .dist <= r and .dist < r & extra condition
+    m2 <- abm_setup(
+      agents = abm_agents(n = 80, kind = ~rep(c(1L, 2L), 40), got = 0L),
+      space = abm_space("continuous", dims = c(20, 20), torus = tor),
+      globals = list(r = 3.5),
+      seed = 4
+    )
+    go_pure <- abm_go(abm_match(pair = "one_of", among = .dist <= r, abm_rules(got ~ .partner)))
+    go_conj <- abm_go(abm_match(pair = "one_of", among = .dist < r & kind == own_kind,
+                                abm_rules(got ~ .partner)))
+    expect_engines_agree(m2, go_pure, ticks = 2, seed = 4)
+    expect_engines_agree(m2, go_conj, ticks = 2, seed = 4)
+    # 1-D
+    m1 <- abm_setup(
+      agents = abm_agents(n = 60, got = 0L),
+      space = abm_space("continuous", dims = 20, torus = tor),
+      globals = list(r = 2.5),
+      seed = 5
+    )
+    expect_engines_agree(m1, go_pure, ticks = 2, seed = 5)
+  }
+})

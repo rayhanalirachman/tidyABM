@@ -1423,6 +1423,10 @@ struct MatchPlan {
     among: bool,
     /// the two role names (`role = list(a = <cond>, b = <cond>)`), or none
     roles: Vec<SEXP>,
+    /// `pair = "one_of"` with spatial `.dist <= r` / `.dist < r` bucket bound
+    among_dist: bool,
+    among_dist_strict: bool,
+    among_dist_only: bool,
     /// `pair = "one_of"` with bare `among = .R` / `.R_back`: `(rel_name, back)`
     among_rel: Option<(SEXP, bool)>,
     /// `pair = "nearest"` with `cost =` reading relation columns
@@ -2012,6 +2016,9 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             dot_by: name(b"dot_by")?,
             eligible: lgl1(b"eligible")?,
             among: lgl1(b"among")?,
+            among_dist: flag_opt(b"among_dist")?,
+            among_dist_strict: flag_opt(b"among_dist_strict")?,
+            among_dist_only: flag_opt(b"among_dist_only")?,
             roles: chars(field(x, b"roles")?)?,
             among_rel,
             cost_rels,

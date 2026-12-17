@@ -1998,82 +1998,373 @@ pub(super) fn exec_match_native(plan: &Plan, st: SEXP) -> savvy::Result<Option<N
                     return Ok(Some(()));
                 }
                 let prog = unsafe { &*cost_prog };
-                let mut cins: Vec<Vals> = Vec::with_capacity(cost_cols.len() + cost_rest.len());
-                let mut cands_i: Vec<i32> = Vec::new();
-                for &pid in pool.iter() {
-                    let Some(s) = row_of.get(pid) else {
-                        continue;
-                    };
-                    cins.clear();
-                    for (vk, v_opt, rel_opt) in &cost_cols {
-                        match *vk {
-                            0 => {
-                                let v = v_opt.as_ref().expect("among col");
-                                cins.push(match v {
-                                    Vals::Lgl(x) => Vals::Lgl(std::borrow::Cow::Borrowed(&x[..])),
-                                    Vals::Int(x) => Vals::Int(std::borrow::Cow::Borrowed(&x[..])),
-                                    Vals::Dbl(x) => Vals::Dbl(std::borrow::Cow::Borrowed(&x[..])),
-                                    Vals::Str(x) => Vals::Str(std::borrow::Cow::Borrowed(&x[..])),
-                                });
+                // Spatial cell-bucket fast path when `among` has a scalar `.dist <= r` / `< r` bound
+                let mut used_buckets = false;
+                if mt.among_dist {
+                    if let Some((cx, cy)) = cost_xy.as_ref() {
+                        if !mt.dims.is_empty() && mt.dims[0].is_finite() && mt.dims[0] > 0.0 {
+                            let mut rins: Vec<Vals> =
+                                Vec::with_capacity(cost_cols.len() + cost_rest.len());
+                            for _ in 0..cost_cols.len() {
+                                rins.push(Vals::Dbl(std::borrow::Cow::Borrowed(&[0.0])));
                             }
-                            1 => {
-                                let v = v_opt.as_ref().expect("among own col");
-                                cins.push(tidyabm_core::expr::take(v, &[s]));
-                            }
-                            2 => {
-                                cins.push(Vals::Int(std::borrow::Cow::Owned(vec![pid])));
-                            }
-                            3 => {
-                                let (cx, cy) = cost_xy.as_ref().expect("among .dist");
-                                let fx = cx[s];
-                                let fy = cy.as_ref().map(|y| y[s]);
-                                let dv: Vec<f64> = (0..n)
-                                    .map(|j| {
-                                        space_dist_pair(
-                                            cx[j],
-                                            cy.as_ref().map(|y| y[j]),
-                                            fx,
-                                            fy,
-                                            &mt.dims,
-                                            &mt.torus,
-                                        )
-                                    })
-                                    .collect();
-                                cins.push(Vals::Dbl(std::borrow::Cow::Owned(dv)));
-                            }
-                            _ => {
-                                let _ = rel_opt;
-                                return Ok(None);
+                            rins.extend(cost_rest.iter().cloned());
+                            let r_val = {
+                                let mut ev = expr::Evaluator::new(None);
+                                ev.eval(prog, 1, &rins, 1)?
+                            };
+                            let r_max = match r_val {
+                                Ok(Vals::Dbl(v)) if v.len() == 1 => Some(v[0]),
+                                Ok(Vals::Int(v))
+                                    if v.len() == 1 && v[0] != tidyabm_core::sample::NA_INT =>
+                                {
+                                    Some(f64::from(v[0]))
+                                }
+                                _ => None,
+                            };
+                            if let Some(rmax) = r_max.filter(|v| v.is_finite() && *v >= 0.0) {
+                                let cell_w = rmax.max(1e-9);
+                                let lx = mt.dims[0];
+                                let nx_f = (lx / cell_w).floor();
+                                let is_2d = cy.is_some() && mt.dims.len() >= 2;
+                                let ly = if is_2d { mt.dims[1] } else { 0.0 };
+                                let ny_f = if is_2d { (ly / cell_w).floor() } else { 1.0 };
+                                let tx = mt.torus.first().copied().unwrap_or(false);
+                                let ty = mt.torus.get(1).copied().unwrap_or(false);
+                                if (3.0..=1e6).contains(&nx_f)
+                                    && (!is_2d || (3.0..=1e6).contains(&ny_f))
+                                    && cx.iter().all(|v| v.is_finite())
+                                    && cy
+                                        .as_ref()
+                                        .map_or(true, |y| y.iter().all(|v| v.is_finite()))
+                                {
+                                    let nx = nx_f as usize;
+                                    let ny = ny_f as usize;
+                                    let nc = nx.saturating_mul(ny);
+                                    if nc > 0 && nc <= 4_000_000 {
+                                        let bx_of = |x: f64| -> usize {
+                                            let mut b = ((x / lx) * nx as f64).floor() as isize;
+                                            if tx {
+                                                b = b.rem_euclid(nx as isize);
+                                            } else {
+                                                b = b.clamp(0, nx as isize - 1);
+                                            }
+                                            b as usize
+                                        };
+                                        let by_of = |y: f64| -> usize {
+                                            let mut b = ((y / ly) * ny as f64).floor() as isize;
+                                            if ty {
+                                                b = b.rem_euclid(ny as isize);
+                                            } else {
+                                                b = b.clamp(0, ny as isize - 1);
+                                            }
+                                            b as usize
+                                        };
+                                        let mut counts = vec![0u32; nc + 1];
+                                        let mut bidx = Vec::with_capacity(n);
+                                        if let Some(cyv) = cy.as_ref().filter(|_| is_2d) {
+                                            for i in 0..n {
+                                                let bi = bx_of(cx[i]) + by_of(cyv[i]) * nx;
+                                                bidx.push(bi);
+                                                counts[bi + 1] += 1;
+                                            }
+                                        } else {
+                                            for &x in cx {
+                                                let bi = bx_of(x);
+                                                bidx.push(bi);
+                                                counts[bi + 1] += 1;
+                                            }
+                                        }
+                                        for c in 1..=nc {
+                                            counts[c] += counts[c - 1];
+                                        }
+                                        let mut cur = counts[..nc].to_vec();
+                                        let mut bucket_rows = vec![0usize; n];
+                                        for (i, &bi) in bidx.iter().enumerate() {
+                                            bucket_rows[cur[bi] as usize] = i;
+                                            cur[bi] += 1;
+                                        }
+                                        let strict = mt.among_dist_strict;
+                                        let mut cand_rows: Vec<usize> = Vec::new();
+                                        let mut cand_dists: Vec<f64> = Vec::new();
+                                        let mut cins: Vec<Vals> =
+                                            Vec::with_capacity(cost_cols.len() + cost_rest.len());
+                                        let mut cands_i: Vec<i32> = Vec::new();
+                                        for &pid in pool.iter() {
+                                            let Some(s) = row_of.get(pid) else {
+                                                continue;
+                                            };
+                                            cand_rows.clear();
+                                            let fx = cx[s];
+                                            let bx0 = bx_of(fx) as isize;
+                                            if let Some(cyv) = cy.as_ref().filter(|_| is_2d) {
+                                                let fy = cyv[s];
+                                                let by0 = by_of(fy) as isize;
+                                                for dy in -1..=1 {
+                                                    let by = if ty {
+                                                        (by0 + dy).rem_euclid(ny as isize) as usize
+                                                    } else if by0 + dy < 0
+                                                        || by0 + dy >= ny as isize
+                                                    {
+                                                        continue;
+                                                    } else {
+                                                        (by0 + dy) as usize
+                                                    };
+                                                    for dx in -1..=1 {
+                                                        let bx = if tx {
+                                                            (bx0 + dx).rem_euclid(nx as isize)
+                                                                as usize
+                                                        } else if bx0 + dx < 0
+                                                            || bx0 + dx >= nx as isize
+                                                        {
+                                                            continue;
+                                                        } else {
+                                                            (bx0 + dx) as usize
+                                                        };
+                                                        let bi = bx + by * nx;
+                                                        let st_b = counts[bi] as usize;
+                                                        let en_b = counts[bi + 1] as usize;
+                                                        for &j in &bucket_rows[st_b..en_b] {
+                                                            if ids[j] == pid {
+                                                                continue;
+                                                            }
+                                                            let d = space_dist_pair(
+                                                                cx[j],
+                                                                Some(cyv[j]),
+                                                                fx,
+                                                                Some(fy),
+                                                                &mt.dims,
+                                                                &mt.torus,
+                                                            );
+                                                            let ok = if strict {
+                                                                d < rmax
+                                                            } else {
+                                                                d <= rmax
+                                                            };
+                                                            if ok {
+                                                                cand_rows.push(j);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                for dx in -1..=1 {
+                                                    let bx = if tx {
+                                                        (bx0 + dx).rem_euclid(nx as isize) as usize
+                                                    } else if bx0 + dx < 0
+                                                        || bx0 + dx >= nx as isize
+                                                    {
+                                                        continue;
+                                                    } else {
+                                                        (bx0 + dx) as usize
+                                                    };
+                                                    let st_b = counts[bx] as usize;
+                                                    let en_b = counts[bx + 1] as usize;
+                                                    for &j in &bucket_rows[st_b..en_b] {
+                                                        if ids[j] == pid {
+                                                            continue;
+                                                        }
+                                                        let d = space_dist_pair(
+                                                            cx[j], None, fx, None, &mt.dims,
+                                                            &mt.torus,
+                                                        );
+                                                        let ok = if strict {
+                                                            d < rmax
+                                                        } else {
+                                                            d <= rmax
+                                                        };
+                                                        if ok {
+                                                            cand_rows.push(j);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if cand_rows.is_empty() {
+                                                continue;
+                                            }
+                                            cand_rows.sort_unstable();
+                                            if mt.among_dist_only {
+                                                let pick = tidyabm_core::sample::RDraws::unif_index(
+                                                    r,
+                                                    cand_rows.len() as f64,
+                                                )
+                                                    as usize;
+                                                out_id.push(pid);
+                                                out_partner.push(ids[cand_rows[pick]]);
+                                                continue;
+                                            }
+                                            let m = cand_rows.len();
+                                            cins.clear();
+                                            for (vk, v_opt, rel_opt) in &cost_cols {
+                                                match *vk {
+                                                    0 => {
+                                                        let v = v_opt.as_ref().expect("among col");
+                                                        cins.push(tidyabm_core::expr::take(
+                                                            v, &cand_rows,
+                                                        ));
+                                                    }
+                                                    1 => {
+                                                        let v =
+                                                            v_opt.as_ref().expect("among own col");
+                                                        cins.push(tidyabm_core::expr::take(
+                                                            v,
+                                                            &[s],
+                                                        ));
+                                                    }
+                                                    2 => {
+                                                        cins.push(Vals::Int(
+                                                            std::borrow::Cow::Owned(vec![pid]),
+                                                        ));
+                                                    }
+                                                    3 => {
+                                                        cand_dists.clear();
+                                                        let fy = cy.as_ref().map(|y| y[s]);
+                                                        for &j in &cand_rows {
+                                                            cand_dists.push(space_dist_pair(
+                                                                cx[j],
+                                                                cy.as_ref().map(|y| y[j]),
+                                                                fx,
+                                                                fy,
+                                                                &mt.dims,
+                                                                &mt.torus,
+                                                            ));
+                                                        }
+                                                        cins.push(Vals::Dbl(
+                                                            std::borrow::Cow::Owned(
+                                                                cand_dists.clone(),
+                                                            ),
+                                                        ));
+                                                    }
+                                                    _ => {
+                                                        let _ = rel_opt;
+                                                        return Ok(None);
+                                                    }
+                                                }
+                                            }
+                                            cins.extend(cost_rest.iter().cloned());
+                                            let val = {
+                                                let mut ev = expr::Evaluator::new(Some(r));
+                                                match ev.eval(prog, 0, &cins, m)? {
+                                                    Ok(v) => recycle(v, m),
+                                                    Err(d) => {
+                                                        expr::note_decline(&d);
+                                                        return Ok(None);
+                                                    }
+                                                }
+                                            };
+                                            let Vals::Lgl(mask) = val else {
+                                                return Ok(None);
+                                            };
+                                            cands_i.clear();
+                                            for (k, &j) in cand_rows.iter().enumerate() {
+                                                if mask[k] == 1 {
+                                                    cands_i.push(ids[j]);
+                                                }
+                                            }
+                                            if cands_i.is_empty() {
+                                                continue;
+                                            }
+                                            let pick = tidyabm_core::sample::RDraws::unif_index(
+                                                r,
+                                                cands_i.len() as f64,
+                                            )
+                                                as usize;
+                                            out_id.push(pid);
+                                            out_partner.push(cands_i[pick]);
+                                        }
+                                        used_buckets = true;
+                                    }
+                                }
                             }
                         }
                     }
-                    cins.extend(cost_rest.iter().cloned());
-                    let val = {
-                        let mut ev = expr::Evaluator::new(Some(r));
-                        match ev.eval(prog, 0, &cins, n)? {
-                            Ok(v) => recycle(v, n),
-                            Err(d) => {
-                                expr::note_decline(&d);
-                                return Ok(None);
+                }
+                if !used_buckets {
+                    let mut cins: Vec<Vals> = Vec::with_capacity(cost_cols.len() + cost_rest.len());
+                    let mut cands_i: Vec<i32> = Vec::new();
+                    for &pid in pool.iter() {
+                        let Some(s) = row_of.get(pid) else {
+                            continue;
+                        };
+                        cins.clear();
+                        for (vk, v_opt, rel_opt) in &cost_cols {
+                            match *vk {
+                                0 => {
+                                    let v = v_opt.as_ref().expect("among col");
+                                    cins.push(match v {
+                                        Vals::Lgl(x) => {
+                                            Vals::Lgl(std::borrow::Cow::Borrowed(&x[..]))
+                                        }
+                                        Vals::Int(x) => {
+                                            Vals::Int(std::borrow::Cow::Borrowed(&x[..]))
+                                        }
+                                        Vals::Dbl(x) => {
+                                            Vals::Dbl(std::borrow::Cow::Borrowed(&x[..]))
+                                        }
+                                        Vals::Str(x) => {
+                                            Vals::Str(std::borrow::Cow::Borrowed(&x[..]))
+                                        }
+                                    });
+                                }
+                                1 => {
+                                    let v = v_opt.as_ref().expect("among own col");
+                                    cins.push(tidyabm_core::expr::take(v, &[s]));
+                                }
+                                2 => {
+                                    cins.push(Vals::Int(std::borrow::Cow::Owned(vec![pid])));
+                                }
+                                3 => {
+                                    let (cx, cy) = cost_xy.as_ref().expect("among .dist");
+                                    let fx = cx[s];
+                                    let fy = cy.as_ref().map(|y| y[s]);
+                                    let dv: Vec<f64> = (0..n)
+                                        .map(|j| {
+                                            space_dist_pair(
+                                                cx[j],
+                                                cy.as_ref().map(|y| y[j]),
+                                                fx,
+                                                fy,
+                                                &mt.dims,
+                                                &mt.torus,
+                                            )
+                                        })
+                                        .collect();
+                                    cins.push(Vals::Dbl(std::borrow::Cow::Owned(dv)));
+                                }
+                                _ => {
+                                    let _ = rel_opt;
+                                    return Ok(None);
+                                }
                             }
                         }
-                    };
-                    let Vals::Lgl(mask) = val else {
-                        return Ok(None);
-                    };
-                    cands_i.clear();
-                    for j in 0..n {
-                        if mask[j] == 1 && ids[j] != pid {
-                            cands_i.push(ids[j]);
+                        cins.extend(cost_rest.iter().cloned());
+                        let val = {
+                            let mut ev = expr::Evaluator::new(Some(r));
+                            match ev.eval(prog, 0, &cins, n)? {
+                                Ok(v) => recycle(v, n),
+                                Err(d) => {
+                                    expr::note_decline(&d);
+                                    return Ok(None);
+                                }
+                            }
+                        };
+                        let Vals::Lgl(mask) = val else {
+                            return Ok(None);
+                        };
+                        cands_i.clear();
+                        for j in 0..n {
+                            if mask[j] == 1 && ids[j] != pid {
+                                cands_i.push(ids[j]);
+                            }
                         }
+                        if cands_i.is_empty() {
+                            continue;
+                        }
+                        let pick = tidyabm_core::sample::RDraws::unif_index(r, cands_i.len() as f64)
+                            as usize;
+                        out_id.push(pid);
+                        out_partner.push(cands_i[pick]);
                     }
-                    if cands_i.is_empty() {
-                        continue;
-                    }
-                    let pick =
-                        tidyabm_core::sample::RDraws::unif_index(r, cands_i.len() as f64) as usize;
-                    out_id.push(pid);
-                    out_partner.push(cands_i[pick]);
                 }
                 out_gid = (1..=out_id.len() as i32).collect();
             }

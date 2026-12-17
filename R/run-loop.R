@@ -1760,12 +1760,34 @@ rl_prep_match <- function(step, state) {
   cost_rel <- NULL
   pair_prog_cp <- sh$cost_cp %||% sh$among_pair_cp
   pair_prog_quo <- if (!is.null(sh$cost_cp)) step$cost else if (!is.null(sh$among_pair_cp)) step$among
+  among_dist <- FALSE
+  among_dist_strict <- FALSE
+  among_dist_only <- FALSE
   if (!is.null(pair_prog_cp)) {
     cp <- pair_prog_cp
     cenv <- rlang::quo_get_env(pair_prog_quo)
     if (!rx_heads_ok(cp$heads, abm_eval_env(pair_prog_quo, state$globals, n = 1L))) return(NULL)
     if (!rx_rng_heads_ok(cp$heads)) return(NULL)
-    csyms <- cp$syms
+    rcp <- NULL
+    db <- NULL
+    if (is.null(sh$cost_cp) && ".dist" %in% cp$syms &&
+        is_match_ew(rlang::quo_get_expr(pair_prog_quo)) && !"n" %in% cp$heads) {
+      db <- dist_bound_key(rlang::quo_get_expr(pair_prog_quo))
+      if (!is.null(db)) {
+        cand_rcp <- rx_compile_memo(db$radius_expr)
+        if (!is_rx_no(cand_rcp) &&
+            !any(cand_rcp$syms %in% c(cols, ".dist", ".of", rel_names)) &&
+            !any(startsWith(cand_rcp$syms, "own_")) &&
+            !any(rx_draw_heads %in% cand_rcp$heads) &&
+            rx_heads_ok(cand_rcp$heads, abm_eval_env(pair_prog_quo, state$globals, n = 1L))) {
+          rcp <- cand_rcp
+          among_dist <- TRUE
+          among_dist_strict <- isTRUE(db$strict)
+          among_dist_only <- length(db$rest) == 0L
+        }
+      }
+    }
+    csyms <- unique(c(cp$syms, if (!is.null(rcp)) rcp$syms))
     csrc <- integer(length(csyms))
     vkind <- integer(length(csyms))
     vcol <- character(length(csyms))
@@ -1803,8 +1825,15 @@ rl_prep_match <- function(step, state) {
     }
     o <- order(csrc)
     csyms <- csyms[o]; csrc <- csrc[o]; vkind <- vkind[o]; vcol <- vcol[o]
-    cprog <- rx_new_program(list(rlang::quo_get_expr(pair_prog_quo)), csyms, -1L,
-                            list(rx_bind(cp$ir, csyms)))
+    if (!is.null(rcp)) {
+      cprog <- rx_new_program(
+        list(rlang::quo_get_expr(pair_prog_quo), db$radius_expr), csyms, c(-1L, -1L),
+        list(rx_bind(cp$ir, csyms), rx_bind(rcp$ir, csyms))
+      )
+    } else {
+      cprog <- rx_new_program(list(rlang::quo_get_expr(pair_prog_quo)), csyms, -1L,
+                              list(rx_bind(cp$ir, csyms)))
+    }
     if (any(csrc == 3L)) envs <- c(envs, list(cenv))
     groups[[2L]] <- list(name = "", prog = cprog$.ptr, cols = vcol[csrc == 1L],
                          globs = csyms[csrc == 2L], targets = character(),
@@ -1898,6 +1927,9 @@ rl_prep_match <- function(step, state) {
                                dot_by = sh$dot_by %||% character(),
                                eligible = !is.null(step$eligible),
                                among = has_among_prog,
+                               among_dist = among_dist,
+                               among_dist_strict = among_dist_strict,
+                               among_dist_only = among_dist_only,
                                among_rel = among_rel,
                                among_back = among_back,
                                cost_rel = cost_rel,

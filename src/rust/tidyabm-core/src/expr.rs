@@ -520,9 +520,13 @@ pub trait Host {
     fn cov(&self, x: &[f64], y: &[f64]) -> f64;
     /// `var(x, na.rm = TRUE)`: at least 2 values are not `NaN`.
     fn cov_narm(&self, x: &[f64]) -> f64;
-    /// [`Host::cov_narm`] of `x` and of `y`, and [`Host::cov`], without missing values.
+    /// The standard deviations of `x` and of `y`, and [`Host::cov`], without missing values.
     fn cov3(&self, x: &[f64], y: &[f64]) -> [f64; 3] {
-        [self.cov_narm(x), self.cov_narm(y), self.cov(x, y)]
+        [
+            self.cov_narm(x).sqrt(),
+            self.cov_narm(y).sqrt(),
+            self.cov(x, y),
+        ]
     }
     /// `sum(x)` and `mean(x)` of doubles, accumulated as R does (long double).
     fn sum(&self, x: &[f64]) -> f64;

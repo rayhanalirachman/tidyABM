@@ -91,6 +91,16 @@ jobs:
             note("first test failure", from(test, "Failure|Error|segfault"))
             note("end of test output", tail(test, 60))
           }
+          # the session died before testthat could report: each file in a session of its own
+          if (length(test) && !any(grepl("FAIL [0-9]", test))) {
+            Sys.setenv(NOT_CRAN = "true", R_LIBS = paste(c(normalizePath(rcheck), .libPaths()), collapse = .Platform$path.sep))
+            for (f in list.files("tests/testthat", "^test-.*[.]R$", full.names = TRUE)) {
+              code <- sprintf("library(tidyABM); testthat::test_file('%s', package = 'tidyABM', load_package = 'installed', reporter = 'location')", f)
+              writeLines(code, "one-file.R")
+              out <- suppressWarnings(system2(file.path(R.home("bin"), "Rscript"), "one-file.R", stdout = TRUE, stderr = TRUE))
+              if (!is.null(status <- attr(out, "status"))) note(paste(basename(f), "ended with status", status), tail(out, 25))
+            }
+          }
       - name: Verify R reference engine and both-mode parity
         shell: Rscript {0}
         run: |

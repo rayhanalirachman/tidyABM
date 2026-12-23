@@ -191,8 +191,9 @@
 #'   run, so `set.seed()` and `seed` still reproduce a run; `"r"` is R's
 #'   generator, draw for draw, so a run is `identical()` to the R engine's.
 #' * `tidyABM.threads` is how many threads the Rust loop may use, for work that
-#'   splits cleanly, such as grid neighbour sums. The default is the number of
-#'   cores, at most 8; `1` turns threads off. Results do not depend on it.
+#'   splits cleanly, such as grid neighbour sums. The default is two, or one in each
+#'   worker of a sweep on several `cores`, so that no more than two cores are
+#'   used unless you ask; `1` turns threads off. Results do not depend on it.
 #' * `tidyABM.cores` is the default for `cores` below.
 #'
 #' See `vignette("engines")`.

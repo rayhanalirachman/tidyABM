@@ -12,7 +12,7 @@ same_as_r <- function(f, ..., native = TRUE) {
   expect_identical(do.call(w, args), want)
   expect_identical(.Random.seed, after)
   # (the interpreter itself, without the way back to R)
-  out <- body(w)[[2]][[3]][[1]](args)
+  out <- native_call(body(w))(args)
   expect_identical(is.null(out), !native)
 }
 

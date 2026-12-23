@@ -153,7 +153,7 @@ impl<'p> Maker<'_, 'p, '_> {
         self.run.read(at, self.f)
     }
 
-    fn to_d(&mut self, (ty, x): (Ty, Src)) -> Option<Src> {
+    fn as_d(&mut self, (ty, x): (Ty, Src)) -> Option<Src> {
         if ty == Ty::D {
             return Some(x);
         }
@@ -220,7 +220,7 @@ impl<'p> Maker<'_, 'p, '_> {
                     });
                     return Some((Ty::I, to));
                 }
-                let (a, b) = (self.to_d(a)?, self.to_d(b)?);
+                let (a, b) = (self.as_d(a)?, self.as_d(b)?);
                 let to = self.temp()?;
                 self.emit(match op {
                     Op::Add => Ins::AddD(to, a, b),
@@ -365,7 +365,7 @@ impl<'p> Maker<'_, 'p, '_> {
                 let (a, b) = (self.number(a)?, self.number(b)?);
                 let dbl = a.0 == Ty::D || b.0 == Ty::D;
                 let (a, b) = if dbl {
-                    (self.to_d(a)?, self.to_d(b)?)
+                    (self.as_d(a)?, self.as_d(b)?)
                 } else {
                     (a.1, b.1)
                 };
@@ -486,7 +486,7 @@ impl<'p> Maker<'_, 'p, '_> {
                     (V::Lv(_), Ty::L) => Ty::L,
                     _ => return None,
                 };
-                let v = if kind == Ty::D { m.to_d(v)? } else { v.1 };
+                let v = if kind == Ty::D { m.as_d(v)? } else { v.1 };
                 let (x, i) = m.element(*at, idx)?;
                 m.emit(match kind {
                     Ty::D => Ins::PutD(x, i, v),
@@ -716,6 +716,7 @@ impl<'p> Run<'p, '_> {
                 }
                 Ins::Trunc(to, x) => {
                     let x = d!(x);
+                    #[allow(clippy::neg_cmp_op_on_partial_ord)] // (true for a `NaN` too)
                     if !(x.abs() < 2_147_483_648.0) {
                         back!();
                     }

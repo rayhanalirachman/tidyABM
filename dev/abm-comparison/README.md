@@ -69,5 +69,5 @@ Run 2026-12-05 18:21, arm64. Time relative to Agents.jl (median ms); lower is fa
 | SIR small | 1.00 (0.373 ms) | 1.84 (0.687 ms) | 30.03 (11.2 ms) | 6.91 (2.58 ms) |
 | SIR large | 1.00 (3.94 ms) | 1.88 (7.4 ms) | 28.57 (112 ms) | 3.48 (13.7 ms) |
 
-tidyABM runs Schelling large with its default worker threads (grid neighbour sums); the other frameworks and models run on one thread. With `options(tidyABM.threads = 1)` Schelling large is about 12.4 ms (0.77).
+tidyABM ran Schelling large with 8 worker threads (grid neighbour sums; the default is now two); the other frameworks and models run on one thread. With `options(tidyABM.threads = 1)` Schelling large is about 12.4 ms (0.77).
 

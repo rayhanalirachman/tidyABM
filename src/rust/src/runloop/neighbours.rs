@@ -689,8 +689,8 @@ enum OutBlk<'a> {
     Dbl(&'a mut [f64]),
 }
 
-/// Worker threads: the R option `tidyABM.threads` (default: the cores, at most 8; `1`
-/// turns threading off), read on the main thread.
+/// Worker threads: the R option `tidyABM.threads` (default: two, the most
+/// CRAN allows a package to use; `1` turns threading off), read on the main thread.
 fn thread_count() -> usize {
     static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     // SAFETY: Rf_install and Rf_GetOption1 are called on R's main thread; they only
@@ -705,7 +705,7 @@ fn thread_count() -> usize {
         Some(k) if k > i64::from(i32::MIN) => k.clamp(1, 64) as usize,
         // (a system call, some 0.5 us)
         _ => *CORES
-            .get_or_init(|| std::thread::available_parallelism().map_or(1, |p| p.get().min(8))),
+            .get_or_init(|| std::thread::available_parallelism().map_or(1, |p| p.get().min(2))),
     }
 }
 
@@ -2788,7 +2788,7 @@ pub(super) fn exec_cross(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 put(
                     i as u32,
                     &[i as u32],
-                    Some(&[0.0]).filter(|_| need_pair_d).map(|d| &d[..]),
+                    need_pair_d.then_some(&[0.0][..]),
                     offsets,
                     (sorted_j, sorted_d),
                 );

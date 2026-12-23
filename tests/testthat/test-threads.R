@@ -3,6 +3,7 @@
 # for these small steps.
 
 run_threads <- function(model, go, threads, ticks = 6, seed = 3) {
+  if (threads > 2) skip_on_cran() # (two cores at most there)
   withr::local_options(tidyABM.threads = threads)
   withr::local_envvar(TIDYABM_THREAD_MIN_PAIRS = "0")
   abm_run(model, go, ticks = ticks, seed = seed, record = "final", progress = FALSE)

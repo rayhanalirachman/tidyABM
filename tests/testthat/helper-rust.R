@@ -22,6 +22,14 @@ same_bits <- function(a, b) {
     identical(writeBin(as.vector(a)[num], raw()), writeBin(as.vector(b)[num], raw()))
 }
 
+# the interpreter's call in the body of a `fn_native()` function: the first function
+# in it (covr puts counters around it)
+native_call <- function(e) {
+  if (is.function(e)) return(e)
+  if (is.call(e)) for (x in as.list(e)) if (!is.null(f <- native_call(x))) return(f)
+  NULL
+}
+
 first_diff <- function(rust, r) {
   if (!identical(typeof(rust), typeof(r)) || length(rust) != length(r)) {
     return(sprintf("Rust gives %s[%d], R %s[%d]", typeof(rust), length(rust),

@@ -184,11 +184,11 @@ fn cor<'a>(x: Vals<'a>, y: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {
     if x.len() < 2 || any_of(&x, f64::is_nan) || any_of(&y, f64::is_nan) {
         return Ok(dbl(vec![h.na_real()]));
     }
-    let [vx, vy, c] = h.cov3(&x, &y);
-    if vx == 0.0 || vy == 0.0 {
+    let [sx, sy, c] = h.cov3(&x, &y);
+    if sx == 0.0 || sy == 0.0 {
         return Err(Decline("cor() with a zero standard deviation (R warns)"));
     }
-    let r = c / (vx.sqrt() * vy.sqrt());
+    let r = c / (sx * sy);
     // (`clamp()` passes a `NaN` through)
     Ok(dbl(vec![r.clamp(-1.0, 1.0)]))
 }

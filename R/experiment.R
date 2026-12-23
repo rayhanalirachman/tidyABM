@@ -554,9 +554,10 @@ run_parallel <- function(n, one_run, cores, bar = NULL) {
     last <- last + length(ids)
     began <- proc.time()[["elapsed"]]
     out <- if (psock) {
-      # `caught` catches the run's own errors, so an error here is a lost worker
-      tryCatch(parallel::parLapply(cl, ids, packed),
-               error = function(e) vector("list", length(ids)))
+      # `caught` catches the run's own errors, so an error here is a lost worker; a
+      # warning is about sending the functions of a package installed with its source
+      suppressWarnings(tryCatch(parallel::parLapply(cl, ids, packed),
+                                error = function(e) vector("list", length(ids))))
     } else {
       # mclapply's own warnings only announce the dead workers handled below
       suppressWarnings(parallel::mclapply(ids, if (cores > 1L) packed else caught, mc.cores = cores))
@@ -597,11 +598,15 @@ catching_run <- function(one_run) {
   }
 }
 
-#' [catching_run()] whose population is ready to send
+#' [catching_run()] for a worker: one thread unless the user chose otherwise, so that
+#' two workers stay within two cores, and a population ready to send
 #' @noRd
 packing_run <- function(caught) {
   force(caught)
   function(i) {
+    # put back after, as mclapply() may run it in this session
+    old <- options(tidyABM.threads = getOption("tidyABM.threads", 1L))
+    on.exit(options(old))
     out <- caught(i)
     if (NROW(out$value$population) > 1000L) out$value$population <- pack_strings(out$value$population)
     out
@@ -669,13 +674,14 @@ psock_pool <- function(workers) {
   on.exit(if (!ready) parallel::stopCluster(cl))
   opts <- options()
   opts <- opts[startsWith(names(opts), "tidyABM.")]
-  parallel::clusterCall(cl, function(libs, pkgs, opts) {
+  # (a warning here is about sending this function, as in run_parallel())
+  suppressWarnings(parallel::clusterCall(cl, function(libs, pkgs, opts) {
     .libPaths(libs)
     for (p in rev(pkgs)) suppressPackageStartupMessages(library(p, character.only = TRUE))
     loadNamespace("tidyABM")
     options(opts)
     NULL
-  }, .libPaths(), (.packages()), opts)
+  }, .libPaths(), (.packages()), opts))
   ws <- ls(globalenv(), all.names = TRUE)
   ws <- ws[ws != ".Random.seed"]
   if (length(ws)) parallel::clusterExport(cl, ws, envir = globalenv())

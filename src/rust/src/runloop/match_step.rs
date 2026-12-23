@@ -3304,6 +3304,7 @@ struct AmongIndex {
 
 impl AmongIndex {
     /// The places in `items` of the candidates of the chooser in row `s`.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // (true for a `NaN` too)
     fn run(&self, s: usize) -> std::ops::Range<usize> {
         if self.key[s] == NO_ROW {
             return 0..0;

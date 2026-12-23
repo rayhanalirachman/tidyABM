@@ -14,7 +14,7 @@ A declarative grammar for writing agent-based models (ABMs) in R. Models are des
 
 \code{options(tidyABM.engine = )} (\code{"auto"}, \code{"r"}, \code{"rust"}, \code{"both"}),
 \code{tidyABM.rng} (\code{"fast"}, \code{"r"}), \code{tidyABM.threads} (threads for the Rust
-loop; default the number of cores, at most 8) and \code{tidyABM.cores} (cores for
+loop; default two) and \code{tidyABM.cores} (cores for
 a sweep) are described in \code{\link[=abm_run]{abm_run()}}.
 }
 

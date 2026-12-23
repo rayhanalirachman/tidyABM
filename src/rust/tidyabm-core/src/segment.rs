@@ -78,6 +78,7 @@ fn sum_runs(mut v: &[f64], sizes: &[usize]) -> Vec<f64> {
         let mut t = [0.0; 8];
         if s.len() == 8 {
             let heads: [&[f64]; 8] = runs.map(|r| &r[..m]);
+            #[allow(clippy::needless_range_loop)] // one row of all eight at a time
             for i in 0..m {
                 for k in 0..8 {
                     t[k] += heads[k][i];

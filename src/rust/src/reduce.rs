@@ -143,7 +143,7 @@ pub fn cov_narm(x: &[f64]) -> f64 {
     unsafe { rapi::tidyabm_ld_cov_narm(x.as_ptr(), x.len() as isize) }
 }
 
-/// [`cov_narm`] of `x` and of `y`, and [`cov`]: one length, at least 2, no `NaN`.
+/// The standard deviations of `x` and of `y`, and [`cov`]: one length, at least 2, no `NaN`.
 pub fn cov3(x: &[f64], y: &[f64]) -> [f64; 3] {
     assert!(x.len() == y.len() && x.len() >= 2);
     let mut out = [0.0; 3];

@@ -512,6 +512,8 @@ test_that("a parallel sweep raises the runs' warnings, messages and first error"
 })
 
 test_that("parallel sweep agrees across 1/2/4 cores, packs strings, and preserves .Random.seed", {
+  skip_on_cran()
+  withr::local_envvar(`_R_CHECK_LIMIT_CORES_` = NA) # (4 workers under `R CMD check --as-cran`)
   big <- abm_setup(agents = abm_agents(n = 300, m = 10, tag = rep(c("a", "b", "c"), 100)),
                    globals = list(step = 1))
   go <- function(cores) abm_run(big, give, ticks = 4, reps = 4, seed = 11, cores = cores)
@@ -565,6 +567,14 @@ test_that("cores defaults to two, and to one where forking is no default", {
                                    class = "tidyABM_bad_cores"))
 })
 
+test_that("a worker of a sweep uses one thread unless the user chose a number", {
+  threads <- function() packing_run(function(i) list(n = getOption("tidyABM.threads")))(1)$n
+  withr::local_options(tidyABM.threads = NULL)
+  expect_identical(threads(), 1L)
+  expect_null(getOption("tidyABM.threads"))
+  withr::with_options(list(tidyABM.threads = 3), expect_identical(threads(), 3))
+})
+
 test_that("cores must be a whole number or \"max\"", {
   for (bad in list(0, 1.5, "all", NA, c(1, 2))) {
     expect_error(abm_run(econ(), give, ticks = 1, cores = bad),
@@ -573,6 +583,7 @@ test_that("cores must be a whole number or \"max\"", {
 })
 
 test_that("text columns of recorded runs are ordinary character vectors", {
+  withr::local_options(tidyABM.engine = "auto") # only the Rust engine makes this layout
   world <- abm_setup(list(
     a = abm_agents(n = 6, s = ~rep(c("x", NA, "y"), 2)),
     b = abm_agents(n = 4, u = ~letters[1:4])

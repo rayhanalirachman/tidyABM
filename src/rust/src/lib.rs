@@ -4,6 +4,7 @@
 //! After editing this file run `savvy-cli update .` from the package root to
 //! regenerate `R/000-wrappers.R`, `src/init.c` and `src/rust/api.h`.
 
+#[cfg(not(windows))]
 mod alloc;
 mod expr;
 mod helper;
@@ -20,6 +21,8 @@ use savvy::{
 use tidyabm_core::sample::{self, RDraws, NA_INT};
 use tidyabm_core::{guard, on_worker, ERROR_PREFIX, VERSION};
 
+// (not on Windows: thread locals of its GNU target do end with their thread)
+#[cfg(not(windows))]
 #[global_allocator]
 static ALLOC: alloc::Small = alloc::Small;
 

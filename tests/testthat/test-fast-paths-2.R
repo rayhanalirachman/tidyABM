@@ -1196,15 +1196,16 @@ test_that("case_when() over its own column and any() that stops early agree with
 })
 
 test_that("arithmetic joined two by two keeps order, zeros and missing values", {
-  m <- abm_setup(agents = abm_agents(
-    n = 90, a = ~sample(c(0, -0.0, 1.5, NA, NaN, Inf), n, TRUE), b = ~sample(c(0, 2, NaN, NA, -3), n, TRUE),
-    i = ~sample(c(0:3, NA), n, TRUE), p = 0, q = 0, r = 0, u = 0, v = 0, w = 0),
-    globals = list(g = 3), seed = 3)
+  # (`NA` and `NaN` apart: which one comes out of the two depends on the platform, `?NA`)
+  worlds <- lapply(c(NA, NaN), function(na) abm_setup(agents = abm_agents(
+    n = 90, a = ~sample(c(0, -0.0, 1.5, na, Inf), n, TRUE), b = ~sample(c(0, 2, na, -3), n, TRUE),
+    i = ~sample(if (is.nan(na)) 0:3 else c(0:3, NA), n, TRUE), p = 0, q = 0, r = 0, u = 0, v = 0, w = 0),
+    globals = list(g = 3), seed = 3))
   go <- abm_go(
     abm_rules(p ~ (a + b) - a, q ~ a - (b + i), r ~ (a * b) / g, u ~ g / (a - b), v ~ (a / g) * b, w ~ b + (g * a)),
     abm_rules(p ~ 1 / (0 * a), q ~ 1 / (-0.0 * a), r ~ (a * b + a) - (a * b), u ~ (g - a) * (b - g) + i),
     abm_rules(v ~ if_else(a > 0, a * g + b, v), w ~ sum((a * g + b)[!is.na(a) & !is.na(b)]) + a * g))
-  expect_engines_agree(m, go, ticks = 2, seed = 1)
+  for (m in worlds) expect_engines_agree(m, go, ticks = 2, seed = 1)
 })
 
 test_that("values taken from the formulas' environment agree, a failing one raises its error", {
@@ -1247,7 +1248,7 @@ test_that("the functions a model loops in give what R gives", {
     want <- tryCatch(do.call(f, args), error = function(e) "error", warning = function(w) "warning")
     seed <- .GlobalEnv$.Random.seed
     set.seed(3)
-    got <- body(w)[[2]][[3]][[1]](args)
+    got <- native_call(body(w))(args)
     what <- paste(deparse(body(f)), collapse = " ")
     if (native) {
       expect_identical(got[[1]], want, info = what)

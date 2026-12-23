@@ -165,7 +165,7 @@ double tidyabm_ld_cov(const double *x, const double *y, ptrdiff_t n) {
  * where they stand (as R does even when none is missing; every multiply then fused
  * on Apple silicon). At least 2 of them.
  */
-double tidyabm_ld_cov_narm(const double *x, ptrdiff_t n) {
+static ldouble var_narm(const double *x, ptrdiff_t n) {
     ldouble s = 0, t = 0, ss = 0;
     ptrdiff_t m = 0;
     for (ptrdiff_t i = 0; i < n; i++)
@@ -188,12 +188,15 @@ double tidyabm_ld_cov_narm(const double *x, ptrdiff_t n) {
             ss += (x[i] - (ldouble) mu) * (x[i] - (ldouble) mu);
 #endif
         }
-    return (double) (ss / (m - 1));
+    return ss / (m - 1);
 }
 
+double tidyabm_ld_cov_narm(const double *x, ptrdiff_t n) { return (double) var_narm(x, n); }
+
 /*
- * What cor(x, y) needs of two vectors without NaN, n >= 2, each sum as above:
- * tidyabm_ld_cov_narm() of x and of y and tidyabm_ld_cov() of both, in one go.
+ * What cor(x, y) needs of two vectors without NaN, n >= 2, each sum as above: the
+ * standard deviations of x and of y (the root taken before rounding to double, as R
+ * does) and tidyabm_ld_cov() of both, in one go.
  */
 void tidyabm_ld_cor(const double *x, const double *y, ptrdiff_t n, double *out) {
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -223,12 +226,12 @@ void tidyabm_ld_cor(const double *x, const double *y, ptrdiff_t n, double *out) 
         } else
             c = fma(a, b, c);
     }
-    out[0] = vx / (n - 1);
-    out[1] = vy / (n - 1);
+    out[0] = sqrt(vx / (n - 1));
+    out[1] = sqrt(vy / (n - 1));
     out[2] = c / (n - 1);
 #else
-    out[0] = tidyabm_ld_cov_narm(x, n);
-    out[1] = tidyabm_ld_cov_narm(y, n);
+    out[0] = (double) sqrtl(var_narm(x, n));
+    out[1] = (double) sqrtl(var_narm(y, n));
     out[2] = tidyabm_ld_cov(x, y, n);
 #endif
 }

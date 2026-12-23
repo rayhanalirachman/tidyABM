@@ -3,12 +3,11 @@
 new_abm_model <- function(groups, globals, edges, network_spec,
                           lattice = NULL, relations = NULL,
                           space = NULL, space_edges = NULL) {
-  structure(
-    list(groups = groups, globals = globals, edges = edges,
-         network_spec = network_spec, lattice = lattice,
-         relations = relations, space = space, space_edges = space_edges),
-    class = "abm_model"
-  )
+  out <- list(groups = groups, globals = globals, edges = edges,
+              network_spec = network_spec, lattice = lattice,
+              relations = relations, space = space, space_edges = space_edges)
+  class(out) <- "abm_model"
+  out
 }
 
 #' Set up a model
@@ -97,14 +96,17 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
                  space = rlang::enquo(space), relations = rlang::enquo(relations),
                  globals = globals, seed = seed)
   if (rlang::quo_is_missing(recipe$agents)) force(agents)
-  plain <- globals[!vapply(globals, rlang::is_formula, NA)]
+  is_f <- vapply(globals, rlang::is_formula, NA)
+  plain <- globals[!is_f]
   # base eval, so a column formula's environment is what it always was. An R
   # variable wins, as it always did; a global is found only where none is
   arg <- function(q) {
     if (rlang::quo_is_null(q)) return(NULL)
     env <- rlang::quo_get_env(q)
-    free <- plain[!vapply(names(plain), exists, NA, envir = env)]
-    if (length(free)) env <- list2env(free, parent = env)
+    if (length(plain)) {
+      free <- plain[!vapply(names(plain), exists, NA, envir = env)]
+      if (length(free)) env <- list2env(free, parent = env)
+    }
     eval(rlang::quo_get_expr(q), env)
   }
   agents <- arg(recipe$agents)
@@ -146,7 +148,7 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
     )
   }
 
-  had_fg <- any(vapply(globals, is_formula1, logical(1)))
+  had_fg <- any(vapply(globals[is_f], is_formula1, logical(1)))
 
   if (!is.null(space) && identical(space$type, "continuous")) {
     model <- with_agent_specs(setup_continuous(specs, space, network, globals), specs)
@@ -223,7 +225,7 @@ abm_setup <- function(agents, network = NULL, space = NULL, relations = NULL,
 #' (which `saveRDS()` and a PSOCK worker could not restore).
 #' @noRd
 stable_env <- function(env) {
-  identical(env, emptyenv()) || identical(env, baseenv()) || isNamespace(env) ||
+  isNamespace(env) || identical(env, baseenv()) || identical(env, emptyenv()) ||
     startsWith(environmentName(env), "imports:")
 }
 
@@ -238,43 +240,92 @@ stable_parent <- function(env) {
 #' its stable parent, each frozen in turn
 #' @noRd
 freeze_env <- function(names, from, memo, into = NULL) {
-  # the environments below the stable parent, walked once rather than once per name
-  key <- paste0("chain:", rlang::obj_address(from))
-  walked <- memo[[key]]
-  if (is.null(walked)) {
-    chain <- list()
-    e <- from
-    while (!stable_env(e)) {
-      chain[[length(chain) + 1L]] <- e
-      e <- parent.env(e)
-    }
-    walked <- memo[[key]] <- list(chain = chain, stable = e)
-  }
-  chain <- walked$chain
-  if (is.null(into)) into <- new.env(parent = walked$stable)
   names <- unique(names)
-  # the first environment of the chain that holds each name, found a chain level at a time
-  owner <- rep(NA_integer_, length(names))
-  for (i in seq_along(chain)) {
-    open <- is.na(owner)
-    if (!any(open)) break
-    owner[open][rlang::env_has(chain[[i]], names[open])] <- i
+  front <- list()
+  e <- from
+  while (!identical(e, globalenv()) && !stable_env(e)) {
+    front[[length(front) + 1L]] <- e
+    e <- parent.env(e)
   }
-  pick <- function(slow) {
-    for (k in which(!is.na(owner))) {
-      ce <- chain[[owner[[k]]]]
-      nm <- names[[k]]
-      # an argument never supplied is not a value; a rebuild that needs it says so
-      val <- if (slow) {
-        tryCatch(list(get(nm, envir = ce, inherits = FALSE)), error = function(c) NULL)
-      } else {
-        list(get(nm, envir = ce, inherits = FALSE))
-      }
-      if (!is.null(val)) assign(nm, freeze_value(val[[1]], memo), envir = into)
+  if (attached <- identical(e, globalenv())) {
+    front[[length(front) + 1L]] <- e
+    if (is.null(memo$attached)) memo$attached <- attached_envs()
+    e <- .attached$stable
+  }
+  if (is.null(into)) into <- new.env(parent = e)
+  read <- if (memo$slow) mget_each else mget
+  vals <- list()
+  # the first environment that holds a name is the one it is read from
+  for (e in front) {
+    if (!length(names)) break
+    has <- rlang::env_has(e, names)
+    if (any(has)) vals <- c(vals, read(names[has], envir = e))
+    names <- names[!has]
+  }
+  if (attached && length(names)) {
+    owner <- attached_owner(names)
+    for (k in unique(owner[owner > 0L])) {
+      vals <- c(vals, read(names[owner == k], envir = .attached$envs[[k]]))
     }
   }
-  tryCatch(pick(FALSE), error = function(c) pick(TRUE))
-  into
+  types <- vapply(vals, typeof, "")
+  for (i in which(types %in% c("closure", "language", "list", "pairlist"))) {
+    vals[[i]] <- freeze_value(vals[[i]], memo)
+  }
+  # an argument never supplied is not a value; a rebuild that needs it says so
+  if ("symbol" %in% types) vals <- vals[!vapply(vals, identical, NA, quote(expr = ))]
+  list2env(vals, into)
+}
+
+# `mget()` without the names whose value cannot be read
+mget_each <- function(names, envir) {
+  vals <- lapply(names, function(nm) {
+    tryCatch(list(get(nm, envir = envir, inherits = FALSE)), error = function(c) NULL)
+  })
+  names(vals) <- names
+  unlist(vals, recursive = FALSE)
+}
+
+# The attached packages, from the environment after the global one down to the
+# first stable one. A locked one (all but `Autoloads` and what a user attached)
+# never gains or loses a name, so which of them holds a name is worked out once.
+.attached <- new.env(parent = emptyenv())
+
+attached_envs <- function() {
+  e <- parent.env(globalenv())
+  same <- !is.null(.attached$stable)
+  for (k in .attached$envs) {
+    if (!(same <- identical(e, k))) break
+    e <- parent.env(e)
+  }
+  if (same && identical(e, .attached$stable)) return(TRUE)
+  envs <- list()
+  e <- parent.env(globalenv())
+  while (!stable_env(e)) {
+    envs[[length(envs) + 1L]] <- e
+    e <- parent.env(e)
+  }
+  .attached$envs <- envs
+  .attached$stable <- e
+  .attached$locked <- vapply(envs, environmentIsLocked, NA)
+  .attached$owner <- integer()
+  TRUE
+}
+
+# the position in `.attached$envs` of the first that holds each name, 0 for none
+attached_owner <- function(names) {
+  own <- .attached$owner[names]
+  if (anyNA(own)) {
+    new <- names[is.na(own)]
+    found <- stats::setNames(integer(length(new)), new)
+    for (k in rev(which(.attached$locked))) found[rlang::env_has(.attached$envs[[k]], new)] <- k
+    .attached$owner <- c(if (length(.attached$owner) < 5000L) .attached$owner, found)
+    own[is.na(own)] <- found
+  }
+  for (k in rev(which(!.attached$locked))) {
+    own[rlang::env_has(.attached$envs[[k]], names) & (own == 0L | own > k)] <- k
+  }
+  own
 }
 
 #' `x` with every formula, quosure and user function in it reading frozen values
@@ -298,7 +349,7 @@ freeze_value <- function(x, memo) {
     environment(x) <- into
     memo[[key]] <- x
     reads <- c(all.names(body(x)), unlist(lapply(formals(x), all.names)))
-    freeze_env(setdiff(reads, names(formals(x))), env, memo, into)
+    freeze_env(reads[!reads %in% names(formals(x))], env, memo, into)
     return(x)
   }
   if (is.list(x) && (!is.object(x) ||
@@ -314,7 +365,15 @@ freeze_value <- function(x, memo) {
 #' and the globals an argument read an R variable for instead (`shadowed`)
 #' @noRd
 freeze_recipe <- function(recipe, plain_names) {
+  # a value that cannot be read (an argument never supplied, a promise that
+  # fails) fails the lot, which is then done again a name at a time
+  tryCatch(freeze_all(recipe, plain_names, slow = FALSE),
+           error = function(c) freeze_all(recipe, plain_names, slow = TRUE))
+}
+
+freeze_all <- function(recipe, plain_names, slow) {
   memo <- new.env(parent = emptyenv())
+  memo$slow <- slow
   for (a in c("agents", "network", "space", "relations")) {
     if (rlang::quo_is_null(recipe[[a]])) {
       recipe[[a]] <- .null_quo
@@ -324,12 +383,14 @@ freeze_recipe <- function(recipe, plain_names) {
     # an object spliced in whole, as `do.call()` does
     if (!is.call(expr) && !is.symbol(expr)) expr <- freeze_value(expr, memo)
     env <- freeze_env(all.names(expr), rlang::quo_get_env(recipe[[a]]), memo)
-    bound <- ls(env, all.names = TRUE)
-    recipe$shadowed <- unique(c(recipe$shadowed, bound[bound %in% plain_names]))
+    bound <- if (length(plain_names) && any(rlang::env_has(env, plain_names))) {
+      ls(env, all.names = TRUE)
+    }
+    recipe$shadowed <- unique(c(recipe$shadowed, as.character(bound[bound %in% plain_names])))
     recipe[[a]] <- rlang::new_quosure(expr, env)
   }
-  is_f <- vapply(recipe$globals, rlang::is_formula, NA)
-  if (any(is_f)) {
+  if (length(plain_names) < length(recipe$globals)) {
+    is_f <- vapply(recipe$globals, rlang::is_formula, NA)
     recipe$globals[is_f] <- lapply(recipe$globals[is_f], freeze_value, memo)
   }
   recipe
@@ -339,7 +400,7 @@ freeze_recipe <- function(recipe, plain_names) {
 #' @noRd
 materialise_globals <- function(globals, groups, call = rlang::caller_env()) {
   out <- as.list(globals)
-  if (!length(out)) return(out)
+  if (!any(vapply(out, is.call, NA))) return(out)
   bad <- names(out)[vapply(out, is_formula2, logical(1))]
   if (length(bad)) {
     abm_abort(
@@ -373,6 +434,10 @@ materialise_globals <- function(globals, groups, call = rlang::caller_env()) {
 #' Validate the declared relations against the built population and keep them
 #' @noRd
 attach_relations <- function(model, relations, call = rlang::caller_env()) {
+  if (is.null(relations)) {
+    model["relations"] <- NULL
+    return(model)
+  }
   model$relations <- validate_relations(
     relations, n = n_agents(model),
     agent_cols = setdiff(model_columns(model$groups), c(".id", ".group")),
@@ -426,7 +491,7 @@ n_agents <- function(x, ...) UseMethod("n_agents")
 
 #' @export
 n_agents.abm_model <- function(x, ...) {
-  sum(vapply(x$groups, nrow, integer(1)))
+  sum(vapply(x$groups, .row_names_info, 0L, 2L))
 }
 
 #' @export

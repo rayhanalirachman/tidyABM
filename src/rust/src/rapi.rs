@@ -85,6 +85,17 @@ extern "C" {
     ) -> SEXP;
     // src/unwind.c: no attributes (1), some (0), unknown (-1, R before 4.5)
     pub fn tidyabm_bare(x: SEXP) -> c_int;
+    // src/unwind.c: how many attributes (never allocates or raises)
+    pub fn tidyabm_attr_count(x: SEXP) -> c_int;
+    // src/unwind.c: vectors whose length can change in place (R 4.6; a fixed length and a
+    // room of 0 before); the first and the last allocate or raise, `room` neither
+    pub fn tidyabm_alloc_room(t: SexpType, n: isize, cap: isize) -> SEXP;
+    pub fn tidyabm_room(x: SEXP) -> isize;
+    pub fn tidyabm_set_length(x: SEXP, n: isize);
+    // src/chr.c: a character vector as places in its distinct strings
+    pub fn tidyabm_chr_init(dll: *mut savvy::ffi::DllInfo);
+    pub fn tidyabm_chr_new(at: SEXP, s: SEXP) -> SEXP;
+    pub fn tidyabm_chr_parts(x: SEXP) -> SEXP;
     pub fn R_PreserveObject(x: SEXP);
     pub fn R_ReleaseObject(x: SEXP);
 }
@@ -185,6 +196,7 @@ extern "C" {
     pub static R_GlobalEnv: SEXP;
     pub static R_BlankString: SEXP;
     pub fn Rf_cons(car: SEXP, cdr: SEXP) -> SEXP;
+    pub fn R_NewEnv(enclos: SEXP, hash: c_int, size: c_int) -> SEXP;
     pub fn Rf_defineVar(sym: SEXP, value: SEXP, env: SEXP);
     pub fn Rf_lcons(car: SEXP, cdr: SEXP) -> SEXP;
     pub fn Rf_ScalarInteger(x: c_int) -> SEXP;
@@ -201,7 +213,9 @@ extern "C" {
 // src/reduce.c (tidyABM's own C; pure computation, safe on any thread)
 extern "C" {
     pub fn tidyabm_ld_bytes() -> c_int;
+    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
     pub fn tidyabm_ld_sum(x: *const f64, n: isize, narm: c_int) -> f64;
+    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
     pub fn tidyabm_ld_prod(x: *const f64, n: isize, narm: c_int) -> f64;
     pub fn tidyabm_ld_mean(x: *const f64, n: isize) -> f64;
     pub fn tidyabm_ld_mean_int(x: *const i32, n: isize) -> f64;
@@ -209,6 +223,7 @@ extern "C" {
     pub fn tidyabm_ld_cumprod(x: *const f64, out: *mut f64, n: isize);
     pub fn tidyabm_ld_cov(x: *const f64, y: *const f64, n: isize) -> f64;
     pub fn tidyabm_ld_cov_narm(x: *const f64, n: isize) -> f64;
+    pub fn tidyabm_ld_cor(x: *const f64, y: *const f64, n: isize, out: *mut f64);
     pub fn tidyabm_mod(
         x: *const f64,
         nx: isize,

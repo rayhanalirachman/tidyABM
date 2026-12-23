@@ -43,6 +43,25 @@ NULL
   .Call(savvy_rs_bernoulli__impl, `n`, `p`)
 }
 
+#' `words[at]`, laid out when its data is first asked for (src/chr.c).
+#' @noRd
+`rs_chr_new` <- function(`at`, `words`) {
+  .Call(savvy_rs_chr_new__impl, `at`, `words`)
+}
+
+#' `list(places, distinct strings)` of a text column a run recorded (src/chr.c), or
+#' `NULL` for any other vector.
+#' @noRd
+`rs_chr_parts` <- function(`x`) {
+  .Call(savvy_rs_chr_parts__impl, `x`)
+}
+
+#' Text columns of recorded runs end to end, or `NULL` when one is something else.
+#' @noRd
+`rs_chr_stack` <- function(`xs`) {
+  .Call(savvy_rs_chr_stack__impl, `xs`)
+}
+
 #' Copy a double vector through Rust; the bits come back unchanged (NA and NaN
 #' payloads included).
 #' @noRd
@@ -250,6 +269,41 @@ class(`AgentStore`) <- c("tidyABM::AgentStore__bundle", "savvy_tidyABM__sealed")
 #' @export
 `print.tidyABM::AgentStore__bundle` <- function(x, ...) {
   cat('tidyABM::AgentStore\n')
+}
+
+### wrapper functions for HelperProgram
+
+`HelperProgram_run` <- function(self) {
+  function(`args`, `globals`) {
+    .Call(savvy_HelperProgram_run__impl, `self`, `args`, `globals`)
+  }
+}
+
+`.savvy_wrap_HelperProgram` <- function(ptr) {
+  e <- new.env(parent = emptyenv())
+  e$.ptr <- ptr
+  e$`run` <- `HelperProgram_run`(ptr)
+
+  class(e) <- c("tidyABM::HelperProgram", "HelperProgram", "savvy_tidyABM__sealed")
+  e
+}
+
+
+#' A model function compiled by `fn_compile()`.
+`HelperProgram` <- new.env(parent = emptyenv())
+
+### associated functions for HelperProgram
+
+`HelperProgram`$`new` <- function(`fns`, `globals`) {
+  .savvy_wrap_HelperProgram(.Call(savvy_HelperProgram_new__impl, `fns`, `globals`))
+}
+
+
+class(`HelperProgram`) <- c("tidyABM::HelperProgram__bundle", "savvy_tidyABM__sealed")
+
+#' @export
+`print.tidyABM::HelperProgram__bundle` <- function(x, ...) {
+  cat('tidyABM::HelperProgram\n')
 }
 
 ### wrapper functions for RunLoop

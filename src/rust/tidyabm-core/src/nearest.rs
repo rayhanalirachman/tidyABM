@@ -77,6 +77,70 @@ impl Best {
     }
 }
 
+/// For each row of `subs`, the other row of `cands` with the least sum of `|d|` (or `d^2`
+/// where flagged) over the columns, the first of ties, and that sum (its root if `root`).
+/// `None` where a value or a sum is not finite: the search needs their order.
+/// shortcut: walks outwards on the first column only, slow where that is nearly constant;
+/// index both columns if a model needs it.
+pub fn least_sum(
+    terms: &[(&[f64], bool)],
+    root: bool,
+    subs: &[usize],
+    cands: &[usize],
+) -> Option<Vec<Option<(usize, f64)>>> {
+    let finite = |rows: &[usize]| {
+        rows.iter()
+            .all(|&i| terms.iter().all(|(x, _)| x[i].is_finite()))
+    };
+    if !finite(subs) || !finite(cands) {
+        return None;
+    }
+    let one = |&(x, sq): &(&[f64], bool), s: usize, c: usize| {
+        let d = x[c] - x[s];
+        if sq {
+            d * d
+        } else {
+            d.abs()
+        }
+    };
+    let end = |t: f64| if root { t.sqrt() } else { t };
+    let (first, others) = terms.split_first()?;
+    let x = first.0;
+    let mut ord = cands.to_vec();
+    ord.sort_unstable_by(|&a, &b| x[a].total_cmp(&x[b]));
+    subs.iter()
+        .map(|&s| {
+            let mut best = Best(usize::MAX, f64::INFINITY);
+            let mut hi = ord.partition_point(|&c| x[c] < x[s]);
+            let mut lo = hi;
+            let mut other = false;
+            while lo > 0 || hi < ord.len() {
+                let up = lo == 0 || (hi < ord.len() && x[ord[hi]] - x[s] <= x[s] - x[ord[lo - 1]]);
+                let c = if up {
+                    hi += 1;
+                    ord[hi - 1]
+                } else {
+                    lo -= 1;
+                    ord[lo]
+                };
+                let t = one(first, s, c);
+                // (the other terms only add to it)
+                if end(t) > best.1 {
+                    break;
+                }
+                if c != s {
+                    other = true;
+                    best.offer(c, end(others.iter().fold(t, |t, o| t + one(o, s, c))));
+                }
+            }
+            match best.get() {
+                None if other => None,
+                b => Some(b),
+            }
+        })
+        .collect()
+}
+
 /// The distinct values in order, each with its first two rows (the second for a
 /// chooser that is the first); from the chooser's place outwards both ways.
 fn on_line(ax: &Axis, subs: &[usize], cands: &[usize]) -> Vec<Option<(usize, f64)>> {

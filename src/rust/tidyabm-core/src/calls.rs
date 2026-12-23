@@ -7,7 +7,8 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use crate::expr::{
-    any_of, as_dbl, common_len, order_rows, pick_rows, vec2, Decline, Host, Vals, Vec1,
+    any_of, as_dbl, common_len, dbl, dbl_to_int, int, is_na_real, lgl, order_rows, pick_rows, row,
+    vec2, Decline, Host, Vals, Vec1,
 };
 use crate::more::{self, More};
 use crate::sample::NA_INT;
@@ -50,18 +51,6 @@ pub enum Fun {
     /// Rmath's distribution function `kind`, `lower.tail`, `log`/`log.p`
     Dist(u8, bool, bool),
     More(More),
-}
-
-fn dbl(v: Vec<f64>) -> Vals<'static> {
-    Vals::Dbl(Cow::Owned(v))
-}
-
-fn int(v: Vec<i32>) -> Vals<'static> {
-    Vals::Int(Cow::Owned(v))
-}
-
-fn lgl(v: Vec<i32>) -> Vals<'static> {
-    Vals::Lgl(Cow::Owned(v))
 }
 
 /// `which()`: the positions of `TRUE`, written without a branch.
@@ -111,16 +100,11 @@ fn int_mod(a: i32, b: i32, div: bool) -> i32 {
     }
 }
 
-/// Is the `NaN` R's `NA_real_` (quietened or not)?
-fn is_na(v: f64, na: f64) -> bool {
-    v.is_nan() && (v.to_bits() & 0xFFFF_FFFF) == (na.to_bits() & 0xFFFF_FFFF)
-}
-
 /// What `round()`, `signif()` and `log(x, base)` give for a `NaN` operand: `NA` if
 /// either is `NA`, else `NaN`.
 pub(crate) fn missing2(a: f64, b: f64, h: &dyn Host) -> f64 {
     let na = h.na_real();
-    if is_na(a, na) || is_na(b, na) {
+    if is_na_real(a, na) || is_na_real(b, na) {
         na
     } else {
         h.nan()
@@ -134,7 +118,7 @@ fn spread_missing(x: &[f64], mut out: Vec<f64>, h: &dyn Host) -> Vec<f64> {
         let na = h.na_real();
         let mut fill = h.nan();
         for (o, &v) in out[from..].iter_mut().zip(&x[from..]) {
-            if is_na(v, na) {
+            if is_na_real(v, na) {
                 fill = na;
             }
             *o = fill;
@@ -400,19 +384,9 @@ pub(crate) fn rank<'a>(x: &Vals, ties: u8) -> R<Vals<'a>> {
 fn bits(v: Vals) -> R<Cow<[i32]>> {
     match v {
         Vals::Int(x) => Ok(x),
-        Vals::Dbl(x) => x
-            .iter()
-            .map(|&e| {
-                if e.is_nan() {
-                    Ok(NA_INT)
-                } else if (-2147483647.0..=2147483647.0).contains(&e.trunc()) {
-                    Ok(e.trunc() as i32)
-                } else {
-                    Err(Decline("bitwAnd() out of range (R warns)"))
-                }
-            })
-            .collect::<R<Vec<_>>>()
-            .map(Cow::Owned),
+        Vals::Dbl(x) => dbl_to_int(&x)
+            .map(Cow::Owned)
+            .map_err(|_| Decline("bitwAnd() out of range (R warns)")),
         _ => Err(Decline("bitwAnd() of other than numbers")),
     }
 }
@@ -436,7 +410,6 @@ pub(crate) fn call<'a>(f: Fun, mut vals: Vec<Vals<'a>>, h: &mut dyn Host) -> R<V
             let b = vals.pop().ok_or(Decline("a missing operand"))?;
             let a = vals.pop().ok_or(Decline("a missing operand"))?;
             let m = len2(a.len(), b.len())?;
-            let row = |len: usize, i: usize| if len == 1 { 0 } else { i };
             if let Fun::Mod(div) = f {
                 if let (Some(x), Some(y)) = (ints(&a), ints(&b)) {
                     return Ok(int((0..m)

@@ -571,3 +571,27 @@ test_that("cores must be a whole number or \"max\"", {
                  class = "tidyABM_bad_cores")
   }
 })
+
+test_that("text columns of recorded runs are ordinary character vectors", {
+  world <- abm_setup(list(
+    a = abm_agents(n = 6, s = ~rep(c("x", NA, "y"), 2)),
+    b = abm_agents(n = 4, u = ~letters[1:4])
+  ), seed = 1)
+  go <- abm_go(abm_rules(s ~ if_else(runif(n()) < 0.5, "new", s), when = .group == "a"))
+  sweep <- function() abm_run(world, go, ticks = 3, reps = 3, seed = 1, cores = 1)$agents
+  made <- sweep()
+  expect_false(is.null(rs_chr_parts(made$s))) # the layout under test
+  plain <- vapply(seq_along(made$s), function(i) made$s[[i]], "")
+  expect_identical(made$.group, rep(rep(c("a", "b"), c(6, 4)), 12))
+  expect_identical(which(is.na(made$s)), which(is.na(plain)))
+  # a change to one copy stays in it
+  kept <- made$s
+  made$s[2] <- "changed"
+  expect_identical(kept, plain)
+  expect_identical(made$s, replace(plain, 2, "changed"))
+  # saved as plain text; the laid-out vector is the same
+  file <- withr::local_tempfile()
+  saveRDS(sweep(), file)
+  expect_identical(readRDS(file)$s, plain)
+  expect_identical(toupper(sweep()$s), toupper(plain))
+})

@@ -422,19 +422,77 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
                           one$relations, actual_ticks, record, 1L))
   }
 
-  meta <- lapply(runs, run_meta)
-  bind_piece <- function(what) {
-    pieces <- Map(function(o, mt) with_meta(o[[what]], mt), out, meta)
-    pieces <- Filter(Negate(is.null), pieces)
-    if (!length(pieces)) return(NULL)
-    dplyr::bind_rows(pieces)
+  # Fast bulk binding of per-run tables: bind raw columns once and replicate
+  # run-identifying columns across row counts instead of calling `with_meta()`
+  # per run; falls back to per-run `with_meta()` for heterogeneous schemas or
+  # non-scalar parameters.
+  all_bare_same <- function(xs, scalar = FALSE) {
+    x0 <- xs[[1]]
+    if (!is.atomic(x0) || is.null(x0) || !is.null(attributes(x0)) ||
+        (scalar && length(x0) != 1L)) return(FALSE)
+    t0 <- typeof(x0)
+    all(vapply(xs, function(x) {
+      typeof(x) == t0 && is.null(attributes(x)) && (!scalar || length(x) == 1L)
+    }, NA))
   }
+  param_nms <- names(runs[[1]]$values)
+  scalar_params <- !length(param_nms) || (
+    all(nzchar(param_nms)) && !anyDuplicated(param_nms) &&
+      !any(param_nms %in% c(".run", ".rep")) &&
+      all(vapply(param_nms, function(nm) {
+        all_bare_same(lapply(runs, function(r) r$values[[nm]]), scalar = TRUE)
+      }, NA))
+  )
+  meta_cols_all <- if (scalar_params) {
+    c(list(.run = vapply(runs, `[[`, 0L, ".run"),
+           .rep = vapply(runs, `[[`, 0L, ".rep")),
+      stats::setNames(lapply(param_nms, function(nm) {
+        unlist(lapply(runs, function(r) r$values[[nm]]), use.names = FALSE)
+      }), param_nms))
+  }
+  meta_fallback <- NULL
+  get_meta <- function() {
+    if (is.null(meta_fallback)) meta_fallback <<- lapply(runs, run_meta)
+    meta_fallback
+  }
+  bind_tables <- function(tables) {
+    keep_i <- which(!vapply(tables, is.null, NA))
+    if (!length(keep_i)) return(NULL)
+    pieces <- tables[keep_i]
+    if (scalar_params) {
+      nms0 <- names(pieces[[1]])
+      same_nms <- all(vapply(pieces, function(p) identical(names(p), nms0), NA))
+      if (same_nms) {
+        nr <- vapply(pieces, nrow, 0L)
+        tot <- sum(nr)
+        # Fast column-wise unlist when every column is bare atomic with matching type
+        bare_same <- length(nms0) > 0L && all(vapply(seq_along(nms0), function(j) {
+          all_bare_same(lapply(pieces, .subset2, j))
+        }, NA))
+        raw_cols <- if (bare_same) {
+          stats::setNames(lapply(seq_along(nms0), function(j) {
+            stack_bare(lapply(pieces, .subset2, j))
+          }), nms0)
+        } else {
+          unclass(dplyr::bind_rows(pieces))
+        }
+        add_nms <- names(meta_cols_all)[!names(meta_cols_all) %in% names(raw_cols)]
+        if (!length(add_nms)) return(new_tbl(raw_cols, tot))
+        mcols <- stats::setNames(lapply(add_nms, function(nm) {
+          vctrs::vec_rep_each(meta_cols_all[[nm]][keep_i], nr)
+        }), add_nms)
+        return(new_tbl(c(mcols, raw_cols), tot))
+      }
+    }
+    mt <- get_meta()
+    dplyr::bind_rows(Map(with_meta, pieces, mt[keep_i]))
+  }
+  bind_piece <- function(what) bind_tables(lapply(out, `[[`, what))
   # a relation is one table per name, so each name is bound across runs on
   # its own, the way the other pieces are
   rel_names <- names(out[[1]]$relations)
   relations <- if (!length(rel_names)) NULL else stats::setNames(lapply(rel_names, function(nm) {
-    pieces <- Map(function(o, mt) with_meta(o$relations[[nm]], mt), out, meta)
-    dplyr::bind_rows(Filter(Negate(is.null), pieces))
+    bind_tables(lapply(out, function(o) o$relations[[nm]]))
   }), rel_names)
   model_tbl <- model_table(bind_piece("globals"), bind_piece("measures"),
                            names(measures), front)
@@ -450,9 +508,13 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
 model_table <- function(globals, measures, measured, front,
                         call = rlang::caller_env()) {
   check_measure_names(measured, names(globals), call = call)
-  if (length(measured)) globals[measured] <- measures[measured]
-  nms <- names(globals)
-  globals[c(unique(front[front %in% nms]), unique(nms[!nms %in% front]))]
+  # as bare lists: `[.tbl_df` and `[<-.tbl_df` cost more than a short run's ticks
+  cols <- unclass(globals)
+  if (length(measured)) cols[measured] <- unclass(measures)[measured]
+  nms <- names(cols)
+  order <- c(unique(front[front %in% nms]), unique(nms[!nms %in% front]))
+  if (!length(measured) && identical(order, nms)) return(globals)
+  new_tbl(cols[order], vctrs::vec_size(globals))
 }
 
 #' A measure and a global of one name would be two values for one column
@@ -472,15 +534,11 @@ check_measure_names <- function(measured, taken, call = rlang::caller_env()) {
 #' @noRd
 new_abm_result <- function(agents, model, network, relations, ticks, record,
                            n_runs) {
-  structure(
-    list(agents = agents, model = model),
-    network   = network,
-    relations = relations,
-    ticks     = ticks,
-    record    = record,
-    runs      = n_runs,
-    class     = "abm_result"
-  )
+  out <- list(agents = agents, model = model)
+  attributes(out) <- list(names = names(out), network = network, relations = relations,
+                          ticks = ticks, record = record, runs = n_runs,
+                          class = "abm_result")
+  out
 }
 
 #' Replay `go` once, for `ticks` ticks
@@ -504,12 +562,9 @@ reset_run_envs <- function(n_ag) {
   .run_ctx$tick <- 0L
 }
 
-run_once <- function(model, go, ticks, seed, keep, measures, checks = NULL,
-                     bar = NULL, until = NULL, record = "all") {
-  if (!is.null(seed)) local_seed(seed)
-  reset_run_envs(n_agents(model))
-
-  state <- list(
+init_run_state <- function(model, n_ag = n_agents(model), tick = NULL) {
+  model <- unclass(model) # `$` on a classed list looks for a method each time
+  st <- list(
     groups      = model$groups,
     globals     = model$globals,
     edges       = model$edges,
@@ -518,9 +573,19 @@ run_once <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     space_edges = model$space_edges,
     relations   = model$relations,
     match       = NULL,
-    next_id     = n_agents(model) + 1L,
+    next_id     = n_ag + 1L,
     agent_specs = model$agent_specs
   )
+  if (!is.null(tick)) st$tick <- tick
+  st
+}
+
+run_once <- function(model, go, ticks, seed, keep, measures, checks = NULL,
+                     bar = NULL, until = NULL, record = "all") {
+  if (!is.null(seed)) local_seed(seed)
+  n_ag <- n_agents(model)
+  reset_run_envs(n_ag)
+  state <- init_run_state(model, n_ag)
 
   snapshots <- vector("list", ticks + 1L)
   global_log <- vector("list", ticks + 1L)
@@ -579,12 +644,7 @@ run_once <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   if (!is.null(measure_log)) measure_log <- measure_log[seq_len(ran_ticks + 1L)]
   snapshots <- Filter(Negate(is.null), snapshots[seq_len(ran_ticks + 1L)])
   population <- if (length(snapshots)) dplyr::bind_rows(snapshots) else empty
-  # `tick`, `.id` and `.group` first: what `dplyr::relocate()` does, without
-  # its tidyselect machinery once per run
-  front <- c("tick", ".id", ".group")
-  cols <- names(population)
-  population <- tibble::new_tibble(unclass(population)[c(front, cols[!cols %in% front])],
-                                   nrow = vctrs::vec_size(population))
+  population <- front_cols(population, c("tick", ".id", ".group"), vctrs::vec_size(population))
   list(
     population = population,
     globals    = global_table(global_log),
@@ -859,8 +919,8 @@ global_cells <- function(state, t) {
 #' one-row tibbles of them makes
 #'
 #' When every row has the same names and each column is a bare scalar of one
-#' type, the columns are simply concatenated. Anything else -- a global that
-#' appears mid-run, one that changes type, a list cell or a classed value --
+#' type, or a bare list cell, the columns are simply concatenated. Anything else
+#' -- a global that appears mid-run, one that changes type, a classed value --
 #' goes through `bind_rows()`, as it always did.
 #' @noRd
 global_table <- function(rows) {
@@ -876,6 +936,9 @@ global_table <- function(rows) {
       if (types[[1]] %in% c("logical", "integer", "double", "complex", "character", "raw") &&
           all(types == types[[1]]) && !any(lengths(lapply(v, attributes)))) {
         unlist(v, use.names = FALSE)
+      } else if (all(types == "list") && !any(lengths(lapply(v, attributes)))) {
+        # (a bare list cell holds one element: [global_cells()])
+        lapply(v, .subset2, 1L)
       }
     })
     if (!any(vapply(cols, is.null, NA))) {

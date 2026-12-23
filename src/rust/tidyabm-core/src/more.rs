@@ -7,31 +7,12 @@ use std::borrow::Cow;
 
 use crate::calls::{missing2, rank};
 use crate::expr::{
-    any_of, as_dbl, common_len, order_rows, try_vec, vec2, Decline, Host, Vals, Vec1,
+    any_of, as_dbl, common_len, dbl, int, is_na_real, lgl, order_rows, row, try_vec, vec2, Decline,
+    Host, Vals, Vec1,
 };
 use crate::sample::NA_INT;
 
 type R<T> = Result<T, Decline>;
-
-fn dbl(v: Vec<f64>) -> Vals<'static> {
-    Vals::Dbl(Cow::Owned(v))
-}
-
-fn int(v: Vec<i32>) -> Vals<'static> {
-    Vals::Int(Cow::Owned(v))
-}
-
-fn lgl(v: Vec<i32>) -> Vals<'static> {
-    Vals::Lgl(Cow::Owned(v))
-}
-
-fn row(len: usize, i: usize) -> usize {
-    if len == 1 {
-        0
-    } else {
-        i
-    }
-}
 
 /// One number that is not `NA`.
 fn number(v: &Vals) -> R<f64> {
@@ -180,9 +161,10 @@ fn range<'a>(x: &Vals, na_rm: bool, h: &dyn Host) -> R<Vals<'a>> {
     let empty = Decline("range() of nothing (R warns)");
     match x {
         Vals::Dbl(v) => {
-            let na_low = h.na_real().to_bits() & 0xFFFF_FFFF;
-            let is_na = |e: f64| e.is_nan() && (e.to_bits() & 0xFFFF_FFFF) == na_low;
-            let end = |want_max| crate::reduce::extreme_f64(v, want_max, na_rm, is_na).ok_or(empty);
+            let na = h.na_real();
+            let end = |want_max| {
+                crate::reduce::extreme_f64(v, want_max, na_rm, |e| is_na_real(e, na)).ok_or(empty)
+            };
             Ok(dbl(vec![end(false)?, end(true)?]))
         }
         Vals::Int(v) | Vals::Lgl(v) => {
@@ -202,11 +184,11 @@ fn cor<'a>(x: Vals<'a>, y: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {
     if x.len() < 2 || any_of(&x, f64::is_nan) || any_of(&y, f64::is_nan) {
         return Ok(dbl(vec![h.na_real()]));
     }
-    let (vx, vy) = (h.cov_narm(&x), h.cov_narm(&y));
+    let [vx, vy, c] = h.cov3(&x, &y);
     if vx == 0.0 || vy == 0.0 {
         return Err(Decline("cor() with a zero standard deviation (R warns)"));
     }
-    let r = h.cov(&x, &y) / (vx.sqrt() * vy.sqrt());
+    let r = c / (vx.sqrt() * vy.sqrt());
     // (`clamp()` passes a `NaN` through)
     Ok(dbl(vec![r.clamp(-1.0, 1.0)]))
 }
@@ -425,14 +407,9 @@ fn na_if<'a>(x: Vals<'a>, y: Vals<'a>, h: &dyn Host) -> R<Vals<'a>> {
         return Err(Decline("na_if() with `y` of another length (R errs)"));
     }
     let na = h.na_real();
-    let na_low = na.to_bits() & 0xFFFF_FFFF;
     // equal as vctrs compares: `NA` with `NA`, `NaN` with `NaN`
     let same = |a: f64, b: f64| {
-        a == b
-            || (a.is_nan()
-                && b.is_nan()
-                && ((a.to_bits() & 0xFFFF_FFFF) == na_low)
-                    == ((b.to_bits() & 0xFFFF_FFFF) == na_low))
+        a == b || (a.is_nan() && b.is_nan() && is_na_real(a, na) == is_na_real(b, na))
     };
     Ok(match (x, y) {
         (Vals::Dbl(x), y) => {

@@ -39,16 +39,24 @@ static double empty_mean(void) {
 /* sum(x, na.rm = narm) of a double vector. */
 double tidyabm_ld_sum(const double *x, ptrdiff_t n, int narm) {
     ldouble s = 0;
-    for (ptrdiff_t i = 0; i < n; i++)
-        if (!narm || !is_nan(x[i])) s += x[i];
+    if (!narm) {
+        for (ptrdiff_t i = 0; i < n; i++) s += x[i];
+    } else {
+        for (ptrdiff_t i = 0; i < n; i++)
+            if (!is_nan(x[i])) s += x[i];
+    }
     return (double) s;
 }
 
 /* prod(x, na.rm = narm) of a double vector (integers arrive as doubles). */
 double tidyabm_ld_prod(const double *x, ptrdiff_t n, int narm) {
     ldouble s = 1;
-    for (ptrdiff_t i = 0; i < n; i++)
-        if (!narm || !is_nan(x[i])) s *= x[i];
+    if (!narm) {
+        for (ptrdiff_t i = 0; i < n; i++) s *= x[i];
+    } else {
+        for (ptrdiff_t i = 0; i < n; i++)
+            if (!is_nan(x[i])) s *= x[i];
+    }
     return (double) s;
 }
 
@@ -181,6 +189,48 @@ double tidyabm_ld_cov_narm(const double *x, ptrdiff_t n) {
 #endif
         }
     return (double) (ss / (m - 1));
+}
+
+/*
+ * What cor(x, y) needs of two vectors without NaN, n >= 2, each sum as above:
+ * tidyabm_ld_cov_narm() of x and of y and tidyabm_ld_cov() of both, in one go.
+ */
+void tidyabm_ld_cor(const double *x, const double *y, ptrdiff_t n, double *out) {
+#if defined(__APPLE__) && defined(__aarch64__)
+#pragma STDC FP_CONTRACT OFF
+    double sx = 0, sy = 0, tx = 0, ty = 0;
+    for (ptrdiff_t i = 0; i < n; i++) {
+        sx += x[i];
+        sy += y[i];
+    }
+    sx /= n;
+    sy /= n;
+    for (ptrdiff_t i = 0; i < n; i++) {
+        tx += x[i] - sx;
+        ty += y[i] - sy;
+    }
+    if (is_finite(sx)) sx += tx / n;
+    if (is_finite(sy)) sy += ty / n;
+    double vx = 0, vy = 0, c = 0;
+    ptrdiff_t whole = n - n % 8;
+    for (ptrdiff_t i = 0; i < n; i++) {
+        double a = x[i] - sx, b = y[i] - sy;
+        vx = fma(a, a, vx);
+        vy = fma(b, b, vy);
+        if (i < whole) {
+            double p = a * b;
+            c += p;
+        } else
+            c = fma(a, b, c);
+    }
+    out[0] = vx / (n - 1);
+    out[1] = vy / (n - 1);
+    out[2] = c / (n - 1);
+#else
+    out[0] = tidyabm_ld_cov_narm(x, n);
+    out[1] = tidyabm_ld_cov_narm(y, n);
+    out[2] = tidyabm_ld_cov(x, y, n);
+#endif
 }
 
 /*

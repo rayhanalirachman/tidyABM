@@ -691,7 +691,7 @@ fast and reproducible:
    every step can read it, `params =` can sweep it, and a rebuilt world follows
    it.
 3. **Built-in steps over your own R functions.** Built-in steps run on the Rust
-   engine. A step that calls a user-defined R function stays on R
+   engine at full speed. Your own functions run slower, and some only in R
    (`vignette("engines")`).
 4. **Conditions in `when =`.** `abm_rules(x ~ ..., when = cond)` reads as the
    rule it is, where `if_else(cond, ..., x)` hides it.

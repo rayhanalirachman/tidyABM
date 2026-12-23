@@ -1,7 +1,9 @@
 # Agent specifications ---------------------------------------------------
 
 new_abm_agents <- function(n, cols, at = NULL) {
-  structure(list(n = n, cols = cols, at = at), class = "abm_agents")
+  out <- list(n = n, cols = cols, at = at)
+  class(out) <- "abm_agents"
+  out
 }
 
 #' Declare a group of agents
@@ -125,7 +127,7 @@ abm_agents <- function(n = NULL, ..., at = NULL) {
 validate_abm_agents <- function(x, call = rlang::caller_env()) {
   for (nm in names(x$cols)) {
     val <- x$cols[[nm]]
-    if (rlang::is_formula(val) && length(val) == 3L) {
+    if (is_formula2(val)) {
       abm_abort(
         c("Column {.field {nm}} was given a two-sided formula.",
           "i" = "Use a one-sided formula, e.g. {.code {nm} = ~runif(n)}."),
@@ -140,39 +142,42 @@ validate_abm_agents <- function(x, call = rlang::caller_env()) {
 #' alongside `n` in the mask
 #' @noRd
 setup_eval_env <- function(quo, n, globals = list()) {
-  env <- rlang::quo_get_env(quo)
+  setup_scope(rlang::quo_get_env(quo), n, globals)
+}
+setup_scope <- function(env, n, globals) {
   # formula globals do not exist yet: they are computed from the built agents
   plain <- as.list(globals)
-  plain <- plain[!vapply(plain, rlang::is_formula, NA)]
+  if (length(plain)) plain <- plain[!vapply(plain, rlang::is_formula, NA)]
   if (length(plain)) env <- list2env(plain, parent = env)
-  rlang::new_environment(list(n = function() n), parent = env)
+  list2env(list(n = function() n), parent = env)
 }
 
 #' A setup formula over `data` (the columns so far, `n`): base `eval()`, which
 #' is cheaper than `eval_tidy()`'s mask, unless it uses the `.data` / `.env`
-#' pronouns or holds an inlined quosure
+#' pronouns or holds an inlined quosure. `scope` is a [setup_scopes()].
 #' @noRd
-setup_eval <- function(quo, data) {
-  expr <- rlang::quo_get_expr(quo)
+setup_eval <- function(f, scope, data) {
+  # (a formula without an environment is as_quosure()'s to refuse)
+  env <- scope(environment(f) %||% rlang::quo_get_env(rlang::as_quosure(f)))
+  expr <- f[[2L]]
   if (any(c(".data", ".env", "~") %in% all.names(expr))) {
-    return(rlang::eval_tidy(quo, data = data))
+    return(rlang::eval_tidy(rlang::new_quosure(expr, env), data = data))
   }
-  eval(expr, list2env(data, parent = rlang::quo_get_env(quo)))
+  eval(expr, list2env(data, parent = env))
 }
 
-#' `quo` with [setup_eval_env()] as its environment, built once per formula
-#' environment of a group (its formulas usually share one)
+#' [setup_scope()] of a formula's environment, built once per environment of a
+#' group (its formulas usually share one)
 #' @noRd
-setup_env_cache <- function(n, globals) {
+setup_scopes <- function(n, globals) {
   last <- NULL
   built <- NULL
-  function(quo) {
-    env <- rlang::quo_get_env(quo)
+  function(env) {
     if (is.null(built) || !identical(env, last)) {
       last <<- env
-      built <<- setup_eval_env(quo, n, globals)
+      built <<- setup_scope(env, n, globals)
     }
-    rlang::quo_set_env(quo, built)
+    built
   }
 }
 
@@ -185,14 +190,13 @@ materialise_agents <- function(spec, group_name, id_offset = 0L,
   # a plain list while the columns are added, one tibble at the end
   out <- c(list(.id = id_offset + seq_len(n)), coords)
   mask_extra <- list(n = n)
-  with_env <- setup_env_cache(n, globals)
+  scope <- setup_scopes(n, globals)
 
   for (nm in names(spec$cols)) {
     val <- spec$cols[[nm]]
     if (is_formula1(val)) {
-      quo <- with_env(rlang::as_quosure(val))
       value <- withCallingHandlers(
-        setup_eval(quo, c(as.list(out), mask_extra)),
+        setup_eval(val, scope, c(out, mask_extra)),
         error = function(e) {
           if (inherits(e, "tidyABM_error")) return()
           rethrow_column_error(e, nm, group_name, spec, names(out), globals, call)

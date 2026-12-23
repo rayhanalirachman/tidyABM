@@ -29,7 +29,7 @@ rl_go_plan <- function(go, kernels) {
   leaf_steps <- fsteps[leaf]
   has <- any(vapply(leaf_steps, function(s) {
     k <- kernels[[class(s)[[1]]]]
-    !is.null(k) && kernel_can(k, s)
+    !is.null(k) && (kernel_can(k, s) || rl_direct_ok(s))
   }, NA))
   kinds[leaf] <- vapply(leaf_steps, rl_kind, 0L, kernels = kernels)
   native <- has && any(kinds[leaf] > 0L)
@@ -51,22 +51,9 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
                           bar = NULL, until = NULL, record = "all",
                           kernels = active_kernels("rust")) {
   if (!is.null(seed)) local_seed(seed)
-  n_ag <- n_agents(model)
+  n_ag <- n_agents.abm_model(model)
   reset_run_envs(n_ag)
-
-  state <- list(
-    groups      = model$groups,
-    globals     = model$globals,
-    edges       = model$edges,
-    lattice     = model$lattice,
-    space       = model$space,
-    space_edges = model$space_edges,
-    relations   = model$relations,
-    match       = NULL,
-    tick        = 0L,
-    next_id     = n_ag + 1L,
-    agent_specs = model$agent_specs
-  )
+  state <- init_run_state(model, n_ag, tick = 0L)
 
   has_m <- length(measures) > 0L
   has_c <- length(checks) > 0L
@@ -152,6 +139,14 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   # the state is bound in `ctx` only: the callbacks take it out while they work on
   # it, so the R engine's steps change it in place, as under run_once()
   ctx <- new.env(parent = emptyenv())
+  r_steps <- vector("list", length(steps))
+  # (compiled once per session, not per run)
+  helpers <- if (use_cache) cache$helpers
+  if (!rlang::is_reference(helpers$tok, .session_tok)) {
+    helpers <- new.env(parent = emptyenv())
+    helpers$tok <- .session_tok
+    if (use_cache) cache$helpers <- helpers
+  }
   seg <- function(i, j, restore) {
     st <- ctx$st
     ctx$st <- NULL
@@ -160,7 +155,9 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     frame <<- environment()
     for (k in i:j) {
       at <<- k
-      st <- run_step(steps[[k]], st)
+      # (its own functions with loops run natively: [fn_native()])
+      if (is.null(r_steps[[k]])) r_steps[[k]] <<- fn_step(steps[[k]], helpers)
+      st <- run_step(r_steps[[k]], st)
     }
     at <<- 0L
     ctx$st <- st
@@ -197,7 +194,8 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     ctx$st <- st
     st
   }
-  prep <- function(i) rl_prep(steps[[i]], ctx$st, i)
+  # (-i: step i, whose native plan keeps declining, for R to evaluate its rules)
+  prep <- function(i) if (i < 0L) rl_prep_direct(steps[[-i]], ctx$st) else rl_prep(steps[[i]], ctx$st, i)
   # a block's `until` after a pass ([repeat_until()]), or k == 0 for run-level `until`
   until_reads <- if (has_u) read_vars(list(until))
   until_plan <- if (has_u) new.env(parent = emptyenv())
@@ -241,7 +239,8 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
     mprep <- function(k) FALSE
   }
   lp <- if (reuse) {
-    cache$loop$rebind(prep, seg, tick, ctx, mprep, until_cb, same_measures)
+    # (`.subset2()`: `$` on a classed environment looks for a method first)
+    .subset2(cache$loop, "rebind")(prep, seg, tick, ctx, mprep, until_cb, same_measures)
     cache$loop
   } else {
     obj <- RunLoop$new(kinds, prep, seg, tick, rng, ctx, mprep, until_cb)
@@ -265,15 +264,20 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
            identical(rng_resolve(), "fast"))
   logs <- list(glog, mlog, slog)
   keep_arg <- if (is.logical(keep) && length(keep) == ticks + 1L) keep else rep_len(as.logical(keep), ticks + 1L)
-  state <- withCallingHandlers(lp$run(state, ticks, need, has, keep_arg, logs), error = function(e) {
+  state <- withCallingHandlers(.subset2(lp, "run")(state, ticks, need, has, keep_arg, logs), error = function(e) {
     # a fault in the Rust loop itself: classed as rust_call() does
     if (startsWith(conditionMessage(e), "tidyABM-rust-")) rust_call(stop(e))
+    # (a rule the loop evaluates itself: [rl_direct_rule()])
+    if (at == 0L && !is.null(ctx$at)) {
+      at <<- ctx$at
+      frame <<- ctx
+    }
     if (at == 0L || inherits(e, "tidyABM_error")) return()
     # a step inside a block is reported as [run_repeat()] reports it
     rethrow_step_error(e, steps[[at]], get("st", envir = frame),
                        if (is.na(top_at[[at]])) NULL else top_at[[at]])
   })
-  .rl_last$stats <- lp$stats()
+  .rl_last$stats <- .subset2(lp, "stats")()
   if (nzchar(Sys.getenv("TIDYABM_RUST_TIMING"))) .rl_last$times <- lp$times()
   ran_ticks <- if (ticks == 0L) 0L else as.integer(state$tick %||% ticks)
   if (ran_ticks < ticks) {
@@ -362,7 +366,8 @@ rl_flatten <- function(steps, top = TRUE) {
 rl_step_fns <- function(s) {
   if (!is.null(s$until)) s <- rl_tick_step(list(until = s$until))
   if (inherits(s, c("abm_rules", "abm_global"))) {
-    unlist(lapply(rx_rules(s), function(cp) if (!is_rx_no(cp)) cp$fns), recursive = FALSE)
+    c(unlist(lapply(rx_rules(s), function(cp) if (!is_rx_no(cp)) cp$fns), recursive = FALSE),
+      if (rl_direct_ok(s)) unlist(lapply(s$rules, function(r) rl_reached_fns(rlang::quo_get_expr(r$quo), rlang::quo_get_env(r$quo))), FALSE))
   }
 }
 
@@ -386,9 +391,8 @@ rl_tick_step <- function(quos) {
 rl_measures_native <- function(measures, checks = NULL, model = NULL, ticks = Inf) {
   if (!length(measures)) return(logical())
   cps <- rx_rules(rl_tick_step(measures))
-  # (a `quantile()` whose names R keeps in the table: R's)
   nat <- vapply(cps, function(cp) {
-    !is_rx_no(cp) && !any(rx_draw_heads %in% cp$heads) && !isTRUE(cp$named)
+    !is_rx_no(cp) && !any(rx_draw_heads %in% cp$heads)
   }, NA)
   if (all(nat)) return(nat)
   if (ticks < 3) return(nat & FALSE)
@@ -444,11 +448,15 @@ rl_prep_tick <- function(step, state) {
 # [global_table()] of the per-tick rows, built straight from the globals lists
 # when every tick after 0 was closed natively (`global_log[-1]` empty), all ticks
 # have the same names in the same order, and each global is, at every tick, either
-# one bare atomic value of one type (concatenated), a bare list of one, or a value
+# one bare atomic value (concatenated: of one type, or numbers and logicals, which
+# `bind_rows()` promotes as `unlist()` does), a bare list of one, or a value
 # [global_cells()] puts in a list cell (a list column); `NULL` otherwise
 rl_globals_fast <- function(glog, global_log, g0) {
   n <- length(glog)
   if (n < 2L || any(lengths(global_log[-1L]))) return(NULL)
+  if (is.null(glog[[2L]]) && !is.null(glog[[1L]])) {
+    return(new_tbl(c(list(tick = seq.int(0L, n - 1L)), glog[[1L]]), n))
+  }
   if (!length(g0) && !any(lengths(glog))) return(new_tbl(list(tick = seq.int(0L, n - 1L)), n))
   rows <- c(list(g0), glog[-1L])
   nms <- names(g0)
@@ -462,8 +470,10 @@ rl_globals_fast <- function(glog, global_log, g0) {
     one <- lengths(v) == 1L
     if (any(one)) one[one] <- vapply(lapply(v[one], dim), is.null, NA)
     cols[[k]] <- if (!any(one)) v
-                 else if (all(one) && !any(lengths(lapply(v, attributes))) &&
-                          all(vapply(v, is.list, NA))) lapply(v, .subset2, 1L)
+                 else if (!all(one) || any(lengths(lapply(v, attributes)))) return(NULL)
+                 else if (all(vapply(v, is.list, NA))) lapply(v, .subset2, 1L)
+                 # (a count set to `0` that a rule makes an integer)
+                 else if (all(vapply(v, typeof, "") %in% c("logical", "integer", "double"))) unlist(v)
                  else return(NULL)
   }
   names(cols) <- nms
@@ -473,6 +483,11 @@ rl_globals_fast <- function(glog, global_log, g0) {
 # the recorded ticks: stacked in Rust when every column is a bare vector of one
 # type throughout, else R's own snapshots stacked by R
 rl_stack <- function(slog, empty) {
+  s1 <- slog[[1L]]
+  if (!is.null(s1) && length(s1) >= 3L && is.integer(s1[[1L]]) &&
+      identical(names(s1)[[1L]], "tick")) {
+    return(new_tbl(s1, length(s1[[1L]])))
+  }
   kept <- which(lengths(slog) > 0L)
   if (!length(kept)) return(empty())
   cols <- rs_stack_ticks(slog[kept], as.integer(kept - 1L))
@@ -494,7 +509,8 @@ rl_population <- function(snapshots) {
 #' @noRd
 rl_kind <- function(step, kernels) {
   k <- kernels[[class(step)[[1]]]]
-  if (is.null(k$native) || !kernel_can(k, step)) return(0L)
+  if (is.null(k$native)) return(0L)
+  if (!kernel_can(k, step)) return(if (rl_direct_ok(step)) as.integer(k$native) else 0L)
   # a `within` neighbourhood is compiled per schema only (5); a network one also
   # per edge set and agent count (3)
   if (inherits(step, "abm_neighbours") && !is.null(step$within)) return(5L)
@@ -622,12 +638,202 @@ rl_prep_memo <- function(step, state, slot, f) {
 }
 .rl_desc <- new.env(parent = emptyenv())
 
-# the rules each group runs, compiled per group as the R engine routes them
+# Shared compiler helpers for `rl_prep_*` descriptors
+rl_unwrap_parens <- function(e) {
+  while (is.call(e) && length(e) == 2L && identical(e[[1L]], as.name("("))) e <- e[[2L]]
+  e
+}
+
+rl_is_excl_self <- function(p) {
+  is.call(p) && length(p) == 3L && identical(p[[1L]], as.name("!=")) &&
+    ((identical(p[[2L]], as.name(".id")) && identical(p[[3L]], as.name("own_.id"))) ||
+     (identical(p[[2L]], as.name("own_.id")) && identical(p[[3L]], as.name(".id"))))
+}
+
+rl_parse_agg <- function(e, fns = c("sum", "mean", "any", "all")) {
+  if (!rlang::is_call(e) || !rlang::is_symbol(e[[1L]])) return(NULL)
+  fn <- rlang::as_string(e[[1L]])
+  if (!fn %in% fns) return(NULL)
+  args <- as.list(e)[-1L]
+  nms <- names(args) %||% rep("", length(args))
+  narm <- FALSE
+  if (length(args) == 2L && nms[[2L]] == "na.rm" && rlang::is_bool(args[[2L]])) {
+    narm <- args[[2L]]
+    args <- args[1L]
+    nms <- nms[1L]
+  }
+  if (length(args) != 1L || nzchar(nms[[1L]]) || !is_elementwise(args[[1L]])) return(NULL)
+  list(fn = fn, narm = narm, expr = args[[1L]])
+}
+
+rl_build_rel_spec <- function(rel_all, relations, check_targets = character()) {
+  hits <- lapply(rel_all, resolve_relation_name, relations = relations)
+  for (k in seq_along(rel_all)) {
+    if (rel_all[[k]] %in% check_targets) {
+      h <- hits[[k]]
+      if (is.null(h$col) || !h$col %in% names(relations[[h$rel]]$edges)) return(NULL)
+    }
+  }
+  list(
+    names = rel_all,
+    rel   = vapply(hits, `[[`, "", "rel"),
+    col   = vapply(hits, function(h) h$col %||% "", ""),
+    back  = vapply(hits, function(h) isTRUE(h$back), NA)
+  )
+}
+
+rl_aux_names <- function(step, state, quos, fake = step, cols = model_columns(state$groups),
+                         check_partner = TRUE, use_step_flag = FALSE, memo_mnames = FALSE) {
+  needs_aux <- (if (use_step_flag) (step$uses_match %||% planned(step, "uses_match", reads_match(quos)))
+                else planned(step, "uses_match", reads_match(quos))) ||
+    length(planned(step, "cvars", cell_vars(quos))) > 0L
+  if (!needs_aux) return(character())
+  mnames <- if (memo_mnames) planned(step, "rx_mnames", rx_match_names(fake)) else rx_match_names(fake)
+  if (is.null(mnames)) return(NULL)
+  if (check_partner) {
+    pcols <- sub("^partner_", "", mnames[startsWith(mnames, "partner_")])
+    if (!all(pcols %in% cols)) return(NULL)
+  }
+  ccols <- sub("^cell_", "", mnames[startsWith(mnames, "cell_")])
+  if (length(ccols) && (is.null(state$lattice$on) ||
+      !state$lattice$on %in% names(state$groups) ||
+      !all(ccols %in% names(state$groups[[state$lattice$on]])))) {
+    return(NULL)
+  }
+  mnames
+}
+
+rl_prog_entry <- function(exprs, comp, syms, src, cols = NULL, name = "",
+                          targets = character()) {
+  o <- order(src)
+  cols <- if (is.null(cols)) syms[o] else cols[o]
+  syms <- syms[o]; src <- src[o]
+  prog_ptr <- if (length(exprs)) {
+    rx_new_program(exprs, syms, rep(-1L, length(exprs)),
+                   lapply(comp, function(cp) rx_bind(cp$ir, syms)))$.ptr
+  } else NULL
+  list(entry = list(name = name, prog = prog_ptr, cols = cols[src == 1L],
+                    globs = syms[src == 2L], targets = targets,
+                    scope = syms[src == 3L], ew = FALSE),
+       o = o, src = src, syms = syms)
+}
+
 rl_prep_rules <- function(step, state) {
   if (!is.null(step$by)) return(rl_prep_rules_by(step, state))
+  out <- rl_prep_rules_native(step, state)
+  if (is.list(out)) out else rl_prep_direct(step, state) %||% out
+}
+
+# the model's own functions `e` can reach, as `list(name, where found, function)`
+# shortcut: only functions reached by name, extend it if a model keeps functions that
+# read `parent.frame()` in a list
+rl_reached_fns <- function(e, env) {
+  out <- list()
+  walk <- function(e, env) {
+    for (nm in unique(direct_names(e))) {
+      f <- get0(nm, envir = env, mode = "function")
+      if (typeof(f) != "closure" || isNamespace(environment(f)) ||
+          any(vapply(out, function(o) identical(o[[3L]], f), NA))) next
+      out[[length(out) + 1L]] <<- list(nm, env, f)
+      # (a call holding the defaults and the body)
+      walk(as.call(c(quote(`{`), formals(f), body(f))), environment(f))
+    }
+  }
+  walk(e, env)
+  out
+}
+
+# `all.names()` without the elements `$` names (`m[[1]]$pick` calls no `pick()`),
+# and with the names in the defaults of a function written in `e`
+direct_names <- function(e) {
+  if (!is.call(e) && !is.pairlist(e)) return(all.names(e))
+  if (identical(e[[1]], quote(`$`))) return(c("$", direct_names(e[[2]])))
+  unlist(lapply(as.list(e), function(x) if (!missing(x)) direct_names(x)))
+}
+
+# can the loop evaluate every rule of this step in R itself, without the R
+# engine's step ([rl_direct_rule()])? Decided from the formulas alone
+rl_direct_ok <- function(step) {
+  if (!inherits(step, c("abm_rules", "abm_global")) || !is.null(step$by)) return(FALSE)
+  # (a value for some of the rows may have to be worked out again by the engine)
+  no_fns <- c(direct_fn_blocked, if (!is.null(step$when)) c("<<-", "assign"))
+  planned(step, "rl_direct_ok", (is.null(step$when) || !is_rx_no(rx_compile_memo(rlang::quo_get_expr(step$when)))) &&
+                                all(vapply(step$rules, function(r) {
+    e <- rlang::quo_get_expr(r$quo)
+    nms <- direct_names(e)
+    r$target != ".cell" && !startsWith(r$target, "partner_") &&
+      !any(direct_blocked %in% nms) && !("n" %in% nms && any(c("::", ":::") %in% nms)) &&
+      !any(startsWith(nms, "partner_") | startsWith(nms, "own_") | startsWith(nms, "cell_")) &&
+      !any(vapply(rl_reached_fns(e, rlang::quo_get_env(r$quo)), function(f) {
+        any(no_fns %in% direct_names(as.call(c(quote(`{`), formals(f[[3L]]), body(f[[3L]])))))
+      }, NA))
+  }, NA)))
+}
+
+# Rule `r` for the loop to evaluate (`eval_direct()`): the expression, the
+# environment it is written in, and which of the names in it are columns (of
+# `cols`) and globals, bound in a new scope over that environment each time.
+# `NULL` for a name the engine's nested scopes and that flat one resolve apart
+rl_direct_rule <- function(r, cols, globals) {
+  e <- rlang::quo_get_expr(r$quo)
+  env <- rlang::quo_get_env(r$quo)
+  nms <- unique(direct_names(e))
+  if (any(c("n", "%in%", "==", ".tick") %in% c(cols, names(globals)))) return(NULL)
+  cs <- nms[nms %in% cols]
+  gs <- setdiff(nms[nms %in% names(globals)], cs)
+  if (any(vapply(globals[nms[nms %in% names(globals)]], is.function, NA))) return(NULL)
+  if ("%in%" %in% nms) env <- list2env(list(`%in%` = in_rowwise), parent = env)
+  list(expr = e, env = env, cols = cs, col_syms = lapply(cs, as.name),
+       globs = gs, glob_syms = lapply(gs, as.name),
+       n = if ("n" %in% nms) list(quote(n), direct_n),
+       tick = if (".tick" %in% nms) quote(.tick), fix = direct_column, fix_global = direct_global)
+}
+direct_n <- function(n) {
+  force(n)
+  function() n
+}
+# a value with attributes as [assign_rule()] writes it into a whole column, and
+# as [run_global()] keeps it (in a list); `NULL`: one of the wrong size
+direct_column <- function(value, n) {
+  size <- vctrs::vec_size(value)
+  if (size != n && size != 1L) return(NULL)
+  if (!is.list(value) && !is.matrix(value) && !is.null(names(value))) value <- unname(value)
+  if (size == 1L) vctrs::vec_rep(value, n) else value
+}
+direct_global <- function(value) {
+  if (length(value) != 1L) return(NULL)
+  list(if (!is.list(value) && !is.null(names(value))) unname(value) else value)
+}
+.rl_helpers <- new.env(parent = emptyenv())
+# the step's rules with the model's functions run natively ([fn_step()])
+rl_direct_rules <- function(step) {
+  if (length(.rl_helpers) > 500L) rm(list = ls(.rl_helpers), envir = .rl_helpers)
+  fn_step(step, .rl_helpers)$rules
+}
+
+# a step whose rules R evaluates, every one from the loop itself; `NULL` when
+# the R engine's own step has to run
+rl_prep_direct <- function(step, state) {
+  if (!rl_direct_ok(step)) return(NULL)
+  rules <- rl_direct_rules(step)
+  if (inherits(step, "abm_global")) {
+    direct <- lapply(rules, rl_direct_rule, model_columns(state$groups), state$globals)
+    if (any(vapply(direct, is.null, NA))) return(NULL)
+    return(c(list(kind = 2L, scope_match = FALSE,
+                  groups = list(list(name = "", prog = rx_new_program(list(), character(), integer(), list())$.ptr,
+                                     cols = character(), globs = character(), scope = character(), ew = FALSE,
+                                     targets = vapply(step$rules, `[[`, "", "target"), direct = direct))),
+             rl_rule_fns(step)))
+  }
+  if (length(state$relations)) NULL else rl_prep_rules_native(step, state, rules)
+}
+
+# the rules each group runs, compiled per group as the R engine routes them, or
+# all left for the loop to evaluate in R (`r_rules`, from [rl_direct_rules()])
+rl_prep_rules_native <- function(step, state, r_rules = NULL) {
   # A `.cell` write moves agents ([run_step()] re-derives `.x`/`.y`); a
   # `partner_` target writes another agent's row: never native
-  if (!planned(step, "rx_shape", rx_rules_mixed_ok(step))) return(FALSE)
+  if (is.null(r_rules) && !planned(step, "rx_shape", rx_rules_mixed_ok(step))) return(FALSE)
   rel_spec <- NULL
   rel_mnames <- character()
   rel_tg_names <- character()
@@ -642,23 +848,10 @@ rl_prep_rules <- function(step, state) {
     rel_rd <- intersect(all_sy, rel_names)
     rel_all <- union(rel_rd, rel_tg)
     if (length(rel_all)) {
-      hits <- lapply(rel_all, resolve_relation_name, relations = state$relations)
-      for (k in seq_along(rel_all)) {
-        h <- hits[[k]]
-        if (rel_all[[k]] %in% rel_tg) {
-          if (is.null(h$col) || !h$col %in% names(state$relations[[h$rel]]$edges)) {
-            return(NULL)
-          }
-        }
-      }
+      rel_spec <- rl_build_rel_spec(rel_all, state$relations, rel_tg)
+      if (is.null(rel_spec)) return(NULL)
       rel_mnames <- rel_rd
       rel_tg_names <- rel_tg
-      rel_spec <- list(
-        names = rel_all,
-        rel = vapply(hits, `[[`, "", "rel"),
-        col = vapply(hits, function(h) h$col %||% "", ""),
-        back = vapply(hits, function(h) isTRUE(h$back), NA)
-      )
     }
   }
   routes <- if (length(state$groups) > 1L) rule_routes(step, state)
@@ -667,25 +860,11 @@ rl_prep_rules <- function(step, state) {
   }
   groups <- list()
   envs <- list()
-  compiled <- !vapply(rx_rules(step), is_rx_no, NA)
+  compiled <- is.null(r_rules) & !vapply(rx_rules(step), is_rx_no, NA)
   mixed <- FALSE
   quos_all <- c(lapply(step$rules, `[[`, "quo"), if (!is.null(step$when)) list(step$when))
-  needs_aux <- (step$uses_match %||% planned(step, "uses_match", reads_match(quos_all))) ||
-    length(planned(step, "cvars", cell_vars(quos_all))) > 0L
-  mnames <- if (needs_aux) {
-    planned(step, "rx_mnames", rx_match_names(step)) %||% return(NULL)
-  } else character()
-  # `partner_<col>` of a column the model does not have: R's error
-  pcols <- sub("^partner_", "", mnames[startsWith(mnames, "partner_")])
-  if (!all(pcols %in% model_columns(state$groups))) return(NULL)
-  ccols <- sub("^cell_", "", mnames[startsWith(mnames, "cell_")])
-  if (length(ccols)) {
-    if (is.null(state$lattice) || is.null(state$lattice$on) ||
-        !state$lattice$on %in% names(state$groups) ||
-        !all(ccols %in% names(state$groups[[state$lattice$on]]))) {
-      return(NULL)
-    }
-  }
+  mnames <- rl_aux_names(step, state, quos_all, use_step_flag = TRUE, memo_mnames = TRUE)
+  if (is.null(mnames)) return(NULL)
   mnames <- union(mnames, rel_mnames)
   when_expr <- if (!is.null(step$when)) rlang::quo_get_expr(step$when)
   when_cp <- if (!is.null(when_expr)) rx_compile_memo(when_expr)
@@ -704,21 +883,27 @@ rl_prep_rules <- function(step, state) {
     if (wsafe && isFALSE(se)) next
     idx <- which(vapply(step$rules, function(r) any(vapply(todo, identical, NA, r)), NA))
     nat <- idx[compiled[idx]]
-    if (!length(nat)) return(NULL)
-    p <- rx_program(step, nat, names(state$groups[[nm]]), state$globals,
-                    match_names = mnames)
+    if (!length(nat) && is.null(r_rules)) return(NULL)
+    p <- if (length(nat)) rx_program(step, nat, names(state$groups[[nm]]), state$globals, match_names = mnames)
+         else list(prog = rx_new_program(list(), character(), integer(), list()), cols = character(), globs = character(),
+                   targets = character(), scope = character(), mcols = character())
     if (is_rx_no(p)) return(NULL)
     if (length(p$scope)) envs <- c(envs, list(p$env))
     # each rule in order: its place in the program (0-based), or -1 for a rule
     # evaluated by R (`rule_fn`); `ridx` its index in `step$rules`
     order <- ifelse(compiled[idx], match(idx, nat) - 1L, -1L)
     mixed <- mixed || any(order < 0L)
+    direct <- if (any(order < 0L) && rl_direct_ok(step) && !length(state$relations)) {
+      lapply((r_rules %||% rl_direct_rules(step))[idx], rl_direct_rule, names(state$groups[[nm]]), state$globals)
+    }
+    if (!is.null(r_rules) && any(vapply(direct, is.null, NA))) return(NULL)
     groups[[length(groups) + 1L]] <- list(name = nm, prog = p$prog$.ptr, cols = p$cols,
                                           globs = p$globs, targets = p$targets,
                                           scope = p$scope,
                                           ew = all(vapply(todo, function(r) isTRUE(r$elementwise), NA)),
                                           order = as.integer(order), ridx = as.integer(idx),
                                           mcols = p$mcols,
+                                          direct = direct,
                                           rew = vapply(todo, function(r) isTRUE(r$elementwise), NA),
                                           all_targets = vapply(step$rules[idx], `[[`, "", "target"))
     if (!is.null(when_fake) && !(wsafe && isTRUE(se))) {
@@ -766,6 +951,9 @@ rl_scope_bind <- function(desc, envs) {
   })
   desc$scope_fn <- function() tryCatch(mget(n, envir = e, inherits = TRUE),
                                        error = function(err) NULL)
+  # the same without the net, once `scope_fn()` has found them all
+  desc$scope_call <- as.call(c(list, lapply(n, as.name)))
+  desc$scope_env <- e
   desc
 }
 
@@ -779,7 +967,8 @@ rl_scope_bind <- function(desc, envs) {
 rl_rule_fns <- function(step) {
   saved <- NULL
   list(
-    rule_fn = function(g, globals, i, multi) {
+    rule_fn = function(g, globals, i, multi, tick = .run_ctx$tick) {
+      .run_ctx$tick <- as.integer(tick)
       r <- step$rules[[i]]
       tryCatch({
         out <- NULL
@@ -799,34 +988,6 @@ rl_rule_fns <- function(step) {
       rng_set(saved)
       NULL
     })
-}
-
-# Values a step reads from its formulas' environment: the R engine looks them up
-# every time it evaluates the formulas, so the native step does too, through
-# `scope_fn()` (a list of the values, or `NULL` when one cannot be read: the step
-# then declines and R raises whatever it raises)
-rl_scope <- function() {
-  env <- NULL
-  nms <- character()
-  list(
-    add = function(p) {
-      if (!length(p$scope)) return(TRUE)
-      # names the engine's own scope binds (`n()`, `%in%`, `==`) hide the formula's
-      if (any(p$scope %in% c("n", "%in%", "=="))) return(FALSE)
-      if (!is.null(env) && !identical(env, p$env)) return(FALSE)
-      env <<- p$env
-      nms <<- union(nms, p$scope)
-      TRUE
-    },
-    idx = function(p) match(p$scope, nms) - 1L,
-    desc = function() {
-      if (!length(nms)) return(list())
-      e <- env
-      n <- nms
-      list(scope_fn = function() tryCatch(mget(n, envir = e, inherits = TRUE),
-                                          error = function(err) NULL))
-    }
-  )
 }
 
 # `.by` rules ([run_rules_by()]): one program over every group stacked, each rule
@@ -917,6 +1078,10 @@ rl_prep_global_by <- function(step, state) {
 
 # one program over every group stacked (missing columns padded with NA)
 rl_prep_global <- function(step, state, mode = TRUE) {
+  out <- rl_prep_global_native(step, state, mode)
+  if (is.list(out) || !isTRUE(mode)) out else rl_prep_direct(step, state) %||% out
+}
+rl_prep_global_native <- function(step, state, mode) {
   if (!planned(step, "rx_gshape", rx_global_ok(step))) return(FALSE)
   cols <- model_columns(state$groups)
   p <- rx_program(step, seq_along(step$rules), cols, state$globals, global_step = mode)
@@ -944,6 +1109,7 @@ rl_nb1_shape <- function(step) {
   if (any(vapply(comp, is_rx_no, NA))) return(NULL)
   list(key = key, shape = shape, exprs = exprs, comp = comp)
 }
+rl_nb1_key <- function(step) equijoin_key(rlang::quo_get_expr(step$within))
 rl_nb_within_ok <- function(step) !is.null(rl_nb1_shape(step))
 
 # FR12: the cross product ([attribute_view()]): `within` over every (focal,
@@ -951,29 +1117,16 @@ rl_nb_within_ok <- function(step) !is.null(rl_nb1_shape(step))
 # columns as values, one focal agent at a time; each rule either an aggregate
 # [neighbour_aggregate()] takes (`sum`/`mean`/`any`/`all` of an elementwise
 # argument, or a bare `n()`) or any other formula evaluated over the agent's
-# neighbours (the `summarise()` path). Not a join (`<col> == own_<col>`), no
-# draws, no `n()` in `within` (it counts the pairs), no `.of`.
+# neighbours (the `summarise()` path). A join (`<col> == own_<col>`) looks the
+# candidates up by that key. No draws in `within` and in one rule at most (the
+# pairs come some agents at a time), no `n()` in `within` (it counts the pairs),
+# no `.of`.
 rl_nb_cross_shape <- function(step) {
   if (!is.null(step$where) || is.null(step$within) || !rl_nb_default_ok(step$default)) return(NULL)
   we <- rlang::quo_get_expr(step$within)
-  if (!is.null(equijoin_key(we)) && is.null(dist_bound_key(we))) return(NULL)
   parse_agg <- function(e) {
     if (rlang::is_call(e, "n", n = 0L)) return(list(fn = "n"))
-    if (rlang::is_call(e) && rlang::is_symbol(e[[1]]) &&
-        rlang::as_string(e[[1]]) %in% c("sum", "mean", "any", "all")) {
-      args <- as.list(e)[-1]
-      nms <- names(args) %||% rep("", length(args))
-      narm <- FALSE
-      if (length(args) == 2L && nms[[2]] == "na.rm" && rlang::is_bool(args[[2]])) {
-        narm <- args[[2]]
-        args <- args[1]
-        nms <- nms[1]
-      }
-      if (length(args) == 1L && !nzchar(nms[[1]]) && is_elementwise(args[[1]])) {
-        return(list(fn = rlang::as_string(e[[1]]), narm = narm, expr = args[[1]]))
-      }
-    }
-    NULL
+    rl_parse_agg(e)
   }
   is_dbl_lit <- function(x) {
     is.double(x) && length(x) == 1L && is.null(attributes(x)) && is.finite(x)
@@ -1011,22 +1164,20 @@ rl_nb_cross_shape <- function(step) {
   if (any(vapply(comp, is_rx_no, NA))) return(NULL)
   heads <- unique(unlist(lapply(comp, `[[`, "heads")))
   syms <- unique(unlist(lapply(comp, `[[`, "syms")))
-  if (any(rx_draw_heads %in% heads) || "n" %in% comp[[1]]$heads ||
+  draws <- vapply(comp, function(cp) any(rx_draw_heads %in% cp$heads), NA)
+  aggs <- vapply(Filter(function(s) s$fn != "n", shapes), function(s) s$fn != "expr", NA)
+  if (draws[[1]] || sum(draws) > 1L || any(draws[-1] & aggs) || "n" %in% comp[[1]]$heads ||
       ".of" %in% syms) return(NULL)
   envs <- lapply(c(list(step$within), lapply(step$rules, `[[`, "quo")), rlang::quo_get_env)
   if (!all(vapply(envs, identical, NA, envs[[1]]))) return(NULL)
-  db <- dist_bound_key(we) %||% band_bound_key(we)
+  db <- dist_bound_key(we) %||% equijoin_key(we) %||% band_bound_key(we) %||% side_key(we)
   db_info <- NULL
   if (!is.null(db)) {
-    rcp <- rx_compile_memo(db$radius_expr)
+    # (a join and a one-sided comparison have no radius)
+    rcp <- if (!is.null(db$radius_expr)) rx_compile_memo(db$radius_expr)
     if (!is_rx_no(rcp) && !any(c(rx_draw_heads, "n") %in% rcp$heads) &&
         !any(c(".dist", ".dx", ".dy", ".of") %in% rcp$syms)) {
-      is_excl_self <- function(p) {
-        is.call(p) && length(p) == 3L && identical(p[[1]], as.name("!=")) &&
-          ((identical(p[[2]], as.name(".id")) && identical(p[[3]], as.name("own_.id"))) ||
-           (identical(p[[2]], as.name("own_.id")) && identical(p[[3]], as.name(".id"))))
-      }
-      excl <- vapply(db$rest, is_excl_self, NA)
+      excl <- vapply(db$rest, rl_is_excl_self, NA)
       rem <- db$rest[!excl]
       cand_rest_expr <- NULL
       cand_rest_cp <- NULL
@@ -1047,6 +1198,8 @@ rl_nb_cross_shape <- function(step) {
         }
       }
       db_info <- list(band_col = db$band_col,
+                      key = if (!is.null(db$cand)) db[c("focal", "cand")],
+                      side_col = db$side_col, side_op = db$side_op,
                       strict = isTRUE(db$strict),
                       excl_self = any(excl),
                       has_rest = length(rem) > 0L && is.null(cand_rest_expr),
@@ -1062,7 +1215,8 @@ rl_nb_cross_shape <- function(step) {
     if (fn == "n") {
       cand_only[[r]] <- TRUE
     } else if (fn == "expr") {
-      cand_only[[r]] <- FALSE
+      cand_only[[r]] <- !draws[[pi]] && !any(startsWith(comp[[pi]]$syms, "own_")) &&
+        !any(c(".dist", ".dx", ".dy") %in% comp[[pi]]$syms)
       pi <- pi + 1L
     } else {
       rc <- comp[[pi]]
@@ -1075,8 +1229,7 @@ rl_nb_cross_shape <- function(step) {
   fused <- lapply(shapes, function(s) {
     if (s$fn == "n") return(list(kind = 0L, col = ""))
     if (s$fn %in% c("sum", "mean", "any", "all")) {
-      e <- s$expr
-      while (is.call(e) && length(e) == 2L && identical(e[[1]], as.name("("))) e <- e[[2]]
+      e <- rl_unwrap_parens(s$expr)
       if (rlang::is_symbol(e)) {
         return(list(kind = 1L, col = rlang::as_string(e)))
       }
@@ -1108,22 +1261,25 @@ rl_prep_nb_cross <- function(step, state) {
   has_dist <- any(c(".dist", ".dx", ".dy") %in% names)
   if (has_dist && (is.null(sp) || !".x" %in% cols)) return(NULL)
   if (".dy" %in% names && (length(sp$dims) < 2L || !".y" %in% cols)) return(NULL)
-  rad_scalar <- !is.null(sh$db) &&
+  use_key <- !is.null(sh$db$key) && all(unlist(sh$db$key) %in% cols)
+  use_side <- !is.null(sh$db$side_col) && sh$db$side_col %in% cols
+  rad_scalar <- !is.null(sh$db$rad_cp) &&
     !any(sh$db$rad_cp$syms %in% cols) && !any(startsWith(sh$db$rad_cp$syms, "own_"))
   use_band <- rad_scalar && !is.null(sh$db$band_col) && sh$db$band_col %in% cols
   use_bucket <- use_band || (rad_scalar && is.null(sh$db$band_col) && (".dist" %in% names))
-  use_cand_rest <- use_bucket && !is.null(sh$db$cand_rest_expr)
+  narrows <- use_bucket || use_key || use_side
+  use_cand_rest <- narrows && !is.null(sh$db$cand_rest_expr)
   exprs <- sh$exprs
   comp <- sh$comp
   if (use_bucket) {
     exprs <- c(exprs, list(sh$db$rad_expr))
     comp <- c(comp, list(sh$db$rad_cp))
     names <- unique(c(names, sh$db$rad_cp$syms))
-    if (use_cand_rest) {
-      exprs <- c(exprs, list(sh$db$cand_rest_expr))
-      comp <- c(comp, list(sh$db$cand_rest_cp))
-      names <- unique(c(names, sh$db$cand_rest_cp$syms))
-    }
+  }
+  if (use_cand_rest) {
+    exprs <- c(exprs, list(sh$db$cand_rest_expr))
+    comp <- c(comp, list(sh$db$cand_rest_cp))
+    names <- unique(c(names, sh$db$cand_rest_cp$syms))
   }
   own <- startsWith(names, "own_") & sub("^own_", "", names) %in% cols
   src <- ifelse(names %in% cols | own | names %in% c(".dist", ".dx", ".dy"), 1L,
@@ -1133,12 +1289,9 @@ rl_prep_nb_cross <- function(step, state) {
   post_add <- vapply(sh$shapes, function(s) s$post_add %||% NA_real_, 0)
   heads <- unique(c(unlist(lapply(comp, `[[`, "heads")),
                     if (any(!is.na(post_add))) c("+", "-")))
-  if (!rx_heads_ok(heads, abm_eval_env(step$within, state$globals))) return(NULL)
-  o <- order(src)
-  names <- names[o]
-  src <- src[o]
-  prog <- rx_new_program(exprs, names, rep(-1L, length(exprs)),
-                         lapply(comp, function(cp) rx_bind(cp$ir, names)))
+  if (!rx_heads_ok(heads, abm_eval_env(step$within, state$globals)) ||
+      !rx_rng_heads_ok(heads)) return(NULL)
+  pe <- rl_prog_entry(exprs, comp, names, src, targets = targets)
   dims <- if (!is.null(sp)) as.double(sp$dims) else double()
   torus <- if (!is.null(sp)) as.logical(rep_len(sp$torus %||% FALSE, length(dims))) else logical()
   shift <- if (!is.null(sp) && (identical(sp$type, "grid") || identical(sp$type, "line"))) 1 else 0
@@ -1151,12 +1304,10 @@ rl_prep_nb_cross <- function(step, state) {
     if (fused_ops[[k]] > 0L) sh$fused[[k]]$col else ""
   }, "")
   rl_scope_bind(list(kind = 14L, scope_match = FALSE, nb_default = step$default,
-       groups = list(list(name = "", prog = prog$.ptr, cols = names[src == 1L],
-                          globs = names[src == 2L], targets = vapply(step$rules, `[[`, "", "target"),
-                          scope = names[src == 3L], ew = FALSE)),
+       groups = list(pe$entry),
        cross = list(fns = vapply(sh$shapes, `[[`, "", "fn"),
                     narm = vapply(sh$shapes, function(s) isTRUE(s$narm), NA),
-                    post_add = vapply(sh$shapes, function(s) s$post_add %||% NA_real_, 0),
+                    post_add = post_add,
                     cand_only = sh$cand_only,
                     rules_need_dist = sh$rules_need_dist,
                     fused_ops = fused_ops,
@@ -1164,10 +1315,14 @@ rl_prep_nb_cross <- function(step, state) {
                     has_dist = has_dist, dims = dims, torus = torus, shift = shift,
                     dist_bucket = use_bucket,
                     band_col = if (use_band) sh$db$band_col else "",
+                    key_focal = if (use_key) sh$db$key$focal else "",
+                    key_cand = if (use_key) sh$db$key$cand else "",
+                    side_col = if (use_side) sh$db$side_col else "",
+                    side_op = if (use_side) sh$db$side_op else 0L,
                     dist_strict = if (use_bucket) sh$db$strict else FALSE,
-                    dist_excl_self = if (use_bucket) sh$db$excl_self else FALSE,
+                    dist_excl_self = if (narrows) sh$db$excl_self else FALSE,
                     dist_cand_rest = use_cand_rest,
-                    dist_has_rest = if (use_bucket) sh$db$has_rest else FALSE)),
+                    dist_has_rest = if (narrows) sh$db$has_rest else FALSE)),
     if (any(src == 3L)) list(env))
 }
 
@@ -1252,15 +1407,9 @@ rl_prep_nb_where <- function(step, state) {
   if (!rx_heads_ok(unique(unlist(lapply(comp, `[[`, "heads"))),
                    abm_eval_env(step$rules[[1]]$quo, state$globals))) return(NULL)
   if (!length(args)) return(NULL)
-  o <- order(src)
-  names <- names[o]
-  src <- src[o]
-  prog <- rx_new_program(lapply(args, `[[`, "arg"), names, rep(-1L, length(args)),
-                         lapply(comp, function(cp) rx_bind(cp$ir, names)))
+  pe <- rl_prog_entry(lapply(args, `[[`, "arg"), comp, names, src, targets = targets)
   rl_scope_bind(list(kind = 6L, scope_match = FALSE, nb_default = step$default,
-       groups = list(list(name = "", prog = prog$.ptr, cols = names[src == 1L],
-                          globs = names[src == 2L], targets = vapply(step$rules, `[[`, "", "target"),
-                          scope = names[src == 3L], ew = FALSE)),
+       groups = list(pe$entry),
        nbw = list(on = lat$on, dir = dir, lattice = lat,
                   fns = vapply(rules, `[[`, "", "fn"))),
     if (any(src == 3L)) list(env))
@@ -1284,16 +1433,8 @@ rl_nb_program <- function(step, state) {
   if (!rx_heads_ok(heads, env)) return(NULL)
   src <- rx_sources(names, cols, state$globals, envs[[1]])
   if (is.null(src)) return(NULL)
-  o <- order(src)
-  names <- names[o]
-  src <- src[o]
-  args <- lapply(shapes, `[[`, "arg")
-  prog <- rx_new_program(args, names, rep(-1L, length(args)),
-                         lapply(comp, function(cp) rx_bind(cp$ir, names)))
-  prog_g <- list(name = "", prog = prog$.ptr, cols = names[src == 1L],
-                 globs = names[src == 2L], targets = character(), scope = names[src == 3L],
-                 ew = FALSE)
-  list(prog_g = prog_g, envs = envs)
+  pe <- rl_prog_entry(lapply(shapes, `[[`, "arg"), comp, names, src)
+  list(prog_g = pe$entry, envs = envs)
 }
 
 # FR5: `abm_match()` natively for `pair = "random"`, `"one_of"` (no `weight`,
@@ -1304,7 +1445,7 @@ rl_match_shape <- function(step) {
   if (!is.null(step$steps)) return(NULL)
   if (!step$pair %in% c("random", "one_of", "opposite_group", "network", "nearest")) return(NULL)
   has_weight <- !is.null(step$weight)
-  if (has_weight && (step$pair != "one_of" || mentions_pair(step$weight))) return(NULL)
+  if (has_weight && step$pair != "one_of") return(NULL)
   has_cost <- !is.null(step$cost)
   if (has_cost && step$pair != "nearest") return(NULL)
   # `nearest` on 1..k coordinates (or continuous `.x`/`.y`) or compiled `cost =`
@@ -1348,17 +1489,25 @@ rl_match_shape <- function(step) {
   }
   among_pair_cp <- NULL
   among_eq_col <- NULL
-  if (!is.null(step$among) && mentions_pair(step$among)) {
-    if (step$pair != "one_of" || has_weight || !is.null(step$role)) return(NULL)
+  pair_weight_cp <- NULL
+  if (has_weight && (mentions_pair(step$weight) || mentions_pair(step$among))) {
+    # weighed pair by pair, with `among` in the same program (none: everybody)
+    if (!is.null(step$role) || !is.null(step$dot_by)) return(NULL)
+    exprs <- list(if (is.null(step$among)) TRUE else rlang::quo_get_expr(step$among),
+                  rlang::quo_get_expr(step$weight))
+    if (!all(vapply(exprs, is_match_ew, NA)) || !is.null(step$among) &&
+        !identical(rlang::quo_get_env(step$among), rlang::quo_get_env(step$weight))) return(NULL)
+    cps <- lapply(exprs, rx_compile_memo)
+    if (any(vapply(cps, is_rx_no, NA))) return(NULL)
+    among_pair_cp <- cps[[1]]
+    pair_weight_cp <- cps[[2]]
+    has_weight <- FALSE
+  } else if (!is.null(step$among) && mentions_pair(step$among)) {
+    if (step$pair != "one_of" || !is.null(step$role)) return(NULL)
     ae <- rlang::quo_get_expr(step$among)
     # Recognise `col == own_col` optionally AND-ed with `.id != own_.id` for O(N) bucketing
     eq_parts <- and_conjuncts(ae)
-    is_neq_id <- function(p) {
-      is.call(p) && length(p) == 3L && identical(p[[1]], as.name("!=")) &&
-        ((identical(p[[2]], as.name(".id")) && identical(p[[3]], as.name("own_.id"))) ||
-         (identical(p[[2]], as.name("own_.id")) && identical(p[[3]], as.name(".id"))))
-    }
-    eq_rest <- eq_parts[!vapply(eq_parts, is_neq_id, NA)]
+    eq_rest <- eq_parts[!vapply(eq_parts, rl_is_excl_self, NA)]
     if (length(eq_rest) == 1L && is.call(eq_rest[[1]]) && length(eq_rest[[1]]) == 3L &&
         identical(eq_rest[[1]][[1]], as.name("==")) &&
         is.symbol(eq_rest[[1]][[2]]) && is.symbol(eq_rest[[1]][[3]])) {
@@ -1368,8 +1517,10 @@ rl_match_shape <- function(step) {
       else if (a == paste0("own_", b)) among_eq_col <- b
     }
     if (is.null(among_eq_col)) {
+      # (an aggregate folds every chooser's pairs at once: R)
+      if (!is_match_ew(ae)) return(NULL)
       cp <- rx_compile_memo(ae)
-      if (is_rx_no(cp) || any(c(rx_draw_heads, "n") %in% cp$heads)) return(NULL)
+      if (is_rx_no(cp)) return(NULL)
       among_pair_cp <- cp
     }
   }
@@ -1391,7 +1542,7 @@ rl_match_shape <- function(step) {
   if (length(envs) > 1L && !all(vapply(envs, identical, NA, envs[[1]]))) return(NULL)
   list(by = by %||% among_eq_col, dot_by = dot_by, conds = conds, comp = comp, cost_cp = cost_cp,
        among_pair_cp = among_pair_cp, among_eq_col = among_eq_col,
-       has_weight = has_weight,
+       pair_weight_cp = pair_weight_cp, has_weight = has_weight,
        roles = if (!is.null(roles)) names(roles))
 }
 # Subset of `gnames` (preserving order) where elementwise `.group` filter `e` can hold
@@ -1431,9 +1582,7 @@ possible_groups <- function(e, gnames) {
 }
 
 simplify_group_elig <- function(expr, grp_name) {
-  while (is.call(expr) && length(expr) == 2L && identical(expr[[1]], as.name("("))) {
-    expr <- expr[[2]]
-  }
+  expr <- rl_unwrap_parens(expr)
   if (is.symbol(expr)) {
     if (identical(as.character(expr), ".group")) return(grp_name)
     return(expr)
@@ -1457,10 +1606,7 @@ simplify_group_elig <- function(expr, grp_name) {
   }
   if (op == "%in%" && length(expr) == 3L) {
     a <- simplify_group_elig(expr[[2]], grp_name)
-    rhs <- expr[[3]]
-    while (is.call(rhs) && length(rhs) == 2L && identical(rhs[[1]], as.name("("))) {
-      rhs <- rhs[[2]]
-    }
+    rhs <- rl_unwrap_parens(expr[[3]])
     vals <- if (is.character(rhs)) {
       rhs
     } else if (is.call(rhs) && identical(rhs[[1]], as.name("c")) &&
@@ -1518,7 +1664,7 @@ rx_pure_no_warn <- function(e) {
 }
 
 rx_is_bool_expr <- function(e, g) {
-  while (is.call(e) && length(e) == 2L && identical(e[[1L]], as.name("("))) e <- e[[2L]]
+  e <- rl_unwrap_parens(e)
   if (is.logical(e) && length(e) == 1L) return(TRUE)
   if (is.symbol(e)) {
     nm <- as.character(e)
@@ -1530,16 +1676,15 @@ rx_is_bool_expr <- function(e, g) {
 }
 
 is_not_na_partner <- function(e) {
-  while (is.call(e) && length(e) == 2L && identical(e[[1L]], as.name("("))) e <- e[[2L]]
+  e <- rl_unwrap_parens(e)
   if (!is.call(e) || length(e) != 2L || !identical(e[[1L]], as.name("!"))) return(FALSE)
-  a <- e[[2L]]
-  while (is.call(a) && length(a) == 2L && identical(a[[1L]], as.name("("))) a <- a[[2L]]
+  a <- rl_unwrap_parens(e[[2L]])
   is.call(a) && length(a) == 2L && identical(a[[1L]], as.name("is.na")) &&
     identical(a[[2L]], as.name(".partner"))
 }
 
 rx_conjuncts <- function(e) {
-  while (is.call(e) && length(e) == 2L && identical(e[[1L]], as.name("("))) e <- e[[2L]]
+  e <- rl_unwrap_parens(e)
   if (is.call(e) && length(e) == 3L && identical(e[[1L]], as.name("&"))) {
     return(c(rx_conjuncts(e[[2L]]), rx_conjuncts(e[[3L]])))
   }
@@ -1576,14 +1721,12 @@ rx_when_safe <- function(when_quo, cp_w, g, globals, mnames, rel_names) {
 }
 
 rx_unif_cmp_n <- function(expr, cols, globals, env, mnames) {
-  while (is.call(expr) && length(expr) == 2L && identical(expr[[1L]], as.name("("))) {
-    expr <- expr[[2L]]
-  }
+  expr <- rl_unwrap_parens(expr)
   if (!is.call(expr) || length(expr) != 3L || !is.symbol(expr[[1L]])) return(NULL)
   op <- as.character(expr[[1L]])
   if (!op %in% c("<", "<=", ">", ">=")) return(NULL)
   is_runif_n <- function(x) {
-    while (is.call(x) && length(x) == 2L && identical(x[[1L]], as.name("("))) x <- x[[2L]]
+    x <- rl_unwrap_parens(x)
     is.call(x) && length(x) == 2L && is.null(names(x)) &&
       identical(x[[1L]], as.name("runif")) &&
       is.call(x[[2L]]) && length(x[[2L]]) == 1L && identical(x[[2L]][[1L]], as.name("n"))
@@ -1591,9 +1734,7 @@ rx_unif_cmp_n <- function(expr, cols, globals, env, mnames) {
   rhs <- if (is_runif_n(expr[[2L]])) expr[[3L]]
          else if (is_runif_n(expr[[3L]])) expr[[2L]]
          else return(NULL)
-  while (is.call(rhs) && length(rhs) == 2L && identical(rhs[[1L]], as.name("("))) {
-    rhs <- rhs[[2L]]
-  }
+  rhs <- rl_unwrap_parens(rhs)
   if (is.call(rhs) && length(rhs) == 2L && is.symbol(rhs[[1L]]) &&
       as.character(rhs[[1L]]) %in% c("+", "-") &&
       is.numeric(rhs[[2L]]) && length(rhs[[2L]]) == 1L) {
@@ -1684,16 +1825,114 @@ is_match_ew <- function(e) {
       return(all(vapply(as.list(e)[-1L], is_match_ew, NA)))
     }
     if (fn == "%in%" && length(e) == 3L) {
-      rhs <- e[[3L]]
-      while (is.call(rhs) && length(rhs) == 2L && identical(rhs[[1L]], as.name("("))) {
-        rhs <- rhs[[2L]]
-      }
+      rhs <- rl_unwrap_parens(e[[3L]])
       rhs_ok <- is.atomic(rhs) || (is.call(rhs) && identical(rhs[[1L]], quote(c)) &&
         all(vapply(as.list(rhs)[-1L], is.atomic, NA)))
       return(rhs_ok && is_match_ew(e[[2L]]))
     }
   }
   is_elementwise(e)
+}
+
+# What narrows the candidates of a pairwise `among` before it is evaluated: its
+# conjuncts `<col> == <own>`, `<col> < <own>` (and `<=`, `>`, `>=`,
+# `abs(<col> - <own>) < <own>`, all on one column), where `<own>` reads the chooser
+# and single values only, and those on the candidate alone. Rule numbers count from
+# 0 within `exprs`; `NULL` where nothing narrows.
+rl_among_index <- function(e, cols, rel_names) {
+  exprs <- list()
+  comp <- list()
+  add <- function(x) {
+    exprs[[length(exprs) + 1L]] <<- x
+    comp[[length(comp) + 1L]] <<- rx_compile_memo(x)
+    length(exprs) - 1L
+  }
+  side <- function(x, own) {
+    if (!is_elementwise(x)) return(FALSE)
+    cp <- rx_compile_memo(x)
+    !is_rx_no(cp) && !any(cp$syms %in% c(rel_names, ".of", ".dist", ".dx", ".dy")) &&
+      !(if (own) any(cp$syms %in% cols) else any(startsWith(cp$syms, "own_")))
+  }
+  is_col <- function(x) is.symbol(x) && as.character(x) %in% cols
+  flip <- c("<" = ">", "<=" = ">=", ">" = "<", ">=" = "<=", "==" = "==")
+  # `list(op, col, a, b)` of one comparison, or `NULL`
+  read <- function(p) {
+    if (!is.call(p) || length(p) != 3L || !is.symbol(p[[1]])) return(NULL)
+    op <- as.character(p[[1]])
+    if (!op %in% names(flip)) return(NULL)
+    l <- rl_unwrap_parens(p[[2]])
+    r <- rl_unwrap_parens(p[[3]])
+    for (turn in 1:2) {
+      if (is_col(l) && side(r, TRUE)) return(list(op = op, col = as.character(l), a = r, b = r))
+      if (op %in% c("<", "<=") && rlang::is_call(l, "abs", n = 1L) && side(r, TRUE)) {
+        d <- rl_unwrap_parens(l[[2]])
+        if (rlang::is_call(d, "-", n = 2L)) {
+          x <- rl_unwrap_parens(d[[2]])
+          y <- rl_unwrap_parens(d[[3]])
+          if (is_col(y)) { z <- x; x <- y; y <- z }
+          if (is_col(x) && side(y, TRUE)) {
+            return(list(op = paste0("abs", op), col = as.character(x), a = y, b = r))
+          }
+        }
+      }
+      z <- l; l <- r; r <- z
+      op <- flip[[op]]
+    }
+    NULL
+  }
+  ix <- list(eq_col = "", eq_rule = integer(), col = "", op = integer(), r1 = integer(),
+             r2 = integer(), mask = integer(), rest = FALSE)
+  alone <- list()
+  for (p in conjuncts(e)) {
+    if (rl_is_excl_self(p)) next
+    if (side(p, FALSE)) {
+      alone <- c(alone, list(p))
+      next
+    }
+    x <- read(p)
+    if (is.null(x)) {
+      ix$rest <- TRUE
+    } else if (x$op == "==" && !nzchar(ix$eq_col)) {
+      ix$eq_col <- x$col
+      ix$eq_rule <- add(x$a)
+    } else if (x$op != "==" && ix$col %in% c("", x$col)) {
+      ix$col <- x$col
+      ix$op <- c(ix$op, match(x$op, c("<", "<=", ">", ">=", "abs<", "abs<=")))
+      ix$r1 <- c(ix$r1, add(x$a))
+      ix$r2 <- c(ix$r2, add(x$b))
+    } else {
+      ix$rest <- TRUE
+    }
+  }
+  if (length(alone)) ix$mask <- add(Reduce(function(a, b) call("&", a, b), alone))
+  if (!length(exprs) || any(vapply(comp, is_rx_no, NA))) return(NULL)
+  c(ix, list(exprs = exprs, comp = comp))
+}
+
+# A `cost =` that is a distance: `abs(<col> - own_<col>)` or `(<col> - own_<col>)^2`,
+# added up over columns, `sqrt()` around it or not; `NULL` for any other
+rl_cost_terms <- function(e) {
+  e <- rl_unwrap_parens(e)
+  root <- rlang::is_call(e, "sqrt", n = 1L) && is.null(names(e))
+  if (root) e <- rl_unwrap_parens(e[[2]])
+  cols <- character()
+  sq <- logical()
+  repeat {
+    more <- rlang::is_call(e, "+", n = 2L)
+    term <- rl_unwrap_parens(if (more) e[[3]] else e)
+    power <- rlang::is_call(term, "^", n = 2L) && identical(term[[3]], 2)
+    if (!power && !rlang::is_call(term, "abs", n = 1L)) return(NULL)
+    d <- rl_unwrap_parens(term[[2]])
+    if (!rlang::is_call(d, "-", n = 2L) || !is.symbol(d[[2]]) || !is.symbol(d[[3]])) return(NULL)
+    ab <- c(as.character(d[[2]]), as.character(d[[3]]))
+    ab <- ab[order(startsWith(ab, "own_"))]
+    if (ab[[2]] != paste0("own_", ab[[1]])) return(NULL)
+    cols <- c(ab[[1]], cols)
+    sq <- c(power, sq)
+    if (!more) break
+    e <- rl_unwrap_parens(e[[2]])
+  }
+  list(cols = cols, sq = sq, root = root)
 }
 
 rl_match_ok <- function(step) !is.null(rl_match_shape(step))
@@ -1751,16 +1990,8 @@ rl_prep_match <- function(step, state) {
     if (!rx_rng_heads_ok(heads)) return(NULL)
     src <- ifelse(names %in% cols, 1L, ifelse(names %in% names(state$globals) | names == ".tick", 2L, 3L))
     for (nm in names[src == 3L]) if (!exists(nm, envir = env)) return(NULL)
-    o <- order(src)
-    names <- names[o]
-    src <- src[o]
-    exprs <- lapply(conds, rlang::quo_get_expr)
-    prog <- rx_new_program(exprs, names, rep(-1L, length(exprs)),
-                           lapply(comp, function(cp) rx_bind(cp$ir, names)))
-    prog_g$prog <- prog$.ptr
-    prog_g$cols <- names[src == 1L]
-    prog_g$globs <- names[src == 2L]
-    prog_g$scope <- names[src == 3L]
+    pe <- rl_prog_entry(lapply(conds, rlang::quo_get_expr), comp, names, src)
+    prog_g <- pe$entry
     if (any(src == 3L)) envs <- list(env)
   }
   groups <- list(prog_g)
@@ -1771,7 +2002,10 @@ rl_prep_match <- function(step, state) {
   torus <- if (!is.null(sp)) as.logical(rep_len(sp$torus %||% FALSE, length(dims))) else logical()
   cost_rel <- NULL
   pair_prog_cp <- sh$cost_cp %||% sh$among_pair_cp
-  pair_prog_quo <- if (!is.null(sh$cost_cp)) step$cost else if (!is.null(sh$among_pair_cp)) step$among
+  pair_prog_quo <- if (!is.null(sh$cost_cp)) step$cost else if (!is.null(sh$among_pair_cp)) {
+    step$among %||% rlang::quo_set_expr(step$weight, TRUE)
+  }
+  among_ix <- NULL
   among_dist <- FALSE
   among_dist_strict <- FALSE
   among_dist_only <- FALSE
@@ -1795,11 +2029,24 @@ rl_prep_match <- function(step, state) {
           rcp <- cand_rcp
           among_dist <- TRUE
           among_dist_strict <- isTRUE(db$strict)
-          among_dist_only <- length(db$rest) == 0L
+          among_dist_only <- length(db$rest) == 0L && is.null(sh$pair_weight_cp)
         }
       }
     }
-    csyms <- unique(c(cp$syms, if (!is.null(rcp)) rcp$syms))
+    more <- list(sh$pair_weight_cp)
+    if (!is.null(sh$pair_weight_cp) &&
+        !rx_heads_ok(sh$pair_weight_cp$heads, abm_eval_env(step$weight, state$globals, n = 1L))) {
+      return(NULL)
+    }
+    if (is.null(sh$cost_cp) && !among_dist) {
+      among_ix <- rl_among_index(rlang::quo_get_expr(pair_prog_quo), cols, rel_names)
+      if (!is.null(among_ix)) {
+        more <- c(more, among_ix$comp)
+        if (!rx_heads_ok(unique(unlist(lapply(among_ix$comp, `[[`, "heads"))),
+                         abm_eval_env(pair_prog_quo, state$globals, n = 1L))) return(NULL)
+      }
+    }
+    csyms <- unique(c(cp$syms, if (!is.null(rcp)) rcp$syms, unlist(lapply(more, `[[`, "syms"))))
     csrc <- integer(length(csyms))
     vkind <- integer(length(csyms))
     vcol <- character(length(csyms))
@@ -1827,30 +2074,26 @@ rl_prep_match <- function(step, state) {
       }
     }
     if (length(cost_rel_syms)) {
-      hits <- lapply(cost_rel_syms, resolve_relation_name, relations = state$relations)
-      cost_rel <- list(
-        names = cost_rel_syms,
-        rel   = vapply(hits, `[[`, "", "rel"),
-        col   = vapply(hits, function(h) h$col %||% "", ""),
-        back  = vapply(hits, function(h) isTRUE(h$back), NA)
-      )
+      cost_rel <- rl_build_rel_spec(cost_rel_syms, state$relations)
     }
-    o <- order(csrc)
-    csyms <- csyms[o]; csrc <- csrc[o]; vkind <- vkind[o]; vcol <- vcol[o]
-    if (!is.null(rcp)) {
-      cprog <- rx_new_program(
-        list(rlang::quo_get_expr(pair_prog_quo), db$radius_expr), csyms, c(-1L, -1L),
-        list(rx_bind(cp$ir, csyms), rx_bind(rcp$ir, csyms))
-      )
-    } else {
-      cprog <- rx_new_program(list(rlang::quo_get_expr(pair_prog_quo)), csyms, -1L,
-                              list(rx_bind(cp$ir, csyms)))
+    # (rule 0 the condition or cost, 1 the radius, then the weight and the index's)
+    cexprs <- c(list(rlang::quo_get_expr(pair_prog_quo)), if (!is.null(rcp)) list(db$radius_expr))
+    ccomp <- c(list(cp), if (!is.null(rcp)) list(rcp))
+    pair_weight <- if (!is.null(sh$pair_weight_cp)) {
+      cexprs <- c(cexprs, list(rlang::quo_get_expr(step$weight)))
+      ccomp <- c(ccomp, list(sh$pair_weight_cp))
+      length(ccomp) - 1L
     }
+    if (!is.null(among_ix)) {
+      for (k in c("eq_rule", "r1", "r2", "mask")) among_ix[[k]] <- among_ix[[k]] + length(ccomp)
+      cexprs <- c(cexprs, among_ix$exprs)
+      ccomp <- c(ccomp, among_ix$comp)
+      among_ix$exprs <- among_ix$comp <- NULL
+    }
+    pe <- rl_prog_entry(cexprs, ccomp, csyms, csrc, cols = vcol)
     if (any(csrc == 3L)) envs <- c(envs, list(cenv))
-    groups[[2L]] <- list(name = "", prog = cprog$.ptr, cols = vcol[csrc == 1L],
-                         globs = csyms[csrc == 2L], targets = character(),
-                         scope = csyms[csrc == 3L], ew = FALSE, mcols = character(),
-                         wslot = as.integer(vkind[csrc == 1L]))
+    groups[[2L]] <- c(pe$entry, list(mcols = character(),
+                                     wslot = as.integer(vkind[pe$o][pe$src == 1L])))
     pair_code <- if (!is.null(sh$cost_cp)) 6L else 7L
   }
   prune_groups <- FALSE
@@ -1942,9 +2185,14 @@ rl_prep_match <- function(step, state) {
                                among_dist = among_dist,
                                among_dist_strict = among_dist_strict,
                                among_dist_only = among_dist_only,
+                               among_ix = among_ix,
+                               pair_weight = if (!is.null(sh$pair_weight_cp)) pair_weight,
                                among_rel = among_rel,
                                among_back = among_back,
                                cost_rel = cost_rel,
+                               cost_terms = if (!is.null(sh$cost_cp)) {
+                                 rl_cost_terms(rlang::quo_get_expr(step$cost))
+                               },
                                cost_ew = !is.null(sh$cost_cp) &&
                                  is_elementwise(rlang::quo_get_expr(step$cost), nb_fast_fns),
                                has_weight = isTRUE(sh$has_weight),
@@ -1957,11 +2205,6 @@ rl_prep_match <- function(step, state) {
 
 # FR6: `abm_death(when =)` natively: the condition compiled per group it applies
 # to ([condition_routes()]), reading the standing match's columns as a rule does
-rl_death_step <- function(step) {
-  structure(list(rules = list(list(target = ".dead", quo = step$when)), by = NULL,
-                 plan = new.env(parent = emptyenv()), fake = TRUE),
-            class = c("abm_rules", "abm_step"))
-}
 rl_death_ok <- function(step) {
   !is_rx_no(rx_compile_memo(rlang::quo_get_expr(step$when)))
 }
@@ -1971,16 +2214,10 @@ rl_prep_death <- function(step, state) {
   if (length(rel_names) && any(all.vars(rlang::quo_get_expr(step$when)) %in% rel_names)) {
     return(NULL)
   }
-  fake <- planned(step, "rx_death_step", rl_death_step(step))
-  mnames <- if (planned(step, "uses_match", reads_match(list(step$when))) ||
-                length(planned(step, "cvars", cell_vars(list(step$when)))) > 0L) {
-    rx_match_names(fake) %||% return(NULL)
-  } else character()
-  pcols <- sub("^partner_", "", mnames[startsWith(mnames, "partner_")])
-  if (!all(pcols %in% model_columns(state$groups))) return(NULL)
-  ccols <- sub("^cell_", "", mnames[startsWith(mnames, "cell_")])
-  if (length(ccols) && (is.null(state$lattice$on) ||
-      !all(ccols %in% names(state$groups[[state$lattice$on]])))) return(NULL)
+  fake <- planned(step, "rx_death_step",
+                  rl_fake_rules(list(list(target = ".dead", quo = step$when))))
+  mnames <- rl_aux_names(step, state, list(step$when), fake = fake)
+  if (is.null(mnames)) return(NULL)
   applies <- condition_routes(step, state)
   wired_on <- if (!is.null(state$lattice) && !is.null(state$lattice$on)) state$lattice$on else ""
   when_expr <- rlang::quo_get_expr(step$when)
@@ -2054,17 +2291,10 @@ rl_prep_birth <- function(step, state) {
                   use.names = FALSE)
     if (any(c(btg, bsy) %in% rel_names)) return(NULL)
   }
-  mnames <- if (planned(step, "uses_match", reads_match(quos)) ||
-                length(planned(step, "cvars", cell_vars(quos))) > 0L) {
-    rx_match_names(rl_fake_rules(lapply(Filter(Negate(is.null), quos), function(q) {
-      list(target = ".x", quo = q)
-    }))) %||% return(NULL)
-  } else character()
-  pcols <- sub("^partner_", "", mnames[startsWith(mnames, "partner_")])
-  if (!all(pcols %in% model_columns(state$groups))) return(NULL)
-  ccols <- sub("^cell_", "", mnames[startsWith(mnames, "cell_")])
-  if (length(ccols) && (is.null(state$lattice$on) ||
-      !all(ccols %in% names(state$groups[[state$lattice$on]])))) return(NULL)
+  mnames <- rl_aux_names(step, state, quos, fake = rl_fake_rules(lapply(Filter(Negate(is.null), quos), function(q) {
+    list(target = ".x", quo = q)
+  })))
+  if (is.null(mnames)) return(NULL)
   wired_on <- if (!is.null(state$lattice)) state$lattice$on else NULL
   target_group <- ""
   if (is.null(step$when)) {
@@ -2180,6 +2410,16 @@ rl_prep_move <- function(step, state) {
                           range = 1L, axes = FALSE, grad = 0L, on = "",
                           has_when = FALSE, has_range = FALSE)))
   }
+  prep_move_when <- function(who, mnames = character()) {
+    wfake <- planned(step, "rx_move_when",
+                     rl_fake_rules(list(list(target = ".when", quo = step$when))))
+    pw <- rx_program(wfake, 1L, model_columns(state$groups[who]), state$globals, match_names = mnames)
+    if (is_rx_no(pw)) return(NULL)
+    list(env = if (length(pw$scope)) list(pw$env) else list(),
+         entry = list(name = "", part = "when", prog = pw$prog$.ptr,
+                      cols = pw$cols, globs = pw$globs, targets = character(),
+                      scope = pw$scope, ew = FALSE, mcols = pw$mcols))
+  }
   if (step$mode %in% c("offset", "forward")) {
     sp <- state$space
     if (is.null(sp) || !identical(sp$type, "continuous")) return(NULL)
@@ -2200,16 +2440,10 @@ rl_prep_move <- function(step, state) {
     envs <- list()
     if (!is.null(step$when)) {
       if (length(cell_vars(list(step$when))) > 0L) return(NULL)
-      wfake <- planned(step, "rx_move_when",
-                       rl_fake_rules(list(list(target = ".when", quo = step$when))))
-      wcols <- model_columns(state$groups[who])
-      pw <- rx_program(wfake, 1L, wcols, state$globals)
-      if (is_rx_no(pw)) return(NULL)
-      if (length(pw$scope)) envs <- c(envs, list(pw$env))
-      groups[[length(groups) + 1L]] <- list(name = "", part = "when", prog = pw$prog$.ptr,
-                                            cols = pw$cols, globs = pw$globs,
-                                            targets = character(), scope = pw$scope,
-                                            ew = FALSE, mcols = character())
+      mw <- prep_move_when(who)
+      if (is.null(mw)) return(NULL)
+      envs <- c(envs, mw$env)
+      groups[[length(groups) + 1L]] <- mw$entry
     }
     mfake <- planned(step, "rx_move_cont", rl_fake_rules(lapply(step$move_args, function(q) {
       list(target = ".d", quo = q)
@@ -2257,16 +2491,10 @@ rl_prep_move <- function(step, state) {
     paste0("cell_", ccols)
   } else character()
   if (!is.null(step$when)) {
-    wfake <- planned(step, "rx_move_when",
-                     rl_fake_rules(list(list(target = ".when", quo = step$when))))
-    wcols <- model_columns(state$groups[who])
-    pw <- rx_program(wfake, 1L, wcols, state$globals, match_names = mnames)
-    if (is_rx_no(pw)) return(NULL)
-    if (length(pw$scope)) envs <- c(envs, list(pw$env))
-    groups[[length(groups) + 1L]] <- list(name = "", part = "when", prog = pw$prog$.ptr,
-                                          cols = pw$cols, globs = pw$globs,
-                                          targets = character(), scope = pw$scope,
-                                          ew = FALSE, mcols = pw$mcols)
+    mw <- prep_move_when(who, mnames)
+    if (is.null(mw)) return(NULL)
+    envs <- c(envs, mw$env)
+    groups[[length(groups) + 1L]] <- mw$entry
   }
   if (!is.null(step$range_quo)) {
     rfake <- planned(step, "rx_move_range",
@@ -2333,17 +2561,11 @@ rl_prep_move <- function(step, state) {
           return(NULL)
         }
       }
-      o <- order(src)
-      syms <- syms[o]; src <- src[o]; col_nm <- col_nm[o]; vkind <- vkind[o]
-      exprs <- list(rlang::quo_get_expr(step$expr))
-      prog <- rx_new_program(exprs, syms, -1L, list(rx_bind(cp$ir, syms)))
+      pe <- rl_prog_entry(list(rlang::quo_get_expr(step$expr)), list(cp), syms, src,
+                          cols = col_nm, name = nm)
       if (any(src == 3L)) envs <- c(envs, list(env))
-      groups[[length(groups) + 1L]] <- list(name = nm, prog = prog$.ptr,
-                                            cols = col_nm[src == 1L],
-                                            globs = syms[src == 2L], targets = character(),
-                                            scope = syms[src == 3L], ew = FALSE,
-                                            mcols = character(),
-                                            wslot = as.integer(vkind[src == 1L]))
+      groups[[length(groups) + 1L]] <- c(pe$entry, list(mcols = character(),
+                                                        wslot = as.integer(vkind[pe$o][pe$src == 1L])))
     }
   }
   mode_code <- if (step$mode %in% c("random_empty", "random_cell")) 2L
@@ -2400,73 +2622,44 @@ rl_link_ok <- function(step) {
 }
 rl_prep_link <- function(step, state) {
   if (!planned(step, "rx_link", rl_link_ok(step))) return(FALSE)
-  if (is.null(step$via)) {
-    if (mentions_relation(step$when, state$relations)) return(NULL)
-    groups <- list()
-    envs <- list()
-    if (!is.null(step$when)) {
-      fake <- planned(step, "rx_link_fake",
-                      rl_fake_rules(list(list(target = ".keep", quo = step$when))))
-      mnames <- if (planned(step, "uses_match", reads_match(list(step$when))) ||
-                    length(planned(step, "cvars", cell_vars(list(step$when)))) > 0L) {
-        rx_match_names(fake) %||% return(NULL)
-      } else character()
-      cols <- model_columns(state$groups)
-      pcols <- sub("^partner_", "", mnames[startsWith(mnames, "partner_")])
-      if (!all(pcols %in% cols)) return(NULL)
-      ccols <- sub("^cell_", "", mnames[startsWith(mnames, "cell_")])
-      if (length(ccols) && (is.null(state$lattice$on) ||
-          !all(ccols %in% names(state$groups[[state$lattice$on]])))) return(NULL)
-      p <- rx_program(fake, 1L, cols, state$globals, match_names = mnames)
-      if (is_rx_no(p)) return(NULL)
-      if (length(p$scope)) envs <- list(p$env)
-      groups <- list(list(name = "", prog = p$prog$.ptr, cols = p$cols, globs = p$globs,
-                          targets = character(), scope = p$scope, ew = FALSE, mcols = p$mcols))
-    }
-    return(rl_scope_bind(list(kind = 18L, scope_match = FALSE, groups = groups,
-         link = list(drop = isTRUE(step$drop), when = !is.null(step$when),
-                     via = "", has_to = FALSE)), envs))
-  }
-  rel <- state$relations[[step$via]]
-  if (is.null(rel)) return(NULL)
-  tg <- if (length(step$rules)) vapply(step$rules, `[[`, "", "target") else character()
-  if (!all(tg %in% rel$cols)) return(NULL)
-  quos <- c(if (!is.null(step$when)) list(step$when),
-            if (!is.null(step$to)) list(step$to),
-            lapply(step$rules %||% list(), `[[`, "quo"))
+  is_rel <- !is.null(step$via)
+  tg <- character()
   rel_spec <- NULL
   rel_mnames <- character()
-  rel_names <- relation_derived_names(state$relations)
-  if (length(rel_names) && length(quos)) {
-    qsyms <- unique(unlist(lapply(quos, function(q) all.vars(rlang::quo_get_expr(q))), use.names = FALSE))
-    rel_rd <- intersect(qsyms, rel_names)
-    if (length(rel_rd)) {
-      hits <- lapply(rel_rd, resolve_relation_name, relations = state$relations)
-      rel_mnames <- rel_rd
-      rel_spec <- list(
-        names = rel_rd,
-        rel = vapply(hits, `[[`, "", "rel"),
-        col = vapply(hits, function(h) h$col %||% "", ""),
-        back = vapply(hits, function(h) isTRUE(h$back), NA)
-      )
+  if (!is_rel) {
+    if (mentions_relation(step$when, state$relations)) return(NULL)
+    quos <- if (!is.null(step$when)) list(step$when) else list()
+    fake_key <- "rx_link_fake"
+    fake_tg <- ".keep"
+  } else {
+    rel <- state$relations[[step$via]]
+    if (is.null(rel)) return(NULL)
+    if (length(step$rules)) tg <- vapply(step$rules, `[[`, "", "target")
+    if (!all(tg %in% rel$cols)) return(NULL)
+    quos <- c(if (!is.null(step$when)) list(step$when),
+              if (!is.null(step$to)) list(step$to),
+              lapply(step$rules %||% list(), `[[`, "quo"))
+    rel_names <- relation_derived_names(state$relations)
+    if (length(rel_names) && length(quos)) {
+      qsyms <- unique(unlist(lapply(quos, function(q) all.vars(rlang::quo_get_expr(q))), use.names = FALSE))
+      rel_rd <- intersect(qsyms, rel_names)
+      if (length(rel_rd)) {
+        rel_mnames <- rel_rd
+        rel_spec <- rl_build_rel_spec(rel_rd, state$relations)
+      }
     }
+    fake_key <- "rx_link_rel_fake"
+    fake_tg <- ".link"
   }
   groups <- list()
   envs <- list()
   if (length(quos)) {
-    fake <- planned(step, "rx_link_rel_fake", rl_fake_rules(lapply(quos, function(q) {
-      list(target = ".link", quo = q)
+    fake <- planned(step, fake_key, rl_fake_rules(lapply(quos, function(q) {
+      list(target = fake_tg, quo = q)
     })))
-    mnames <- if (planned(step, "uses_match", reads_match(quos)) ||
-                  length(planned(step, "cvars", cell_vars(quos))) > 0L) {
-      rx_match_names(fake) %||% return(NULL)
-    } else character()
     cols <- model_columns(state$groups)
-    pcols <- sub("^partner_", "", mnames[startsWith(mnames, "partner_")])
-    if (!all(pcols %in% cols)) return(NULL)
-    ccols <- sub("^cell_", "", mnames[startsWith(mnames, "cell_")])
-    if (length(ccols) && (is.null(state$lattice$on) ||
-        !all(ccols %in% names(state$groups[[state$lattice$on]])))) return(NULL)
+    mnames <- rl_aux_names(step, state, quos, fake = fake, cols = cols)
+    if (is.null(mnames)) return(NULL)
     mnames <- union(mnames, rel_mnames)
     p <- rx_program(fake, seq_along(quos), cols, state$globals, match_names = mnames)
     if (is_rx_no(p)) return(NULL)
@@ -2474,9 +2667,10 @@ rl_prep_link <- function(step, state) {
     groups <- list(list(name = "", prog = p$prog$.ptr, cols = p$cols, globs = p$globs,
                         targets = tg, scope = p$scope, ew = FALSE, mcols = p$mcols))
   }
-  rl_scope_bind(list(kind = 18L, scope_match = FALSE, groups = groups,
-       link = list(drop = isTRUE(step$drop), when = !is.null(step$when),
-                   via = step$via, has_to = !is.null(step$to), rel = rel_spec)), envs)
+  link_desc <- list(drop = isTRUE(step$drop), when = !is.null(step$when),
+                    via = step$via %||% "", has_to = is_rel && !is.null(step$to))
+  if (is_rel) link_desc$rel <- rel_spec
+  rl_scope_bind(list(kind = 18L, scope_match = FALSE, groups = groups, link = link_desc), envs)
 }
 
 # Match `lapply(col, unlist)` or `lapply(col, function(v) unlist(v))` for list-valued `to =`
@@ -2579,15 +2773,8 @@ rl_prep_tell <- function(step, state) {
   fake <- planned(step, fake_key, rl_fake_rules(lapply(quos, function(q) {
     list(target = ".tell", quo = q)
   })))
-  mnames <- if (planned(step, "uses_match", reads_match(quos)) ||
-                length(planned(step, "cvars", cell_vars(quos))) > 0L) {
-    rx_match_names(fake) %||% return(NULL)
-  } else character()
-  pcols <- sub("^partner_", "", mnames[startsWith(mnames, "partner_")])
-  if (!all(pcols %in% cols)) return(NULL)
-  ccols <- sub("^cell_", "", mnames[startsWith(mnames, "cell_")])
-  if (length(ccols) && (is.null(state$lattice$on) ||
-      !all(ccols %in% names(state$groups[[state$lattice$on]])))) return(NULL)
+  mnames <- rl_aux_names(step, state, quos, fake = fake, cols = cols)
+  if (is.null(mnames)) return(NULL)
   p <- rx_program(fake, seq_along(quos), cols, state$globals, match_names = mnames)
   if (is_rx_no(p)) return(NULL)
   rl_scope_bind(list(kind = 11L, scope_match = FALSE,
@@ -2630,33 +2817,15 @@ rl_prep_seq <- function(step, state) {
     rel_rd <- intersect(syms, rel_names)
     rel_all <- union(rel_rd, rel_tg)
     if (length(rel_all)) {
-      hits <- lapply(rel_all, resolve_relation_name, relations = state$relations)
-      for (k in seq_along(rel_all)) {
-        h <- hits[[k]]
-        if (rel_all[[k]] %in% rel_tg) {
-          if (is.null(h$col) || !h$col %in% names(state$relations[[h$rel]]$edges)) {
-            return(NULL)
-          }
-        }
-      }
+      rel_spec <- rl_build_rel_spec(rel_all, state$relations, rel_tg)
+      if (is.null(rel_spec)) return(NULL)
       rel_mnames <- rel_rd
       rel_tg_names <- rel_tg
-      rel_spec <- list(
-        names = rel_all,
-        rel = vapply(hits, `[[`, "", "rel"),
-        col = vapply(hits, function(h) h$col %||% "", ""),
-        back = vapply(hits, function(h) isTRUE(h$back), NA)
-      )
     }
   }
   quos <- c(lapply(step$rules, `[[`, "quo"), if (!is.null(step$when)) list(step$when))
-  mnames <- if (planned(step, "uses_match", reads_match(quos)) ||
-                length(planned(step, "cvars", cell_vars(quos))) > 0L) {
-    planned(step, "rx_mnames", rx_match_names(step)) %||% return(NULL)
-  } else character()
-  ccols <- sub("^cell_", "", mnames[startsWith(mnames, "cell_")])
-  if (length(ccols) && (is.null(state$lattice$on) ||
-      !all(ccols %in% names(state$groups[[state$lattice$on]])))) return(NULL)
+  mnames <- rl_aux_names(step, state, quos, cols = cols_all, check_partner = FALSE, memo_mnames = TRUE)
+  if (is.null(mnames)) return(NULL)
   mnames <- union(mnames, rel_mnames)
   out <- list()
   envs <- list()
@@ -2758,16 +2927,11 @@ rl_prep_pairs <- function(step, state) {
       return(NULL)
     }
   }
-  o <- order(src)
-  syms <- syms[o]; src <- src[o]; vkind <- vkind[o]; vcol <- vcol[o]
-  exprs <- lapply(quos, rlang::quo_get_expr)
-  prog <- rx_new_program(exprs, syms, rep(-1L, length(exprs)),
-                         lapply(comp, function(cp) rx_bind(cp$ir, syms)))
+  pe <- rl_prog_entry(lapply(quos, rlang::quo_get_expr), comp, syms, src,
+                      cols = vcol, targets = tg)
   rl_scope_bind(list(kind = 19L, scope_match = FALSE,
-       groups = list(list(name = "", prog = prog$.ptr, cols = vcol[src == 1L],
-                          globs = syms[src == 2L], targets = tg,
-                          scope = syms[src == 3L], ew = FALSE, mcols = character(),
-                          wslot = as.integer(vkind[src == 1L]))),
+       groups = list(c(pe$entry, list(mcols = character(),
+                                      wslot = as.integer(vkind[pe$o][pe$src == 1L])))),
        pairs = list(via = step$via, when = !is.null(step$when))),
     if (any(src == 3L)) list(env))
 }
@@ -2817,21 +2981,11 @@ rl_nb_shapes <- function(step) {
   ok <- function(sh) all(vapply(sh, function(s) !is.null(s) && !is_rx_no(rx_compile_memo(s$arg)), NA))
   if (ok(fast)) return(fast)
   aa <- lapply(step$rules, function(r) {
-    e <- rlang::quo_get_expr(r$quo)
-    if (!rlang::is_call(e) || !rlang::is_symbol(e[[1]]) ||
-        !rlang::as_string(e[[1]]) %in% c("any", "all")) return(NULL)
-    args <- as.list(e)[-1]
-    nms <- names(args) %||% rep("", length(args))
-    narm <- FALSE
-    if (length(args) == 2L && nms[[2]] == "na.rm" && rlang::is_bool(args[[2]])) {
-      narm <- args[[2]]
-      args <- args[1]
-      nms <- nms[1]
-    }
-    if (length(args) != 1L || nzchar(nms[[1]]) || !is_elementwise(args[[1]])) return(NULL)
-    vars <- all.vars(args[[1]])
+    a <- rl_parse_agg(rlang::quo_get_expr(r$quo), c("any", "all"))
+    if (is.null(a)) return(NULL)
+    vars <- all.vars(a$expr)
     if (any(startsWith(vars, "own_")) || ".of" %in% vars) return(NULL)
-    list(fn = rlang::as_string(e[[1]]), arg = args[[1]], narm = narm)
+    list(fn = a$fn, arg = a$expr, narm = a$narm)
   })
   if (ok(aa)) return(aa)
   NULL
@@ -2844,42 +2998,30 @@ rl_nb_agg_shapes <- function(step) {
   shapes <- lapply(step$rules, function(r) {
     e <- rlang::quo_get_expr(r$quo)
     if (is_bare_count(r$quo)) return(list(fn = "n", narm = FALSE))
-    if (rlang::is_call(e) && rlang::is_symbol(e[[1]])) {
-      fn <- rlang::as_string(e[[1]])
-      if (fn %in% c("sum", "mean", "any", "all", "min", "max")) {
-        args <- as.list(e)[-1]
-        nms <- names(args) %||% rep("", length(args))
-        narm <- FALSE
-        if (length(args) == 2L && nms[[2]] == "na.rm" && rlang::is_bool(args[[2]])) {
-          narm <- args[[2]]
-          args <- args[1]
-          nms <- nms[1]
-        }
-        if (length(args) == 1L && !nzchar(nms[[1]]) && is_elementwise(args[[1]])) {
-          cp <- rx_compile_memo(args[[1]])
-          if (!is_rx_no(cp) && !any(c(rx_draw_heads, "n") %in% cp$heads)) {
-            return(list(fn = fn, narm = narm, arg = args[[1]], cp = cp))
-          }
-        }
-      } else if (fn == "[" && length(e) == 3L && is.null(names(e)) &&
-                 is_elementwise(e[[2]]) && rlang::is_call(e[[3]]) &&
-                 rlang::is_symbol(e[[3]][[1]]) && length(e[[3]]) == 2L &&
-                 is.null(names(e[[3]])) &&
-                 rlang::as_string(e[[3]][[1]]) %in% c("which.max", "which.min") &&
-                 is_elementwise(e[[3]][[2]])) {
-        key_e <- e[[3]][[2]]
-        val_e <- e[[2]]
-        cp_k <- rx_compile_memo(key_e)
-        cp_v <- rx_compile_memo(val_e)
-        if (!is_rx_no(cp_k) && !is_rx_no(cp_v) &&
-            !any(c(rx_draw_heads, "n") %in% c(cp_k$heads, cp_v$heads))) {
-          return(list(fn = if (rlang::as_string(e[[3]][[1]]) == "which.max") "argmax" else "argmin",
-                      narm = FALSE, arg = key_e, cp = cp_k, arg2 = val_e, cp2 = cp_v))
-        }
+    a <- rl_parse_agg(e, c("sum", "mean", "any", "all", "min", "max"))
+    if (!is.null(a)) {
+      cp <- rx_compile_memo(a$expr)
+      if (!is_rx_no(cp) && !any(c(rx_draw_heads, "n") %in% cp$heads)) {
+        return(list(fn = a$fn, narm = a$narm, arg = a$expr, cp = cp))
+      }
+    } else if (rlang::is_call(e, "[", n = 2L) && is.null(names(e)) &&
+               is_elementwise(e[[2]]) && rlang::is_call(e[[3]]) &&
+               rlang::is_symbol(e[[3]][[1]]) && length(e[[3]]) == 2L &&
+               is.null(names(e[[3]])) &&
+               rlang::as_string(e[[3]][[1]]) %in% c("which.max", "which.min") &&
+               is_elementwise(e[[3]][[2]])) {
+      key_e <- e[[3]][[2]]
+      val_e <- e[[2]]
+      cp_k <- rx_compile_memo(key_e)
+      cp_v <- rx_compile_memo(val_e)
+      if (!is_rx_no(cp_k) && !is_rx_no(cp_v) &&
+          !any(c(rx_draw_heads, "n") %in% c(cp_k$heads, cp_v$heads))) {
+        return(list(fn = if (rlang::as_string(e[[3]][[1]]) == "which.max") "argmax" else "argmin",
+                    narm = FALSE, arg = key_e, cp = cp_k, arg2 = val_e, cp2 = cp_v))
       }
     }
     cp <- rx_compile_memo(e)
-    if (is_rx_no(cp) || any(c(rx_draw_heads, "n") %in% cp$heads)) return(NULL)
+    if (is_rx_no(cp)) return(NULL)
     list(fn = "expr", narm = FALSE, arg = e, cp = cp)
   })
   if (!length(shapes) || any(vapply(shapes, is.null, NA))) return(NULL)
@@ -2897,15 +3039,27 @@ rl_nb_rel_ok <- function(step) {
     rlang::is_symbol(rlang::quo_get_expr(step$within)) && !is.null(rl_nb_agg_shapes(step))
 }
 
-rl_prep_nb_rel <- function(step, state) {
-  if (!rl_nb_default_ok(step$default) || is.null(step$within)) return(FALSE)
-  we <- rlang::quo_get_expr(step$within)
-  if (!rlang::is_symbol(we) || !length(state$relations)) return(NULL)
-  hit <- resolve_relation_name(rlang::as_string(we), state$relations)
-  if (is.null(hit) || !is.null(hit$col)) return(NULL)
-  shapes <- planned(step, "rx_nbrel", rl_nb_agg_shapes(step))
-  if (is.null(shapes)) return(FALSE)
-  rel <- state$relations[[hit$rel]]
+rl_prep_nb_view_impl <- function(step, state, is_rel) {
+  hit <- NULL
+  topo <- NULL
+  drawn <- character()
+  if (is_rel) {
+    if (!rl_nb_default_ok(step$default) || is.null(step$within)) return(FALSE)
+    we <- rlang::quo_get_expr(step$within)
+    if (!rlang::is_symbol(we) || !length(state$relations)) return(NULL)
+    hit <- resolve_relation_name(rlang::as_string(we), state$relations)
+    if (is.null(hit) || !is.null(hit$col)) return(NULL)
+    shapes <- planned(step, "rx_nbrel", rl_nb_agg_shapes(step))
+    if (is.null(shapes)) return(FALSE)
+  } else {
+    shapes <- planned(step, "rx_nbv", rl_nb_view_shape(step))
+    if (is.null(shapes)) return(FALSE)
+    topo <- rl_topo_spec(step$via, state)
+    if (is.null(topo)) return(NULL)
+    edges <- state[[topo$efield]]
+    if (is.null(edges) || (topo$cname == "nb_cache" && !is.null(state$stale_draws))) return(NULL)
+    drawn <- drawn_names(edges)
+  }
   agent_cols <- model_columns(state$groups)
   args <- unlist(lapply(shapes, function(s) {
     if (s$fn == "n") return(list())
@@ -2917,97 +3071,34 @@ rl_prep_nb_rel <- function(step, state) {
   if (rx_special_sym(syms)) return(NULL)
   targets <- vapply(step$rules, `[[`, "", "target")
   rel_names <- relation_derived_names(state$relations)
-  if (any(targets %in% rel_names)) return(NULL)
+  if (is_rel) {
+    if (any(targets %in% rel_names)) return(NULL)
+  } else if (length(rel_names) && any(c(syms, targets) %in% rel_names)) {
+    return(NULL)
+  }
   env <- rlang::quo_get_env(step$rules[[1]]$quo)
   heads <- unique(unlist(lapply(comp, `[[`, "heads"))) %||% character()
-  if (!rx_heads_ok(heads, abm_eval_env(step$rules[[1]]$quo, state$globals, n = 1L))) return(NULL)
+  if (!rx_heads_ok(heads, abm_eval_env(step$rules[[1]]$quo, state$globals, n = 1L)) ||
+      !rx_rng_heads_ok(heads)) return(NULL)
   src <- integer(length(syms))
   vkind <- integer(length(syms))
   vcol <- character(length(syms))
   vback <- character(length(syms))
   for (j in seq_along(syms)) {
     nm <- syms[[j]]
-    rh <- if (nm %in% rel_names) resolve_relation_name(nm, state$relations) else NULL
-    if (!is.null(rh)) {
-      if (!identical(rh$rel, hit$rel) || !identical(isTRUE(rh$back), isTRUE(hit$back))) {
-        return(NULL)
-      }
+    if (is_rel && nm %in% rel_names) {
+      rh <- resolve_relation_name(nm, state$relations)
+      if (!identical(rh$rel, hit$rel) || !identical(isTRUE(rh$back), isTRUE(hit$back))) return(NULL)
       src[[j]] <- 1L
       if (is.null(rh$col)) {
         vkind[[j]] <- 6L; vcol[[j]] <- ""
       } else {
         vkind[[j]] <- 5L; vcol[[j]] <- rh$col
       }
-    } else if (nm %in% agent_cols) {
-      src[[j]] <- 1L; vkind[[j]] <- 0L; vcol[[j]] <- nm
-    } else if (startsWith(nm, "own_") && sub("^own_", "", nm) %in% agent_cols) {
-      src[[j]] <- 1L; vkind[[j]] <- 1L; vcol[[j]] <- sub("^own_", "", nm)
-    } else if (nm == ".of") {
-      src[[j]] <- 1L; vkind[[j]] <- 4L
-    } else if (nm %in% names(state$globals) || nm == ".tick") {
-      src[[j]] <- 2L
-    } else if (exists(nm, envir = env)) {
-      src[[j]] <- 3L
-    } else {
-      return(NULL)
-    }
-  }
-  o <- order(src)
-  syms <- syms[o]; src <- src[o]; vkind <- vkind[o]; vcol <- vcol[o]; vback <- vback[o]
-  prog_ptr <- if (length(args)) {
-    exprs <- lapply(args, `[[`, "arg")
-    rx_new_program(exprs, syms, rep(-1L, length(exprs)),
-                   lapply(comp, function(cp) rx_bind(cp$ir, syms)))$.ptr
-  } else NULL
-  rl_scope_bind(list(kind = 17L, scope_match = FALSE, nb_default = step$default,
-       groups = list(list(name = "", prog = prog_ptr, cols = vcol[src == 1L],
-                          globs = syms[src == 2L], targets = targets,
-                          scope = syms[src == 3L], ew = FALSE,
-                          all_targets = character())),
-       nbv = list(fns = match(vapply(shapes, `[[`, "", "fn"),
-                              c("n", "sum", "mean", "any", "all", "expr",
-                                "min", "max", "argmax", "argmin")) - 1L,
-                  narm = vapply(shapes, function(s) isTRUE(s$narm), NA),
-                  vkind = vkind[src == 1L],
-                  vback = vback[src == 1L],
-                  efield = "edges", cache_name = "nb_cache",
-                  rel_name = hit$rel, rel_back = isTRUE(hit$back))),
-    if (any(src == 3L)) list(env))
-}
-
-rl_prep_nb_view <- function(step, state) {
-  shapes <- planned(step, "rx_nbv", rl_nb_view_shape(step))
-  if (is.null(shapes)) return(FALSE)
-  topo <- rl_topo_spec(step$via, state)
-  if (is.null(topo)) return(NULL)
-  edges <- state[[topo$efield]]
-  if (is.null(edges) || (topo$cname == "nb_cache" && !is.null(state$stale_draws))) return(NULL)
-  agent_cols <- model_columns(state$groups)
-  drawn <- drawn_names(edges)
-  args <- unlist(lapply(shapes, function(s) {
-    if (s$fn == "n") return(list())
-    if (!is.null(s$cp2)) list(list(arg = s$arg, cp = s$cp), list(arg = s$arg2, cp = s$cp2))
-    else list(list(arg = s$arg, cp = s$cp))
-  }), recursive = FALSE)
-  comp <- lapply(args, `[[`, "cp")
-  syms <- unique(unlist(lapply(comp, `[[`, "syms"))) %||% character()
-  if (rx_special_sym(syms)) return(NULL)
-  targets <- vapply(step$rules, `[[`, "", "target")
-  rel_names <- relation_derived_names(state$relations)
-  if (length(rel_names) && any(c(syms, targets) %in% rel_names)) return(NULL)
-  env <- rlang::quo_get_env(step$rules[[1]]$quo)
-  heads <- unique(unlist(lapply(comp, `[[`, "heads"))) %||% character()
-  if (!rx_heads_ok(heads, abm_eval_env(step$rules[[1]]$quo, state$globals, n = 1L))) return(NULL)
-  src <- integer(length(syms))
-  vkind <- integer(length(syms))
-  vcol <- character(length(syms))
-  vback <- character(length(syms))
-  for (j in seq_along(syms)) {
-    nm <- syms[[j]]
-    if (nm %in% drawn) {
+    } else if (!is_rel && nm %in% drawn) {
       src[[j]] <- 1L; vkind[[j]] <- 2L
       vcol[[j]] <- paste0(".draw_", nm); vback[[j]] <- paste0(".back_", nm)
-    } else if (endsWith(nm, "_back") && sub("_back$", "", nm) %in% drawn) {
+    } else if (!is_rel && endsWith(nm, "_back") && sub("_back$", "", nm) %in% drawn) {
       base <- sub("_back$", "", nm)
       src[[j]] <- 1L; vkind[[j]] <- 3L
       vcol[[j]] <- paste0(".draw_", base); vback[[j]] <- paste0(".back_", base)
@@ -3025,29 +3116,26 @@ rl_prep_nb_view <- function(step, state) {
       return(NULL)
     }
   }
-  o <- order(src)
-  syms <- syms[o]; src <- src[o]; vkind <- vkind[o]; vcol <- vcol[o]; vback <- vback[o]
-  prog_ptr <- if (length(args)) {
-    exprs <- lapply(args, `[[`, "arg")
-    rx_new_program(exprs, syms, rep(-1L, length(exprs)),
-                   lapply(comp, function(cp) rx_bind(cp$ir, syms)))$.ptr
-  } else NULL
+  pe <- rl_prog_entry(lapply(args, `[[`, "arg"), comp, syms, src, cols = vcol, targets = targets)
+  vkind <- vkind[pe$o]; vback <- vback[pe$o]
+  nbv <- list(fns = match(vapply(shapes, `[[`, "", "fn"),
+                          c("n", "sum", "mean", "any", "all", "expr",
+                            "min", "max", "argmax", "argmin")) - 1L,
+              narm = vapply(shapes, function(s) isTRUE(s$narm), NA),
+              vkind = vkind[pe$src == 1L], vback = vback[pe$src == 1L],
+              efield = if (is_rel) "edges" else topo$efield,
+              cache_name = if (is_rel) "nb_cache" else topo$cname)
+  if (is_rel) {
+    nbv$rel_name <- hit$rel
+    nbv$rel_back <- isTRUE(hit$back)
+  }
   rl_scope_bind(list(kind = 17L, scope_match = FALSE, nb_default = step$default,
-       groups = list(list(name = "", prog = prog_ptr, cols = vcol[src == 1L],
-                          globs = syms[src == 2L],
-                          targets = vapply(step$rules, `[[`, "", "target"),
-                          scope = syms[src == 3L], ew = FALSE,
-                          all_targets = syms[src > 1L])),
-       nbv = list(fns = match(vapply(shapes, `[[`, "", "fn"),
-                              c("n", "sum", "mean", "any", "all", "expr",
-                                "min", "max", "argmax", "argmin")) - 1L,
-                  narm = vapply(shapes, function(s) isTRUE(s$narm), NA),
-                  vkind = vkind[src == 1L],
-                  vback = vback[src == 1L],
-                  efield = topo$efield,
-                  cache_name = topo$cname)),
-    if (any(src == 3L)) list(env))
+       groups = list(c(pe$entry, list(all_targets = if (is_rel) character() else pe$syms[pe$src > 1L]))),
+       nbv = nbv),
+    if (any(pe$src == 3L)) list(env))
 }
+rl_prep_nb_rel <- function(step, state) rl_prep_nb_view_impl(step, state, is_rel = TRUE)
+rl_prep_nb_view <- function(step, state) rl_prep_nb_view_impl(step, state, is_rel = FALSE)
 
 # [run_neighbours()]'s set-up and [neighbour_fast()]'s index for these edges and
 # this population, as R would leave them in `state$nb_cache`
@@ -3060,8 +3148,10 @@ rl_prep_neighbours <- function(step, state, slot = NULL) {
         return(rl_prep_memo(step, state, slot, rl_prep_nb_rel))
       }
     }
-    return(rl_prep_memo(step, state, slot, if (rl_nb_within_ok(step)) rl_prep_nb_within
-                                           else rl_prep_nb_cross))
+    # one candidate at most (`.id == own_<col>`): read off; else the pairs
+    one <- rl_nb_within_ok(step) &&
+      (identical(rl_nb1_key(step)$cand, ".id") || !rl_nb_cross_ok(step))
+    return(rl_prep_memo(step, state, slot, if (one) rl_prep_nb_within else rl_prep_nb_cross))
   }
   if (!is.null(step$where)) return(rl_prep_nb_where(step, state))
   topo <- rl_topo_spec(step$via, state)
@@ -3102,8 +3192,10 @@ rl_prep_neighbours <- function(step, state, slot = NULL) {
   dkey <- if (!is.null(slot)) paste0("nbd", slot)
   memo <- if (!is.null(dkey)) .rl_desc[[dkey]]
   for (hit in memo) {
-    # the same objects (the native step checks the edges by address)
-    if (identical(hit$pg, pg) && hit$n == n && identical(hit$def, step$default) &&
+    # the same objects (the native step checks the edges by address); the rules too:
+    # `pg` holds their arguments only, not the target or `sum` against `mean`
+    if (identical(hit$pg, pg) && identical(hit$rules, step$rules) && hit$n == n &&
+        identical(hit$def, step$default) &&
         rlang::is_reference(hit$edges, edges) &&
         (is.null(hit$cache0) && is.null(state$nb_cache) ||
            rlang::is_reference(hit$cache0, state$nb_cache))) {
@@ -3130,7 +3222,7 @@ rl_prep_neighbours <- function(step, state, slot = NULL) {
     if (length(prog_g$scope)) list(envs[[1]]))
   if (!is.null(dkey)) {
     assign(dkey, c(utils::tail(memo, 3L),
-                   list(list(pg = pg, n = n, def = step$default, edges = edges,
+                   list(list(pg = pg, rules = step$rules, n = n, def = step$default, edges = edges,
                              cache0 = cache0, desc = desc))),
            envir = .rl_desc)
   }

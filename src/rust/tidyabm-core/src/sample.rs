@@ -6,6 +6,212 @@ use std::collections::HashSet;
 /// R's integer and logical NA (`NA_integer_`, `NA`): the most negative `i32`.
 pub const NA_INT: i32 = i32::MIN;
 
+/// Rows per call of [`Gated::decide`] at most (a power of two).
+const GATE: usize = 1024;
+
+/// The test `u <op> p` of a gated draw: true where `u < p` if `lt`, `u == p` if `eq`,
+/// `u > p` if `gt`; with `exp`, `p` is `exp()` of what is given.
+#[derive(Clone, Copy)]
+pub struct DrawTest {
+    pub lt: bool,
+    pub eq: bool,
+    pub gt: bool,
+    pub exp: bool,
+}
+
+/// The buffers of a gated conditional update over one chunk of rows.
+pub struct Gated {
+    /// the rows that drew, in order
+    rows: Vec<u32>,
+    /// per row: 0 unchanged, `NA_INT` to `NA`, else to the new value
+    dec: [i32; GATE],
+    u: [f64; GATE],
+    p: [f64; GATE],
+    on: [bool; GATE],
+    acc: [i32; GATE],
+    /// known values of `exp()`: argument bits and result (`exp(0) = 1` everywhere at first)
+    exps: [(u64, f64); 64],
+    /// chunks left without looking `exps` up, after one with mostly new arguments
+    skip: u32,
+}
+
+impl Default for Gated {
+    fn default() -> Self {
+        Gated {
+            rows: Vec::new(),
+            dec: [0; GATE],
+            u: [0.0; GATE],
+            p: [0.0; GATE],
+            on: [false; GATE],
+            acc: [0; GATE],
+            exps: [(0, 1.0); 64],
+            skip: 0,
+        }
+    }
+}
+
+// Each pass is a loop of its own without a branch on the data, which is random.
+impl Gated {
+    /// Decide `gate & (auto | u <op> thresh)` per row, with one draw `u` for each row whose
+    /// gate is not `FALSE` and whose `auto` is not `TRUE`, in row order (`thresh`: per
+    /// row, or one value). Gives the
+    /// decisions per row, and the rows that drew: without `auto` only those are decided.
+    pub fn decide(
+        &mut self,
+        gate: &[i32],
+        auto: Option<&[i32]>,
+        thresh: &[f64],
+        t: DrawTest,
+        mut draw: impl FnMut(&mut [f64]),
+    ) -> (&[i32], &[u32]) {
+        let n = gate.len();
+        assert!(n <= GATE);
+        match auto {
+            Some(a) => {
+                self.dec[..n].copy_from_slice(gate);
+                to_draw(gate.iter().zip(a), &mut self.on, |(&g, &a)| {
+                    (g != 0) & (a != 1)
+                });
+            }
+            None => to_draw(gate.iter(), &mut self.on, |&g| g != 0),
+        }
+        true_positions(&self.on[..n], &mut self.rows, |i| i as u32);
+        let k = self.rows.len();
+        draw(&mut self.u[..k]);
+        match thresh {
+            &[x] => self.p[..k].fill(if t.exp { x.exp() } else { x }),
+            x => {
+                take_into(x, &self.rows, &mut self.p);
+                if t.exp {
+                    self.exp_p(k);
+                }
+            }
+        }
+        test_draws(&self.u[..k], &self.p, t, &mut self.acc);
+        let acc = &self.acc[..k];
+        if has_na(gate) || auto.is_some_and(has_na) {
+            for (&i, &c) in self.rows.iter().zip(acc) {
+                let i = i as usize;
+                let to_na = match c {
+                    0 => auto.is_some_and(|a| a[i] == NA_INT),
+                    _ => gate[i] == NA_INT,
+                };
+                self.dec[i] = if to_na { NA_INT } else { c };
+            }
+        } else {
+            scatter(&self.rows, acc, &mut self.dec);
+        }
+        (&self.dec[..n], &self.rows)
+    }
+
+    /// `exp()` of the first `k` values of `p`.
+    #[inline(never)]
+    fn exp_p(&mut self, k: usize) {
+        if self.skip > 0 {
+            self.skip -= 1;
+            self.p[..k].iter_mut().for_each(|p| *p = p.exp());
+            return;
+        }
+        let mut new = 0;
+        for p in &mut self.p[..k] {
+            let b = p.to_bits();
+            let e = &mut self.exps[(b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize];
+            if e.0 != b {
+                *e = (b, p.exp());
+                new += 1;
+            }
+            *p = e.1;
+        }
+        if 2 * new > k {
+            self.skip = 32;
+        }
+    }
+}
+
+#[inline(never)]
+fn to_draw<R>(rows: impl Iterator<Item = R>, on: &mut [bool; GATE], f: impl Fn(R) -> bool) {
+    for (o, r) in on.iter_mut().zip(rows) {
+        *o = f(r);
+    }
+}
+
+/// The set bits of each byte value, in order.
+static BITS: [[u8; 8]; 256] = {
+    let mut t = [[0; 8]; 256];
+    let mut b = 0;
+    while b < 256 {
+        let (mut j, mut k) = (0, 0);
+        while j < 8 {
+            if b >> j & 1 == 1 {
+                t[b][k] = j as u8;
+                k += 1;
+            }
+            j += 1;
+        }
+        b += 1;
+    }
+    t
+};
+
+/// `f(i)` for each true `m[i]`, in order, as all of `out`: eight rows at a time from a
+/// table, without a branch on `m`.
+#[inline(never)]
+pub fn true_positions<T: Copy>(m: &[bool], out: &mut Vec<T>, f: impl Fn(usize) -> T) {
+    // eight are written whatever the byte holds
+    let count = m.iter().map(|&b| u32::from(b)).sum::<u32>() as usize;
+    out.resize(count + 8, f(0));
+    // eight false rows are skipped only where that is the rule (else a mispredicted branch)
+    let sparse = count < m.len() / 32;
+    let mut k = 0;
+    let eights = m.chunks_exact(8);
+    let tail = m.len() - eights.remainder().len();
+    for (w, c) in eights.enumerate() {
+        let x = u64::from_le_bytes(std::array::from_fn(|j| u8::from(c[j])));
+        if sparse && x == 0 {
+            continue;
+        }
+        // the eight 0/1 bytes as the bits of the top byte
+        let set = &BITS[(x.wrapping_mul(0x0102_0408_1020_4080) >> 56) as usize];
+        let at: [T; 8] = std::array::from_fn(|j| f(8 * w + usize::from(set[j])));
+        out[k..k + 8].copy_from_slice(&at);
+        // and their sum
+        k += (x.wrapping_mul(0x0101_0101_0101_0101) >> 56) as usize;
+    }
+    for (i, &b) in m.iter().enumerate().skip(tail) {
+        out[k] = f(i);
+        k += usize::from(b);
+    }
+    out.truncate(k);
+}
+
+/// Whether a logical vector may hold an `NA` (it is the only negative value).
+fn has_na(x: &[i32]) -> bool {
+    x.iter().fold(0, |a, &v| a | v) < 0
+}
+
+#[inline(never)]
+fn take_into(x: &[f64], rows: &[u32], out: &mut [f64]) {
+    for (o, &i) in out.iter_mut().zip(rows) {
+        *o = x[i as usize];
+    }
+}
+
+/// The test per draw: 1, 0, or `NA_INT` for a `NaN` threshold.
+#[inline(never)]
+fn test_draws(u: &[f64], p: &[f64], t: DrawTest, acc: &mut [i32]) {
+    for ((a, &u), &p) in acc.iter_mut().zip(u).zip(p) {
+        let hit = ((u < p) & t.lt) | ((u == p) & t.eq) | ((u > p) & t.gt);
+        *a = (i32::from(p.is_nan()) << 31) | i32::from(hit);
+    }
+}
+
+#[inline(never)]
+fn scatter(rows: &[u32], x: &[i32], out: &mut [i32; GATE]) {
+    for (&i, &x) in rows.iter().zip(x) {
+        out[i as usize % GATE] = x;
+    }
+}
+
 /// A source of R's uniform draws. The bridge crate implements it with R's generator;
 /// tests use scripted sources.
 pub trait RDraws {
@@ -72,8 +278,24 @@ pub fn sample_int(
         }
         return Ok(out);
     }
-    let mut left: Vec<i32> = (1..=n as i32).collect();
     let mut out = Vec::with_capacity(size);
+    // a few of many: only the slots that no longer hold their own number are kept
+    if size <= 16 && n >= 4 * size {
+        let mut moved: Vec<(usize, i32)> = Vec::with_capacity(size);
+        for left in (n - size + 1..=n).rev() {
+            let at = |m: &[(usize, i32)], j: usize| {
+                m.iter()
+                    .rev()
+                    .find(|e| e.0 == j)
+                    .map_or(j as i32 + 1, |e| e.1)
+            };
+            let j = src.unif_index(left as f64) as usize;
+            out.push(at(&moved, j));
+            moved.push((j, at(&moved, left - 1)));
+        }
+        return Ok(out);
+    }
+    let mut left: Vec<i32> = (1..=n as i32).collect();
     for _ in 0..size {
         let j = src.unif_index(left.len() as f64) as usize;
         out.push(left.swap_remove(j));
@@ -324,6 +546,94 @@ pub fn bernoulli(src: &mut impl RDraws, n: usize, p: &[f64]) -> Result<Vec<i32>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn true_positions_are_the_true_rows() {
+        let mut g = crate::xoshiro::Xoshiro::seeded(5, 6);
+        let mut out = vec![7usize; 3];
+        for n in [0, 1, 7, 8, 9, 64, 100, 1024] {
+            for p in [0.0, 0.01, 0.3, 0.9, 1.0] {
+                let m: Vec<bool> = (0..n).map(|_| g.unif() < p).collect();
+                true_positions(&m, &mut out, |i| i);
+                let want: Vec<usize> = (0..n).filter(|&i| m[i]).collect();
+                assert_eq!(out, want, "{n} rows, {p}");
+            }
+        }
+    }
+
+    /// Row by row: `gate & (auto | u <op> p)` in R's three-valued logic, one draw for a
+    /// row whose gate is not `FALSE` and whose `auto` is not `TRUE`.
+    #[test]
+    fn gated_decisions_match_the_rowwise_rule() {
+        let mut g = crate::xoshiro::Xoshiro::seeded(1, 2);
+        let mut gated = Gated::default();
+        for round in 0..600usize {
+            let n = [0, 1, 5, 64, 777, GATE][round % 6];
+            // rounds without any NA too
+            let na = if round % 4 < 2 { 0.0 } else { 0.1 };
+            let mut lgl = |p: f64| match g.unif() {
+                u if u < na => NA_INT,
+                u => i32::from(u < p),
+            };
+            let gate: Vec<i32> = (0..n).map(|_| lgl(0.6)).collect();
+            let auto: Vec<i32> = (0..n).map(|_| lgl(0.3)).collect();
+            let auto = (round % 2 == 0).then_some(&auto[..]);
+            // a few repeated arguments of `exp()`, or all different
+            let thresh: Vec<f64> = (0..if round % 5 == 0 { 1 } else { n })
+                .map(|i| match g.unif() {
+                    u if u < na => f64::NAN,
+                    _ if round % 3 == 0 => -((i % 4) as f64) / 2.27,
+                    u => -u,
+                })
+                .collect();
+            let exp = round % 7 != 0;
+            let (lt, eq) = (round % 8 < 4, round % 3 == 0);
+            let t = DrawTest {
+                lt,
+                eq,
+                gt: !lt,
+                exp,
+            };
+            let mut u = Vec::new();
+            let (dec, drew) = gated.decide(&gate, auto, &thresh, t, |out| {
+                g.fill_unif(out);
+                u.extend_from_slice(out);
+            });
+            let mut d = 0;
+            for i in 0..n {
+                let a = auto.map_or(0, |a| a[i]);
+                let mut acc = 1;
+                if gate[i] == 0 {
+                    assert!(!drew.contains(&(i as u32)));
+                    assert!(auto.is_none() || dec[i] == 0);
+                    continue;
+                }
+                if a != 1 {
+                    assert_eq!(drew[d] as usize, i);
+                    let p = if thresh.len() == 1 {
+                        thresh[0]
+                    } else {
+                        thresh[i]
+                    };
+                    let p = if exp { p.exp() } else { p };
+                    let hit = if lt { u[d] < p } else { u[d] > p } || (eq && u[d] == p);
+                    d += 1;
+                    acc = match () {
+                        _ if hit => 1,
+                        _ if p.is_nan() || a == NA_INT => NA_INT,
+                        _ => 0,
+                    };
+                }
+                let want = if acc != 0 && gate[i] == NA_INT {
+                    NA_INT
+                } else {
+                    acc
+                };
+                assert_eq!(dec[i], want, "round {round}, row {i}");
+            }
+            assert_eq!(d, drew.len());
+        }
+    }
 
     /// Plays back index draws as fractions of `dn` and uniforms from a list.
     struct Scripted {

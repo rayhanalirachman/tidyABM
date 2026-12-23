@@ -324,3 +324,37 @@ test_that("a birth `when` with runif() over another group is reproducible under 
   expect_false(identical(run("fast", 2), a))
   expect_gt(nrow(a), 90L)
 })
+
+test_that("draws after a match or by group are one per row, at their rows", {
+  withr::local_options(tidyABM.engine = "rust", tidyABM.rng = "fast")
+  n <- 20000
+  world <- abm_setup(
+    abm_agents(n = n, home = ~10 * seq_len(n), g = ~sample(500, n, TRUE), x = 0, y = 0),
+    globals = list(k = 0.5), seed = 1
+  )
+  draw <- function(...) {
+    abm_run(world, abm_go(...), ticks = 1, seed = 2, record = "final", progress = FALSE)$agents
+  }
+  fine <- function(a, cdf, ...) {
+    z <- a$x - a$home
+    expect_gt(suppressWarnings(stats::ks.test(z, cdf, ...)$p.value), 1e-4)
+    # partners and neighbours in the table draw apart
+    expect_lt(abs(stats::cor(z[seq(1, n, 2)], z[seq(2, n, 2)])), 0.05)
+  }
+  rules <- list(
+    list(abm_rules(x ~ home + rnorm(n(), 0, k)), "pnorm", 0, 0.5),
+    list(abm_rules(x ~ rnorm(n(), home, 0.5)), "pnorm", 0, 0.5),
+    list(abm_rules(x ~ home + runif(n(), 0, k)), "punif", 0, 0.5),
+    list(abm_rules(x ~ home + rexp(n(), 2)), "pexp", 2)
+  )
+  for (r in rules) {
+    for (pair in c("random", "one_of")) {
+      do.call(fine, c(list(draw(abm_match(pair = pair), abm_rules(y ~ partner_x), r[[1]])), r[-1]))
+    }
+  }
+  fine(draw(abm_rules(x ~ home + rnorm(n(), 0, k), .by = g)), "pnorm", 0, 0.5)
+  # the same seed gives the same run, the schedule reused or not
+  go <- abm_go(abm_match(pair = "random"), abm_rules(y ~ partner_x), rules[[1]][[1]])
+  run <- function() abm_run(world, go, ticks = 2, seed = 3, record = "final", progress = FALSE)$agents
+  expect_identical(run(), run())
+})

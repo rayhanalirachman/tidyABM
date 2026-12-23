@@ -7,15 +7,34 @@ struct GroupIdIndex {
 
 impl GroupIdIndex {
     fn new(group_ids: &[&[i32]], ends: &[usize]) -> Self {
-        let parts = group_ids
-            .iter()
-            .enumerate()
-            .map(|(k, ids)| {
-                let start = if k == 0 { 0 } else { ends[k - 1] };
-                (start, IdIndex::new(ids))
-            })
-            .collect();
+        let mut parts: Vec<(usize, IdIndex)> = Vec::with_capacity(group_ids.len());
+        for (k, ids) in group_ids.iter().enumerate() {
+            let start = if k == 0 { 0 } else { ends[k - 1] };
+            if ids.is_empty() {
+                continue;
+            }
+            let index = IdIndex::new(ids);
+            // (ids that go on where the last group's ended: one range over both)
+            if let (Some((_, IdIndex::Shift { min, len })), IdIndex::Shift { min: next, .. }) =
+                (parts.last_mut(), &index)
+            {
+                if i64::from(*min) + *len as i64 == i64::from(*next) {
+                    *len += ids.len();
+                    continue;
+                }
+            }
+            parts.push((start, index));
+        }
         Self { parts }
+    }
+
+    /// The row of every id, or `None` if one has none.
+    fn rows_of(&self, ids: &[i32]) -> Option<Vec<usize>> {
+        if let [(0, index)] = &self.parts[..] {
+            let rows = index.rows_of(ids);
+            return (!rows.contains(&NO_ROW)).then(|| rows.iter().map(|&r| r as usize).collect());
+        }
+        ids.iter().map(|&id| self.get(id)).collect()
     }
 
     #[inline]
@@ -65,6 +84,170 @@ fn na_scalar_of_type(t: rapi::SexpType, na_real: f64, na_str: usize) -> Option<V
     })
 }
 
+type GroupSizesInfo = (usize, SEXP, Vec<usize>, usize);
+
+fn load_groups_sizes(st: SEXP) -> savvy::Result<Option<GroupSizesInfo>> {
+    let gi = find_str(st, b"groups")?.ok_or_else(|| bad("no groups"))?;
+    let groups = elt(st, gi);
+    let ng = len(groups);
+    let mut sizes = Vec::with_capacity(ng);
+    for k in 0..ng {
+        match rows(elt(groups, k)) {
+            Some(r) => sizes.push(r),
+            None => return decline("a group without columns"),
+        }
+    }
+    let n: usize = sizes.iter().sum();
+    Ok(Some((gi, groups, sizes, n)))
+}
+
+fn load_gp_globals_scope<'a>(
+    plan: &Plan,
+    st: SEXP,
+    gp: &GroupPlan,
+) -> savvy::Result<Option<(Option<H>, Vec<Vals<'a>>)>> {
+    let mut xs = Vec::new();
+    if !read_globals(st, &gp.globs, &mut xs)? {
+        return decline("a global not found");
+    }
+    let Some(svals) = scope_values(plan)? else {
+        return decline("a formula-environment value that cannot be read");
+    };
+    if !read_scope(&svals, &gp.scope, &mut xs)? {
+        return decline("a formula-environment value not found");
+    }
+    let Some(more) = inputs(&xs)? else {
+        return decline("a global or scope value of an unsupported type");
+    };
+    Ok(Some((svals, more)))
+}
+
+type BareEdges<'a> = (usize, usize, &'a [i32], &'a [i32]);
+
+fn read_bare_edges<'a>(edges: SEXP) -> savvy::Result<Option<BareEdges<'a>>> {
+    let (Some(fi), Some(ti)) = (find_str(edges, b"from")?, find_str(edges, b"to")?) else {
+        return decline("edges without from/to");
+    };
+    let (ec_f, ec_t) = (elt(edges, fi), elt(edges, ti));
+    if !st_all_bare(&[ec_f, ec_t])? {
+        return decline("edges with attributes");
+    }
+    let (Some(ef), Some(et)) = (
+        store::numbers_of::<i32>(ec_f, INTSXP)?,
+        store::numbers_of::<i32>(ec_t, INTSXP)?,
+    ) else {
+        return decline("edges that are not integers");
+    };
+    if ef.len() != et.len() {
+        return decline("malformed edges");
+    }
+    Ok(Some((fi, ti, ef, et)))
+}
+
+fn update_rel_edges(
+    st: SEXP,
+    ri: usize,
+    rels: SEXP,
+    rk: usize,
+    rel: SEXP,
+    ei: usize,
+    new_edges: SEXP,
+) -> savvy::Result<H> {
+    let r2 = replace_elt(rel, ei, new_edges)?;
+    let rels2 = replace_elt(rels, rk, r2.get())?;
+    replace_elt(st, ri, rels2.get())
+}
+
+fn extract_int_recipients(
+    tv: &Vals<'_>,
+    speaks: Option<&[bool]>,
+    n: usize,
+) -> Option<(Vec<usize>, Vec<i32>)> {
+    use tidyabm_core::sample::NA_INT;
+    match tv {
+        Vals::Int(tgt) if tgt.len() == 1 => {
+            let id = tgt[0];
+            if id == NA_INT {
+                Some((Vec::new(), Vec::new()))
+            } else {
+                let s: Vec<usize> = match speaks {
+                    Some(sp) => (0..n).filter(|&i| sp[i]).collect(),
+                    None => (0..n).collect(),
+                };
+                let r = vec![id; s.len()];
+                Some((s, r))
+            }
+        }
+        Vals::Int(tgt) if tgt.len() == n => {
+            // (no branch: every row is written, the next one over it if it says nothing)
+            let (mut s, mut r) = (vec![0; n + 1], vec![0; n + 1]);
+            let mut m = 0;
+            let mut put = |i: usize, id: i32, on: bool| {
+                (s[m], r[m]) = (i, id);
+                m += usize::from(on & (id != NA_INT));
+            };
+            match speaks {
+                Some(sp) => {
+                    (tgt.iter().zip(sp).enumerate()).for_each(|(i, (&t, &on))| put(i, t, on))
+                }
+                None => tgt.iter().enumerate().for_each(|(i, &t)| put(i, t, true)),
+            }
+            s.truncate(m);
+            r.truncate(m);
+            Some((s, r))
+        }
+        _ => None,
+    }
+}
+
+enum OrderOutcome {
+    Keep,
+    Empty,
+    Decline(&'static str),
+}
+
+fn order_tell_senders(
+    ov: &Vals<'_>,
+    n: usize,
+    senders: &mut Vec<usize>,
+    recipient: &mut Vec<i32>,
+    recipient_row: &mut Vec<usize>,
+) -> OrderOutcome {
+    use tidyabm_core::sample::NA_INT;
+    if ov.len() == 1 {
+        return match ov {
+            Vals::Dbl(x) if x[0].is_nan() => OrderOutcome::Empty,
+            Vals::Int(x) | Vals::Lgl(x) if x[0] == NA_INT => OrderOutcome::Empty,
+            Vals::Str(_) => OrderOutcome::Decline("tell .order of strings (collation)"),
+            _ => OrderOutcome::Keep,
+        };
+    }
+    if ov.len() != n {
+        return OrderOutcome::Decline("tell .order of unexpected length");
+    }
+    let key = tidyabm_core::expr::take(ov, senders);
+    let m_len = senders.len();
+    let mut kept: Vec<usize> = match &key {
+        Vals::Dbl(x) => (0..m_len).filter(|&i| !x[i].is_nan()).collect(),
+        Vals::Int(x) | Vals::Lgl(x) => (0..m_len).filter(|&i| x[i] != NA_INT).collect(),
+        Vals::Str(_) => return OrderOutcome::Decline("tell .order of strings (collation)"),
+    };
+    if kept.is_empty() {
+        return OrderOutcome::Empty;
+    }
+    match &key {
+        Vals::Dbl(x) => {
+            kept.sort_by(|&a, &b| x[a].partial_cmp(&x[b]).unwrap_or(std::cmp::Ordering::Equal))
+        }
+        Vals::Int(x) | Vals::Lgl(x) => kept.sort_by_key(|&i| x[i]),
+        Vals::Str(_) => {}
+    }
+    *senders = kept.iter().map(|&i| senders[i]).collect();
+    *recipient = kept.iter().map(|&i| recipient[i]).collect();
+    *recipient_row = kept.iter().map(|&i| recipient_row[i]).collect();
+    OrderOutcome::Keep
+}
+
 /// Outcome of the sparse-group fast path in [`exec_tell`].
 enum SparseTell {
     /// Produced `(recipient, recipient_row, sent_msgs)` (all non-empty, owned).
@@ -91,6 +274,7 @@ fn try_tell_sparse_groups(
     gp: &GroupPlan,
     prog: &RxProgram,
     more: &[Vals<'_>],
+    cur_match: Option<&NativeMatch>,
     has_when: bool,
     has_order: bool,
     na_real: f64,
@@ -100,25 +284,42 @@ fn try_tell_sparse_groups(
     use tidyabm_core::sample::NA_INT;
 
     let ng = sizes.len();
-    if ng <= 1
-        || !more.iter().all(|v| v.len() == 1)
-        || !gp.mcols.iter().all(|&c| bytes(c).starts_with(b"cell_"))
-    {
+    let mcols_ok = gp.mcols.iter().all(|&c| {
+        let b = bytes(c);
+        b.starts_with(b"cell_") || matches!(b, b".partner" | b".group_id" | b".role")
+    });
+    if ng <= 1 || !more.iter().all(|v| v.len() == 1) || !mcols_ok {
         return Ok(SparseTell::Fallback);
     }
     let total_rules = usize::from(has_when) + 1 + usize::from(has_order) + gp.targets.len();
-    if !(0..total_rules).all(|r| prog.runif_sites(r, false) == Some(0)) {
+    if (0..total_rules).any(|r| prog.draws_rule(r)) {
         return Ok(SparseTell::Fallback);
     }
 
+    let has_cell_mcols = gp.mcols.iter().any(|&c| bytes(c).starts_with(b"cell_"));
+    let has_match_mcols = gp.mcols.iter().any(|&c| !bytes(c).starts_with(b"cell_"));
+    let mv_opt = if has_match_mcols {
+        match read_match_view(st, cur_match)? {
+            Some(None) => return Ok(SparseTell::Fallback),
+            Some(Some(mv)) => Some(mv),
+            None => None,
+        }
+    } else {
+        None
+    };
+
     let mut is_uniform = vec![false; ng];
     let mut uniform_group_str: Vec<Option<usize>> = vec![None; ng];
-    let has_cell_mcols = !gp.mcols.is_empty();
     for k in 0..ng {
         let g = elt(groups, k);
         let gn = names_of(g)?;
         if has_cell_mcols && find_str(g, b".cell")?.is_some() {
             continue;
+        }
+        if let Some(ref mv) = mv_opt {
+            if group_ids[k].iter().any(|&id| mv.index.get(id).is_some()) {
+                continue;
+            }
         }
         let mut ok = true;
         for &c in &gp.cols {
@@ -152,7 +353,8 @@ fn try_tell_sparse_groups(
         .collect();
     let uniform_groups: Vec<usize> = (0..ng).filter(|&k| is_uniform[k] && sizes[k] > 0).collect();
     let active_n: usize = active_groups.iter().map(|&k| sizes[k]).sum();
-    if active_n == 0 || uniform_groups.is_empty() || active_n * 4 >= n {
+    if active_n == 0 || uniform_groups.is_empty() || (active_groups.len() > 1 && active_n * 4 >= n)
+    {
         return Ok(SparseTell::Fallback);
     }
 
@@ -252,58 +454,108 @@ fn try_tell_sparse_groups(
         }
     }
 
-    if has_cell_mcols {
-        let mut cell_present: Vec<SEXP> = Vec::with_capacity(active_groups.len());
-        let mut cell_parts: Vec<Option<SEXP>> = Vec::with_capacity(active_groups.len());
-        for &ak in &active_groups {
-            let g = elt(groups, ak);
-            let hit = find_str(g, b".cell")?.map(|j| elt(g, j));
-            if let Some(p) = hit {
-                cell_present.push(p);
+    if !gp.mcols.is_empty() {
+        let active_cells: Option<Cow<'_, [i32]>> = if has_cell_mcols {
+            let mut cell_present: Vec<SEXP> = Vec::with_capacity(active_groups.len());
+            let mut cell_parts: Vec<Option<SEXP>> = Vec::with_capacity(active_groups.len());
+            for &ak in &active_groups {
+                let g = elt(groups, ak);
+                let hit = find_str(g, b".cell")?.map(|j| elt(g, j));
+                if let Some(p) = hit {
+                    cell_present.push(p);
+                }
+                cell_parts.push(hit);
             }
-            cell_parts.push(hit);
-        }
-        if cell_present.is_empty() || !st_all_bare(&cell_present)? {
-            return Ok(SparseTell::Fallback);
-        }
-        // SAFETY: reading type tags of protected `.cell` columns.
-        if cell_present
-            .iter()
-            .any(|&p| unsafe { rapi::TYPEOF(p) } != INTSXP)
-        {
-            return Ok(SparseTell::Fallback);
-        }
-        let active_cells: Cow<'_, [i32]> = if active_groups.len() == 1 {
-            match cell_parts[0] {
-                Some(x) => match store::numbers_of::<i32>(x, INTSXP)? {
-                    Some(sl) => Cow::Borrowed(sl),
-                    None => return Ok(SparseTell::Fallback),
-                },
-                None => Cow::Owned(vec![NA_INT; active_n]),
+            if cell_present.is_empty() || !st_all_bare(&cell_present)? {
+                return Ok(SparseTell::Fallback);
             }
-        } else {
-            let mut v = Vec::with_capacity(active_n);
-            for (&ak, p) in active_groups.iter().zip(&cell_parts) {
-                match p {
-                    Some(x) => match store::numbers_of::<i32>(*x, INTSXP)? {
-                        Some(sl) => v.extend_from_slice(sl),
+            // SAFETY: reading type tags of protected `.cell` columns.
+            if cell_present
+                .iter()
+                .any(|&p| unsafe { rapi::TYPEOF(p) } != INTSXP)
+            {
+                return Ok(SparseTell::Fallback);
+            }
+            Some(if active_groups.len() == 1 {
+                match cell_parts[0] {
+                    Some(x) => match store::numbers_of::<i32>(x, INTSXP)? {
+                        Some(sl) => Cow::Borrowed(sl),
                         None => return Ok(SparseTell::Fallback),
                     },
-                    None => v.resize(v.len() + sizes[ak], NA_INT),
+                    None => Cow::Owned(vec![NA_INT; active_n]),
                 }
-            }
-            Cow::Owned(v)
+            } else {
+                let mut v = Vec::with_capacity(active_n);
+                for (&ak, p) in active_groups.iter().zip(&cell_parts) {
+                    match p {
+                        Some(x) => match store::numbers_of::<i32>(*x, INTSXP)? {
+                            Some(sl) => v.extend_from_slice(sl),
+                            None => return Ok(SparseTell::Fallback),
+                        },
+                        None => v.resize(v.len() + sizes[ak], NA_INT),
+                    }
+                }
+                Cow::Owned(v)
+            })
+        } else {
+            None
+        };
+        let active_ids: Option<Cow<'_, [i32]>> = if has_match_mcols {
+            Some(if active_groups.len() == 1 {
+                Cow::Borrowed(group_ids[active_groups[0]])
+            } else {
+                let mut all = Vec::with_capacity(active_n);
+                for &ak in &active_groups {
+                    all.extend_from_slice(group_ids[ak]);
+                }
+                Cow::Owned(all)
+            })
+        } else {
+            None
         };
         for &mc in &gp.mcols {
-            let ccol = &bytes(mc)[5..];
-            let Some(v) = cell_col_for_cells(st, groups, &active_cells, ccol)? else {
-                return Ok(SparseTell::Fallback);
-            };
-            let na_s = na_scalar_like(&v, na_real, na_str);
-            for s_ins in &mut sentinels {
-                s_ins.push(na_s.clone());
+            let b = bytes(mc);
+            if b.starts_with(b"cell_") {
+                let ccol = &b[5..];
+                let ac = active_cells.as_ref().expect("active_cells");
+                let Some(v) = cell_col_for_cells(st, groups, ac, ccol)? else {
+                    return Ok(SparseTell::Fallback);
+                };
+                let na_s = na_scalar_like(&v, na_real, na_str);
+                for s_ins in &mut sentinels {
+                    s_ins.push(na_s.clone());
+                }
+                active_ins.push(v);
+            } else {
+                let aids = active_ids.as_ref().expect("active_ids");
+                // Fast zero-copy borrow when active ids match `mv.id` 1-to-1 (e.g. Gross `hh`).
+                let fast_mv_col: Option<Vals<'_>> = mv_opt.as_ref().and_then(|mv| {
+                    if !same_ids(&mv.id, aids) {
+                        return None;
+                    }
+                    match b {
+                        b".partner" => Some(Vals::Int(Cow::Borrowed(mv.partner.get()))),
+                        b".group_id" => Some(Vals::Int(Cow::Borrowed(mv.gid.get()))),
+                        _ => None,
+                    }
+                });
+                let v = match fast_mv_col {
+                    Some(fv) => fv,
+                    None => {
+                        let Some(mut mv_cols) =
+                            match_inputs_ids(st, groups, aids, &[b], mv_opt.as_ref())?
+                        else {
+                            return Ok(SparseTell::Fallback);
+                        };
+                        mv_cols.remove(0)
+                    }
+                };
+                let na_s = na_scalar_like(&v, na_real, na_str);
+                for s_ins in &mut sentinels {
+                    s_ins.push(na_s.clone());
+                }
+                active_ins.push(v);
             }
-            active_ins.push(v);
         }
     }
 
@@ -364,47 +616,20 @@ fn try_tell_sparse_groups(
         _ => return Ok(SparseTell::Fallback),
     };
     k += 1;
-    let (mut a_senders, mut recipient): (Vec<usize>, Vec<i32>) = match &ta {
-        Vals::Int(tgt) if tgt.len() == 1 => {
-            let id = tgt[0];
-            if id == NA_INT {
-                (Vec::new(), Vec::new())
-            } else {
-                let s: Vec<usize> = match &a_speaks {
-                    Some(sp) => (0..active_n).filter(|&i| sp[i]).collect(),
-                    None => (0..active_n).collect(),
-                };
-                let r = vec![id; s.len()];
-                (s, r)
-            }
-        }
-        Vals::Int(tgt) => {
-            let s: Vec<usize> = match &a_speaks {
-                Some(sp) => (0..active_n)
-                    .filter(|&i| sp[i] && tgt[i] != NA_INT)
-                    .collect(),
-                None => (0..active_n).filter(|&i| tgt[i] != NA_INT).collect(),
-            };
-            let r: Vec<i32> = s.iter().map(|&i| tgt[i]).collect();
-            (s, r)
-        }
-        _ => return Ok(SparseTell::Fallback),
+    let Some((mut a_senders, mut recipient)) =
+        extract_int_recipients(&ta, a_speaks.as_deref(), active_n)
+    else {
+        return Ok(SparseTell::Fallback);
     };
     if a_senders.is_empty() {
         return Ok(SparseTell::Done(Some(keep(st)?)));
     }
     let at_id = GroupIdIndex::new(group_ids, ends);
-    let mut recipient_row = Vec::with_capacity(recipient.len());
-    for &id in &recipient {
-        match at_id.get(id) {
-            Some(row) => recipient_row.push(row),
-            None => {
-                return Ok(SparseTell::Done(decline(
-                    "a recipient that does not exist (R's error)",
-                )?))
-            }
-        }
-    }
+    let Some(mut recipient_row) = at_id.rows_of(&recipient) else {
+        return Ok(SparseTell::Done(decline(
+            "a recipient that does not exist (R's error)",
+        )?));
+    };
 
     if has_order {
         let Some(os) = eval_sentinels(k)? else {
@@ -418,43 +643,16 @@ fn try_tell_sparse_groups(
             return Ok(SparseTell::Fallback);
         }
         k += 1;
-        if oa.len() == 1 {
-            match &oa {
-                Vals::Dbl(x) if x[0].is_nan() => return Ok(SparseTell::Done(Some(keep(st)?))),
-                Vals::Int(x) | Vals::Lgl(x) if x[0] == NA_INT => {
-                    return Ok(SparseTell::Done(Some(keep(st)?)))
-                }
-                Vals::Str(_) => {
-                    return Ok(SparseTell::Done(decline(
-                        "tell .order of strings (collation)",
-                    )?))
-                }
-                _ => {}
-            }
-        } else {
-            let key = tidyabm_core::expr::take(&oa, &a_senders);
-            let m_len = a_senders.len();
-            let mut kept: Vec<usize> = match &key {
-                Vals::Dbl(x) => (0..m_len).filter(|&i| !x[i].is_nan()).collect(),
-                Vals::Int(x) | Vals::Lgl(x) => (0..m_len).filter(|&i| x[i] != NA_INT).collect(),
-                Vals::Str(_) => {
-                    return Ok(SparseTell::Done(decline(
-                        "tell .order of strings (collation)",
-                    )?))
-                }
-            };
-            if kept.is_empty() {
-                return Ok(SparseTell::Done(Some(keep(st)?)));
-            }
-            match &key {
-                Vals::Dbl(x) => kept
-                    .sort_by(|&a, &b| x[a].partial_cmp(&x[b]).unwrap_or(std::cmp::Ordering::Equal)),
-                Vals::Int(x) | Vals::Lgl(x) => kept.sort_by_key(|&i| x[i]),
-                Vals::Str(_) => {}
-            }
-            a_senders = kept.iter().map(|&i| a_senders[i]).collect();
-            recipient = kept.iter().map(|&i| recipient[i]).collect();
-            recipient_row = kept.iter().map(|&i| recipient_row[i]).collect();
+        match order_tell_senders(
+            &oa,
+            active_n,
+            &mut a_senders,
+            &mut recipient,
+            &mut recipient_row,
+        ) {
+            OrderOutcome::Keep => {}
+            OrderOutcome::Empty => return Ok(SparseTell::Done(Some(keep(st)?))),
+            OrderOutcome::Decline(why) => return Ok(SparseTell::Done(decline(why)?)),
         }
     }
 
@@ -586,37 +784,17 @@ pub(super) fn exec_tell(
         if e == rapi_nil() {
             return decline("no network (R's error)");
         }
-        let (Some(fi), Some(ti)) = (find_str(e, b"from")?, find_str(e, b"to")?) else {
-            return decline("edges without from/to");
+        let Some((_, _, ef, et)) = read_bare_edges(e)? else {
+            return Ok(None);
         };
-        let (ec_f, ec_t) = (elt(e, fi), elt(e, ti));
-        if !st_all_bare(&[ec_f, ec_t])? {
-            return decline("edges with attributes");
-        }
-        let (Some(ef), Some(et)) = (
-            store::numbers_of::<i32>(ec_f, INTSXP)?,
-            store::numbers_of::<i32>(ec_t, INTSXP)?,
-        ) else {
-            return decline("edges that are not integers");
-        };
-        if ef.len() != et.len() {
-            return decline("malformed edges");
-        }
         Some((ef, et))
     } else {
         None
     };
-    let gi = find_str(st, b"groups")?.ok_or_else(|| bad("no groups"))?;
-    let groups = elt(st, gi);
-    let ng = len(groups);
-    let mut sizes = Vec::with_capacity(ng);
-    for k in 0..ng {
-        match rows(elt(groups, k)) {
-            Some(r) => sizes.push(r),
-            None => return decline("a group without columns"),
-        }
-    }
-    let n: usize = sizes.iter().sum();
+    let Some((gi, groups, sizes, n)) = load_groups_sizes(st)? else {
+        return Ok(None);
+    };
+    let ng = sizes.len();
     if n == 0 {
         return Ok(Some(keep(st)?));
     }
@@ -645,18 +823,8 @@ pub(super) fn exec_tell(
         }
         group_ids.push(sl);
     }
-    let mut xs = Vec::new();
-    if !read_globals(st, &gp.globs, &mut xs)? {
-        return decline("a global not found");
-    }
-    let Some(svals) = scope_values(plan)? else {
-        return decline("a formula-environment value that cannot be read");
-    };
-    if !read_scope(&svals, &gp.scope, &mut xs)? {
-        return decline("a formula-environment value not found");
-    }
-    let Some(more) = inputs(&xs)? else {
-        return decline("a global or scope value of an unsupported type");
+    let Some((svals, more)) = load_gp_globals_scope(plan, st, gp)? else {
+        return Ok(None);
     };
     // SAFETY: the program is kept alive by the plan's descriptor.
     let prog = unsafe { &*gp.prog };
@@ -666,8 +834,8 @@ pub(super) fn exec_tell(
     let (recipient, recipient_row, sent_msgs): (Vec<i32>, Vec<usize>, Vec<Vals<'static>>) =
         match if !to_nb && tp.to_list_col.is_none() {
             try_tell_sparse_groups(
-                st, groups, &sizes, &ends, n, &group_ids, gp, prog, &more, has_when, has_order,
-                na_real, na_str,
+                st, groups, &sizes, &ends, n, &group_ids, gp, prog, &more, cur_match, has_when,
+                has_order, na_real, na_str,
             )?
         } else {
             SparseTell::Fallback
@@ -834,39 +1002,12 @@ pub(super) fn exec_tell(
                         ),
                         tv => tv,
                     };
-                    let (s, r): (Vec<usize>, Vec<i32>) = match &tv {
-                        Vals::Int(tgt) if tgt.len() == 1 => {
-                            let id = tgt[0];
-                            if id == NA_INT {
-                                (Vec::new(), Vec::new())
-                            } else {
-                                let s: Vec<usize> = match &speaks {
-                                    Some(sp) => (0..n).filter(|&i| sp[i]).collect(),
-                                    None => (0..n).collect(),
-                                };
-                                let r = vec![id; s.len()];
-                                (s, r)
-                            }
-                        }
-                        Vals::Int(tgt) if tgt.len() == n => {
-                            let s: Vec<usize> = match &speaks {
-                                Some(sp) => (0..n).filter(|&i| sp[i] && tgt[i] != NA_INT).collect(),
-                                None => (0..n).filter(|&i| tgt[i] != NA_INT).collect(),
-                            };
-                            let r: Vec<i32> = s.iter().map(|&i| tgt[i]).collect();
-                            (s, r)
-                        }
-                        _ => return decline("recipients that are not integer ids"),
+                    let Some((s, r)) = extract_int_recipients(&tv, speaks.as_deref(), n) else {
+                        return decline("recipients that are not integer ids");
                     };
-                    let mut rr = Vec::with_capacity(r.len());
-                    for &id in &r {
-                        match at_id.get(id) {
-                            Some(row) => rr.push(row),
-                            None => {
-                                return decline("a recipient that does not exist (R's error)");
-                            }
-                        }
-                    }
+                    let Some(rr) = at_id.rows_of(&r) else {
+                        return decline("a recipient that does not exist (R's error)");
+                    };
                     (s, r, rr)
                 };
                 if senders.is_empty() {
@@ -877,40 +1018,16 @@ pub(super) fn exec_tell(
                         return Ok(None);
                     };
                     k += 1;
-                    if ov.len() == 1 {
-                        match &ov {
-                            Vals::Dbl(x) if x[0].is_nan() => return Ok(Some(keep(st)?)),
-                            Vals::Int(x) | Vals::Lgl(x) if x[0] == NA_INT => {
-                                return Ok(Some(keep(st)?))
-                            }
-                            Vals::Str(_) => return decline("tell .order of strings (collation)"),
-                            _ => {}
-                        }
-                    } else if ov.len() == n {
-                        let key = tidyabm_core::expr::take(&ov, &senders);
-                        let m_len = senders.len();
-                        let mut kept: Vec<usize> = match &key {
-                            Vals::Dbl(x) => (0..m_len).filter(|&i| !x[i].is_nan()).collect(),
-                            Vals::Int(x) | Vals::Lgl(x) => {
-                                (0..m_len).filter(|&i| x[i] != NA_INT).collect()
-                            }
-                            Vals::Str(_) => return decline("tell .order of strings (collation)"),
-                        };
-                        if kept.is_empty() {
-                            return Ok(Some(keep(st)?));
-                        }
-                        match &key {
-                            Vals::Dbl(x) => kept.sort_by(|&a, &b| {
-                                x[a].partial_cmp(&x[b]).unwrap_or(std::cmp::Ordering::Equal)
-                            }),
-                            Vals::Int(x) | Vals::Lgl(x) => kept.sort_by_key(|&i| x[i]),
-                            Vals::Str(_) => {}
-                        }
-                        senders = kept.iter().map(|&i| senders[i]).collect();
-                        recipient = kept.iter().map(|&i| recipient[i]).collect();
-                        recipient_row = kept.iter().map(|&i| recipient_row[i]).collect();
-                    } else {
-                        return decline("tell .order of unexpected length");
+                    match order_tell_senders(
+                        &ov,
+                        n,
+                        &mut senders,
+                        &mut recipient,
+                        &mut recipient_row,
+                    ) {
+                        OrderOutcome::Keep => {}
+                        OrderOutcome::Empty => return Ok(Some(keep(st)?)),
+                        OrderOutcome::Decline(why) => return decline(why),
                     }
                 }
                 let mut sent_msgs: Vec<Vals<'static>> = Vec::with_capacity(gp.targets.len());
@@ -931,55 +1048,83 @@ pub(super) fn exec_tell(
             }
         };
 
-    // recipients in order of first mention, and each one's messages
-    let (dup, first, members): (bool, Vec<usize>, Vec<Vec<usize>>) = if recipient.len() == 1 {
-        if recipient[0] < 0 {
-            return decline("a negative recipient");
-        }
+    // Recipients in order of first mention, grouped into a single flat CSR (`offs` + `flat`)
+    // instead of allocating `Vec<Vec<usize>>` + per-recipient `part` vectors.
+    if recipient.iter().any(|&r| r < 0) {
+        return decline("a negative recipient");
+    }
+    let m_len = recipient.len();
+    let (dup, first, slot_of_msg, counts): (bool, Vec<usize>, Vec<u32>, Vec<u32>) = if m_len == 1 {
         if resolve == 5 {
-            (false, vec![0], vec![vec![0]])
+            (false, vec![0], vec![0], vec![1])
         } else {
-            (false, Vec::new(), Vec::new())
+            (false, Vec::new(), Vec::new(), Vec::new())
         }
-    } else if recipient.len() <= 16 {
-        let mut first: Vec<usize> = Vec::with_capacity(recipient.len());
-        let mut members: Vec<Vec<usize>> = Vec::with_capacity(recipient.len());
+    } else if m_len <= 16 {
+        let mut first: Vec<usize> = Vec::with_capacity(m_len);
+        let mut slot_of_msg: Vec<u32> = Vec::with_capacity(m_len);
+        let mut counts: Vec<u32> = Vec::with_capacity(m_len);
         for (q, &r) in recipient.iter().enumerate() {
-            if r < 0 {
-                return decline("a negative recipient");
-            }
             if let Some(pos) = first.iter().position(|&fq| recipient[fq] == r) {
-                members[pos].push(q);
+                slot_of_msg.push(pos as u32);
+                counts[pos] += 1;
             } else {
+                slot_of_msg.push(first.len() as u32);
                 first.push(q);
-                members.push(vec![q]);
+                counts.push(1);
             }
         }
-        let dup = first.len() < recipient.len();
-        (dup, first, members)
+        (first.len() < m_len, first, slot_of_msg, counts)
     } else {
-        let rmax = recipient.iter().copied().max().unwrap_or(0).max(0) as usize;
+        let rmax = recipient.iter().copied().max().unwrap_or(0) as usize;
         let mut slot = vec![u32::MAX; rmax + 1];
         let mut first: Vec<usize> = Vec::new();
-        let mut members: Vec<Vec<usize>> = Vec::new();
+        let mut counts: Vec<u32> = Vec::new();
+        let mut slot_of_msg: Vec<u32> = Vec::with_capacity(m_len);
         for (q, &r) in recipient.iter().enumerate() {
-            if r < 0 {
-                return decline("a negative recipient");
-            }
             let s = &mut slot[r as usize];
             if *s == u32::MAX {
                 *s = first.len() as u32;
                 first.push(q);
-                members.push(Vec::new());
+                counts.push(1);
+            } else {
+                counts[*s as usize] += 1;
             }
-            members[*s as usize].push(q);
+            slot_of_msg.push(*s);
         }
-        let dup = first.len() < recipient.len();
-        (dup, first, members)
+        (first.len() < m_len, first, slot_of_msg, counts)
     };
     if dup && resolve == 4 {
         return decline("several messages to one agent (R's error)");
     }
+    let n_uniq = first.len();
+    let need_csr = (dup && matches!(resolve, 2 | 3 | 6 | 7 | 8)) || resolve == 5;
+    let (offs, flat_members): (Vec<usize>, Vec<usize>) = if need_csr {
+        #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+        let skip_csr =
+            matches!(resolve, 2 | 8) && sent_msgs.iter().all(|s| matches!(s, Vals::Dbl(_)));
+        #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+        let skip_csr = false;
+        if skip_csr {
+            (Vec::new(), Vec::new())
+        } else {
+            let mut offs = Vec::with_capacity(n_uniq + 1);
+            offs.push(0usize);
+            for &c in &counts {
+                offs.push(offs.last().unwrap() + c as usize);
+            }
+            let mut cur = offs[..n_uniq].to_vec();
+            let mut flat = vec![0usize; m_len];
+            for (q, &s) in slot_of_msg.iter().enumerate() {
+                let p = &mut cur[s as usize];
+                flat[*p] = q;
+                *p += 1;
+            }
+            (offs, flat)
+        }
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let at: Vec<usize> = if dup || resolve == 5 {
         first.iter().map(|&q| recipient_row[q]).collect()
     } else {
@@ -993,8 +1138,10 @@ pub(super) fn exec_tell(
             match resolve {
                 1 => tidyabm_core::expr::take(&sent, &first),
                 0 => {
-                    let last: Vec<usize> =
-                        members.iter().map(|m| *m.last().unwrap_or(&0)).collect();
+                    let mut last = vec![0usize; n_uniq];
+                    for (q, &s) in slot_of_msg.iter().enumerate() {
+                        last[s as usize] = q;
+                    }
                     tidyabm_core::expr::take(&sent, &last)
                 }
                 2 | 3 | 8 => {
@@ -1002,21 +1149,56 @@ pub(super) fn exec_tell(
                     // so `sum`, `add` and `mean` all return double (`REALSXP`).
                     let is_sum = resolve == 2 || resolve == 8;
                     let out: Vec<f64> = match &sent {
-                        Vals::Dbl(x) => members
-                            .iter()
-                            .map(|m| {
-                                let part: Vec<f64> = m.iter().map(|&q| x[q]).collect();
-                                if is_sum {
-                                    reduce::sum(&part, false)
-                                } else {
-                                    reduce::mean(&part)
+                        Vals::Dbl(x) => {
+                            #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+                            if is_sum {
+                                let mut acc = vec![0.0f64; n_uniq];
+                                for (q, &s) in slot_of_msg.iter().enumerate() {
+                                    acc[s as usize] += x[q];
                                 }
-                            })
-                            .collect(),
+                                acc
+                            } else {
+                                let mut part = Vec::new();
+                                (0..n_uniq)
+                                    .map(|u| {
+                                        part.clear();
+                                        part.extend(
+                                            flat_members[offs[u]..offs[u + 1]]
+                                                .iter()
+                                                .map(|&q| x[q]),
+                                        );
+                                        reduce::mean(&part)
+                                    })
+                                    .collect()
+                            }
+                            #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+                            {
+                                let mut part = Vec::new();
+                                (0..n_uniq)
+                                    .map(|u| {
+                                        part.clear();
+                                        part.extend(
+                                            flat_members[offs[u]..offs[u + 1]]
+                                                .iter()
+                                                .map(|&q| x[q]),
+                                        );
+                                        if is_sum {
+                                            reduce::sum(&part, false)
+                                        } else {
+                                            reduce::mean(&part)
+                                        }
+                                    })
+                                    .collect()
+                            }
+                        }
                         Vals::Int(x) | Vals::Lgl(x) => {
-                            let mut o = Vec::with_capacity(members.len());
-                            for m in &members {
-                                let part: Vec<i32> = m.iter().map(|&q| x[q]).collect();
+                            let mut o = Vec::with_capacity(n_uniq);
+                            let mut part = Vec::new();
+                            for u in 0..n_uniq {
+                                part.clear();
+                                part.extend(
+                                    flat_members[offs[u]..offs[u + 1]].iter().map(|&q| x[q]),
+                                );
                                 o.push(if is_sum {
                                     match tidyabm_core::reduce::sum_int(&part, false) {
                                         Some(NA_INT) => na_real,
@@ -1044,9 +1226,13 @@ pub(super) fn exec_tell(
                     let na_low = na_real.to_bits() & 0xFFFF_FFFF;
                     let out: Vec<f64> = match &sent {
                         Vals::Dbl(x) => {
-                            let mut o = Vec::with_capacity(members.len());
-                            for m in &members {
-                                let part: Vec<f64> = m.iter().map(|&q| x[q]).collect();
+                            let mut o = Vec::with_capacity(n_uniq);
+                            let mut part = Vec::new();
+                            for u in 0..n_uniq {
+                                part.clear();
+                                part.extend(
+                                    flat_members[offs[u]..offs[u + 1]].iter().map(|&q| x[q]),
+                                );
                                 let Some(v) = tidyabm_core::reduce::extreme_f64(
                                     &part,
                                     want_max,
@@ -1060,9 +1246,13 @@ pub(super) fn exec_tell(
                             o
                         }
                         Vals::Int(x) | Vals::Lgl(x) => {
-                            let mut o = Vec::with_capacity(members.len());
-                            for m in &members {
-                                let part: Vec<i32> = m.iter().map(|&q| x[q]).collect();
+                            let mut o = Vec::with_capacity(n_uniq);
+                            let mut part = Vec::new();
+                            for u in 0..n_uniq {
+                                part.clear();
+                                part.extend(
+                                    flat_members[offs[u]..offs[u + 1]].iter().map(|&q| x[q]),
+                                );
                                 let Some(v) =
                                     tidyabm_core::reduce::extreme_int(&part, want_max, false)
                                 else {
@@ -1122,12 +1312,12 @@ pub(super) fn exec_tell(
                 let col = elt(g, cj);
                 let sz = sizes[j];
                 if resolve == 5 {
-                    let Some(nc) = build_collect_col(col, sz, msg, &members, pairs)? else {
+                    let Some(nc) = build_collect_col(col, sz, msg, &offs, &flat_members, pairs)?
+                    else {
                         return Ok(None);
                     };
                     let g2 = set_named(g, t, nc.inner())?;
-                    // SAFETY: reading a static of R's (unused name: `j` is in range).
-                    cur = Some(with_elt(gs, j, g2.get(), unsafe { rapi::R_BlankString })?);
+                    cur = Some(replace_elt(gs, j, g2.get())?);
                     continue;
                 }
                 if !st_all_bare(&[col])? {
@@ -1142,15 +1332,11 @@ pub(super) fn exec_tell(
                 let mut hold = List::new(1)?;
                 hold.set_value(0, expr::to_r(&new, sz)?)?;
                 let g2 = set_named(g, t, elt(hold.inner(), 0))?;
-                // SAFETY: reading a static of R's (unused name: `j` is in range).
-                cur = Some(with_elt(gs, j, g2.get(), unsafe { rapi::R_BlankString })?);
+                cur = Some(replace_elt(gs, j, g2.get())?);
             }
         }
         return match cur {
-            // SAFETY: reading a static of R's (unused name: `gi` is in range).
-            Some(gs) => Ok(Some(with_elt(st, gi, gs.get(), unsafe {
-                rapi::R_BlankString
-            })?)),
+            Some(gs) => Ok(Some(replace_elt(st, gi, gs.get())?)),
             None => Ok(Some(keep(st)?)),
         };
     }
@@ -1197,7 +1383,7 @@ pub(super) fn exec_tell(
             let col = elt(g, cj);
             let sz = sizes[j];
             if resolve == 5 {
-                let Some(nc) = build_collect_col(col, sz, msg, &members, pairs)? else {
+                let Some(nc) = build_collect_col(col, sz, msg, &offs, &flat_members, pairs)? else {
                     return Ok(None);
                 };
                 let list = match out_list.as_mut() {
@@ -1420,8 +1606,7 @@ pub(super) fn exec_tell(
                     private_insert_atomic(col_sexp);
                 }
                 private_insert_list(g2.get());
-                // SAFETY: reading a static of R's (unused name: `*j` is in range).
-                let gs2 = with_elt(gs, *j, g2.get(), unsafe { rapi::R_BlankString })?;
+                let gs2 = replace_elt(gs, *j, g2.get())?;
                 private_insert_list(gs2.get());
                 cur = Some(gs2);
             }
@@ -1430,8 +1615,7 @@ pub(super) fn exec_tell(
     let _ = svals;
     match cur {
         Some(gs) => {
-            // SAFETY: reading a static of R's (unused name: `gi` is in range).
-            let s2 = with_elt(st, gi, gs.get(), unsafe { rapi::R_BlankString })?;
+            let s2 = replace_elt(st, gi, gs.get())?;
             private_insert_list(s2.get());
             Ok(Some(s2))
         }
@@ -1444,7 +1628,8 @@ fn build_collect_col(
     col: SEXP,
     sz: usize,
     msg: &Vals<'_>,
-    members: &[Vec<usize>],
+    offs: &[usize],
+    flat_members: &[usize],
     pairs: &[(usize, usize)],
 ) -> savvy::Result<Option<List>> {
     // SAFETY: reading a type tag.
@@ -1452,26 +1637,7 @@ fn build_collect_col(
         return decline("collect target that is not a list column");
     }
     // accept bare list or `AsIs`-only list (`vctrs::vec_cast_common` sets class = "AsIs")
-    let ok_col = if st_all_bare(&[col])? {
-        true
-    } else {
-        // SAFETY: main thread; `col` is protected by `g`; temporary empty lists
-        // are protected while compared with `R_compute_identical`.
-        unsafe {
-            rapi::protect_value(0, move || {
-                let a = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, 0));
-                rapi::SHALLOW_DUPLICATE_ATTRIB(a, col);
-                let b = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, 0));
-                let cls = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 1));
-                rapi::SET_STRING_ELT(cls, 0, rapi::Rf_mkChar(c"AsIs".as_ptr()));
-                rapi::Rf_setAttrib(b, rapi::Rf_install(c"class".as_ptr()), cls);
-                let eq = rapi::R_compute_identical(a, b, 16);
-                rapi::Rf_unprotect(3);
-                eq
-            })
-        }? != 0
-    };
-    if !ok_col {
+    if vec_bare_or_asis(col)?.is_none() {
         return decline("collect target with unsupported attributes");
     }
     let mut new_col = List::new(sz)?;
@@ -1479,7 +1645,7 @@ fn build_collect_col(
         new_col.set_value(i, Sexp(elt(col, i)))?;
     }
     for &(q, row) in pairs {
-        let part = tidyabm_core::expr::take(msg, &members[q]);
+        let part = tidyabm_core::expr::take(msg, &flat_members[offs[q]..offs[q + 1]]);
         new_col.set_value(row, expr::to_r(&part, part.len())?)?;
     }
     let nc_p = new_col.inner();
@@ -1560,15 +1726,16 @@ fn build_tell_col(
             _ => return decline("add on non-numeric values"),
         }));
     }
+    fn scatter_owned<T: Copy>(o: Cow<'_, [T]>, m: &[T], pairs: &[(usize, usize)]) -> Vec<T> {
+        let mut out = o.into_owned();
+        for &(q, row) in pairs {
+            out[row] = m[q];
+        }
+        out
+    }
     // Same-type or widening-to-old scatter without allocating `mask`/`spread_rows`.
     match (old, msg) {
-        (Vals::Dbl(o), Vals::Dbl(m)) => {
-            let mut out = o.into_owned();
-            for &(q, row) in pairs {
-                out[row] = m[q];
-            }
-            Ok(Some(Vals::Dbl(Cow::Owned(out))))
-        }
+        (Vals::Dbl(o), Vals::Dbl(m)) => Ok(Some(Vals::Dbl(Cow::Owned(scatter_owned(o, m, pairs))))),
         (Vals::Dbl(o), Vals::Int(m) | Vals::Lgl(m)) => {
             let mut out = o.into_owned();
             for &(q, row) in pairs {
@@ -1581,26 +1748,10 @@ fn build_tell_col(
             Ok(Some(Vals::Dbl(Cow::Owned(out))))
         }
         (Vals::Int(o), Vals::Int(m) | Vals::Lgl(m)) => {
-            let mut out = o.into_owned();
-            for &(q, row) in pairs {
-                out[row] = m[q];
-            }
-            Ok(Some(Vals::Int(Cow::Owned(out))))
+            Ok(Some(Vals::Int(Cow::Owned(scatter_owned(o, m, pairs)))))
         }
-        (Vals::Lgl(o), Vals::Lgl(m)) => {
-            let mut out = o.into_owned();
-            for &(q, row) in pairs {
-                out[row] = m[q];
-            }
-            Ok(Some(Vals::Lgl(Cow::Owned(out))))
-        }
-        (Vals::Str(o), Vals::Str(m)) => {
-            let mut out = o.into_owned();
-            for &(q, row) in pairs {
-                out[row] = m[q];
-            }
-            Ok(Some(Vals::Str(Cow::Owned(out))))
-        }
+        (Vals::Lgl(o), Vals::Lgl(m)) => Ok(Some(Vals::Lgl(Cow::Owned(scatter_owned(o, m, pairs))))),
+        (Vals::Str(o), Vals::Str(m)) => Ok(Some(Vals::Str(Cow::Owned(scatter_owned(o, m, pairs))))),
         (old, msg) => {
             // Type widening or incompatible types: delegate to vctrs `assign_rows()`.
             let mut mask = vec![false; sz];
@@ -1663,18 +1814,8 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         };
         ins.push(v);
     }
-    let mut xs = Vec::new();
-    if !read_globals(st, &gp.globs, &mut xs)? {
-        return decline("a global not found");
-    }
-    let Some(svals) = scope_values(plan)? else {
-        return decline("a formula-environment value that cannot be read");
-    };
-    if !read_scope(&svals, &gp.scope, &mut xs)? {
-        return decline("a formula-environment value not found");
-    }
-    let Some(more) = inputs(&xs)? else {
-        return decline("a global or scope value of an unsupported type");
+    let Some((svals, more)) = load_gp_globals_scope(plan, st, gp)? else {
+        return Ok(None);
     };
     ins.extend(more);
     // SAFETY: the program is kept alive by the plan's descriptor.
@@ -1684,47 +1825,28 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let eval_all = |rng: Option<&mut crate::rng::RRng>| -> savvy::Result<Option<Vec<DrawPair>>> {
         let mut ev = expr::Evaluator::new(rng);
         let mut out = Vec::with_capacity(nr);
-        let take_val = |v: Vals<'_>| -> Option<Vals<'static>> {
-            if v.len() == m {
-                Some(expr::owned(v))
-            } else if v.len() == 1 {
-                Some(if m == 0 {
-                    expr::owned(recycle(v, 0))
-                } else {
-                    expr::owned(v)
-                })
-            } else {
-                None
+        let mut eval_one = |k: usize| -> savvy::Result<Option<Vals<'static>>> {
+            match ev.eval(prog, k, &ins, m)? {
+                Ok(v) if v.len() == m => Ok(Some(expr::owned(v))),
+                Ok(v) if v.len() == 1 => {
+                    Ok(Some(expr::owned(if m == 0 { recycle(v, 0) } else { v })))
+                }
+                Ok(_) => decline("draw value of unexpected length"),
+                Err(d) => {
+                    expr::note_decline(&d);
+                    Ok(None)
+                }
             }
         };
         for k in 0..nr {
-            let fwd = match ev.eval(prog, k, &ins, m)? {
-                Ok(v) => match take_val(v) {
-                    Some(x) => x,
-                    None => {
-                        expr::note_decline(&Decline("draw value of unexpected length"));
-                        return Ok(None);
-                    }
-                },
-                Err(d) => {
-                    expr::note_decline(&d);
-                    return Ok(None);
-                }
+            let Some(fwd) = eval_one(k)? else {
+                return Ok(None);
             };
             let back = if endpoint {
-                match ev.eval(prog, k, &ins, m)? {
-                    Ok(v) => match take_val(v) {
-                        Some(x) => Some(x),
-                        None => {
-                            expr::note_decline(&Decline("draw value of unexpected length"));
-                            return Ok(None);
-                        }
-                    },
-                    Err(d) => {
-                        expr::note_decline(&d);
-                        return Ok(None);
-                    }
-                }
+                let Some(b) = eval_one(k)? else {
+                    return Ok(None);
+                };
+                Some(b)
             } else {
                 None
             };
@@ -1763,34 +1885,22 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 // Only overwrite in place when `.draw_<t>` and `.back_<t>` are
                 // distinct SEXPs (an earlier `.each = "edge"` step shares one).
                 let distinct = fwd_col != back_col;
-                let fwd_done = distinct
-                    && match fwd_col {
-                        Some(cf) => try_in_place(cf, &fwd)?,
-                        None => false,
-                    };
-                if !fwd_done {
-                    let mut hold = List::new(1)?;
-                    hold.set_value(0, expr::to_r(&fwd, m)?)?;
-                    let col_s = elt(hold.inner(), 0);
-                    let e1 = set_named(base, fwd_name, col_s)?;
-                    private_insert_atomic(col_s);
-                    private_insert_list(e1.get());
-                    e_cur = Some(e1);
-                }
-                let base2 = e_cur.as_ref().map_or(edges, |h| h.get());
-                let back_done = distinct
-                    && match back_col {
-                        Some(cb) => try_in_place(cb, &b)?,
-                        None => false,
-                    };
-                if !back_done {
-                    let mut hold = List::new(1)?;
-                    hold.set_value(0, expr::to_r(&b, m)?)?;
-                    let col_s = elt(hold.inner(), 0);
-                    let e2 = set_named(base2, back_name, col_s)?;
-                    private_insert_atomic(col_s);
-                    private_insert_list(e2.get());
-                    e_cur = Some(e2);
+                for (col_opt, name, val) in [(fwd_col, fwd_name, &fwd), (back_col, back_name, &b)] {
+                    let cur_base = e_cur.as_ref().map_or(edges, |h| h.get());
+                    let done = distinct
+                        && match col_opt {
+                            Some(c) => try_in_place(c, val)?,
+                            None => false,
+                        };
+                    if !done {
+                        let mut hold = List::new(1)?;
+                        hold.set_value(0, expr::to_r(val, m)?)?;
+                        let col_s = elt(hold.inner(), 0);
+                        let e1 = set_named(cur_base, name, col_s)?;
+                        private_insert_atomic(col_s);
+                        private_insert_list(e1.get());
+                        e_cur = Some(e1);
+                    }
                 }
             }
             None => {
@@ -1823,9 +1933,8 @@ pub(super) fn exec_draw(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     }
     let _ = svals;
     let st2 = match &e_cur {
-        // SAFETY: reading a static of R's (unused name: `ei` is in range).
         Some(e2) if e2.get() != edges => {
-            let s2 = with_elt(st, ei, e2.get(), unsafe { rapi::R_BlankString })?;
+            let s2 = replace_elt(st, ei, e2.get())?;
             private_insert_list(s2.get());
             s2
         }
@@ -1849,7 +1958,6 @@ fn exec_link_rel(
     cur_match: Option<&NativeMatch>,
 ) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
-    use std::collections::HashSet;
     use tidyabm_core::sample::NA_INT;
     let nil = rapi_nil();
     let Some(ri) = find_str(st, b"relations")? else {
@@ -1868,17 +1976,9 @@ fn exec_link_rel(
         return decline("relation without edges");
     };
     let edges = elt(rel, ei);
-    let gi = find_str(st, b"groups")?.ok_or_else(|| bad("no groups"))?;
-    let groups = elt(st, gi);
-    let ng = len(groups);
-    let mut sizes = Vec::with_capacity(ng);
-    for k in 0..ng {
-        match rows(elt(groups, k)) {
-            Some(r) => sizes.push(r),
-            None => return decline("a group without columns"),
-        }
-    }
-    let n: usize = sizes.iter().sum();
+    let Some((_, groups, sizes, n)) = load_groups_sizes(st)? else {
+        return Ok(None);
+    };
     if n == 0 {
         return Ok(Some(keep(st)?));
     }
@@ -1902,7 +2002,7 @@ fn exec_link_rel(
         if mv.size != 2 {
             return decline("relation link requires match size 2 (R's error)");
         }
-        if mv.id.is_empty() {
+        if mv.empty {
             return Ok(Some(keep(st)?));
         }
     }
@@ -1921,18 +2021,8 @@ fn exec_link_rel(
                 None => return decline("a column of another kind"),
             }
         }
-        let mut xs = Vec::new();
-        if !read_globals(st, &gp.globs, &mut xs)? {
-            return decline("a global not found");
-        }
-        let Some(svals) = scope_values(plan)? else {
-            return decline("a formula-environment value that cannot be read");
-        };
-        if !read_scope(&svals, &gp.scope, &mut xs)? {
-            return decline("a formula-environment value not found");
-        }
-        let Some(more) = inputs(&xs)? else {
-            return decline("a global or scope value of an unsupported type");
+        let Some((_svals, more)) = load_gp_globals_scope(plan, st, gp)? else {
+            return Ok(None);
         };
         ins.extend(more);
         if !gp.mcols.is_empty() {
@@ -2015,26 +2105,14 @@ fn exec_link_rel(
             return decline("relation self-link (R's error)");
         }
     }
-    let (Some(fi_col), Some(ti_col)) = (find_str(edges, b"from")?, find_str(edges, b"to")?) else {
-        return decline("relation edges without from/to");
+    let Some((fi_col, ti_col, ef, et)) = read_bare_edges(edges)? else {
+        return Ok(None);
     };
-    let (ec_f, ec_t) = (elt(edges, fi_col), elt(edges, ti_col));
-    if !st_all_bare(&[ec_f, ec_t])? {
-        return decline("relation edges with attributes");
-    }
-    let (Some(ef), Some(et)) = (
-        store::numbers_of::<i32>(ec_f, INTSXP)?,
-        store::numbers_of::<i32>(ec_t, INTSXP)?,
-    ) else {
-        return decline("relation edges not integer");
-    };
-    // SAFETY: reading a static of R's (indices are in range).
-    let blank = unsafe { rapi::R_BlankString };
     if lp.drop {
         if ef.is_empty() {
             return Ok(Some(keep(st)?));
         }
-        let drop_set: HashSet<(i32, i32)> = kept.iter().map(|&i| (ids[i], tgt_vec[i])).collect();
+        let drop_set: FastSet<(i32, i32)> = kept.iter().map(|&i| (ids[i], tgt_vec[i])).collect();
         let keep_e: Vec<bool> = ef
             .iter()
             .zip(et)
@@ -2046,12 +2124,18 @@ fn exec_link_rel(
         let Some(pe) = slice_tibble(edges, &keep_e)? else {
             return decline("relation edges that cannot be sliced natively");
         };
-        let r2 = with_elt(rel, ei, pe.get(), blank)?;
-        let rels2 = with_elt(rels_s, rk, r2.get(), blank)?;
-        return Ok(Some(with_elt(st, ri, rels2.get(), blank)?));
+        return Ok(Some(update_rel_edges(
+            st,
+            ri,
+            rels_s,
+            rk,
+            rel,
+            ei,
+            pe.get(),
+        )?));
     }
     // add_relation_rows(): skip pairs already present and deduplicate new pairs
-    let mut seen: HashSet<(i32, i32)> = ef.iter().copied().zip(et.iter().copied()).collect();
+    let mut seen: FastSet<(i32, i32)> = ef.iter().copied().zip(et.iter().copied()).collect();
     let mut add_rows: Vec<usize> = Vec::new();
     for &i in &kept {
         if seen.insert((ids[i], tgt_vec[i])) {
@@ -2148,9 +2232,15 @@ fn exec_link_rel(
         out.set_value(j, expr::to_r(&comb, total)?)?;
     }
     let frame = tbl_frame(out.inner(), &ecn, total)?;
-    let r2 = with_elt(rel, ei, frame.get(), blank)?;
-    let rels2 = with_elt(rels_s, rk, r2.get(), blank)?;
-    Ok(Some(with_elt(st, ri, rels2.get(), blank)?))
+    Ok(Some(update_rel_edges(
+        st,
+        ri,
+        rels_s,
+        rk,
+        rel,
+        ei,
+        frame.get(),
+    )?))
 }
 
 /// Network or relation `abm_link()` / `abm_unlink()` (`via =` for a relation).
@@ -2160,7 +2250,7 @@ pub(super) fn exec_link(
     cur_match: Option<&NativeMatch>,
 ) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::BTreeMap;
     use tidyabm_core::sample::NA_INT;
     let lp = plan.link.as_ref().ok_or_else(|| bad("no link"))?;
     if let Some(via) = lp.via {
@@ -2183,40 +2273,19 @@ pub(super) fn exec_link(
         Some(None) => return decline("malformed match"),
         Some(Some(mv)) => mv,
     };
-    if mv.id.is_empty() {
+    if mv.empty {
         return Ok(Some(keep(st)?));
     }
     // validate existing edges columns (`from`/`to`; `!drop` requires no drawn/extra cols)
-    let (Some(fi_col), Some(ti_col)) = (find_str(edges, b"from")?, find_str(edges, b"to")?) else {
-        return decline("edges without from/to");
+    let Some((_, _, ef, et)) = read_bare_edges(edges)? else {
+        return Ok(None);
     };
-    let (ec_f, ec_t) = (elt(edges, fi_col), elt(edges, ti_col));
-    if !st_all_bare(&[ec_f, ec_t])? {
-        return decline("edges with attributes");
-    }
-    let (Some(ef), Some(et)) = (
-        store::numbers_of::<i32>(ec_f, INTSXP)?,
-        store::numbers_of::<i32>(ec_t, INTSXP)?,
-    ) else {
-        return decline("edges that are not integers");
-    };
-    if ef.len() != et.len() {
-        return decline("malformed edges");
-    }
     if !drop_edges && len(edges) != 2 {
         return decline("edges with drawn or extra columns");
     }
-    let gi = find_str(st, b"groups")?.ok_or_else(|| bad("no groups"))?;
-    let groups = elt(st, gi);
-    let ng = len(groups);
-    let mut sizes = Vec::with_capacity(ng);
-    for k in 0..ng {
-        match rows(elt(groups, k)) {
-            Some(r) => sizes.push(r),
-            None => return decline("a group without columns"),
-        }
-    }
-    let n: usize = sizes.iter().sum();
+    let Some((_, groups, sizes, n)) = load_groups_sizes(st)? else {
+        return Ok(None);
+    };
     if n == 0 {
         return Ok(Some(keep(st)?));
     }
@@ -2232,18 +2301,8 @@ pub(super) fn exec_link(
                 None => return decline("a column of another kind"),
             }
         }
-        let mut xs = Vec::new();
-        if !read_globals(st, &gp.globs, &mut xs)? {
-            return decline("a global not found");
-        }
-        let Some(svals) = scope_values(plan)? else {
-            return decline("a formula-environment value that cannot be read");
-        };
-        if !read_scope(&svals, &gp.scope, &mut xs)? {
-            return decline("a formula-environment value not found");
-        }
-        let Some(more) = inputs(&xs)? else {
-            return decline("a global or scope value of an unsupported type");
+        let Some((_svals, more)) = load_gp_globals_scope(plan, st, gp)? else {
+            return Ok(None);
         };
         ins.extend(more);
         if !gp.mcols.is_empty() {
@@ -2270,7 +2329,7 @@ pub(super) fn exec_link(
         vec![true; n]
     };
     // build canonical deduplicated pairs from the standing match
-    let mut seen_pair: HashSet<(i32, i32)> = HashSet::new();
+    let mut seen_pair: FastSet<(i32, i32)> = FastSet::default();
     let mut pairs: Vec<(i32, i32)> = Vec::new();
     if mv.size == 2 {
         for i in 0..n {
@@ -2327,7 +2386,7 @@ pub(super) fn exec_link(
                 *m = true;
             }
         }
-        let existing: HashSet<(i32, i32)> = ef
+        let existing: FastSet<(i32, i32)> = ef
             .iter()
             .zip(et)
             .map(|(&a, &b)| (a.min(b), a.max(b)))
@@ -2354,10 +2413,7 @@ pub(super) fn exec_link(
         out.set_value(0, expr::to_r(&Vals::Int(Cow::Owned(nf)), total)?)?;
         out.set_value(1, expr::to_r(&Vals::Int(Cow::Owned(nt)), total)?)?;
         let frame = tbl_frame_named(out.inner(), &[c"from", c"to"], total)?;
-        // SAFETY: reading a static of R's (unused name: `ei` is in range).
-        Ok(Some(with_elt(st, ei, frame.get(), unsafe {
-            rapi::R_BlankString
-        })?))
+        Ok(Some(replace_elt(st, ei, frame.get())?))
     } else {
         let keep_e: Vec<bool> = ef
             .iter()
@@ -2370,10 +2426,7 @@ pub(super) fn exec_link(
         let Some(pe) = slice_tibble(edges, &keep_e)? else {
             return decline("edges that cannot be sliced natively");
         };
-        // SAFETY: reading a static of R's (unused name: `ei` is in range).
-        Ok(Some(with_elt(st, ei, pe.get(), unsafe {
-            rapi::R_BlankString
-        })?))
+        Ok(Some(replace_elt(st, ei, pe.get())?))
     }
 }
 
@@ -2425,29 +2478,13 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let mut groups_sexp = nil;
     let mut sizes: Vec<usize> = Vec::new();
     if need_agents {
-        let gi = find_str(st, b"groups")?.ok_or_else(|| bad("no groups"))?;
-        groups_sexp = elt(st, gi);
-        let ng = len(groups_sexp);
-        sizes.reserve(ng);
-        for k in 0..ng {
-            match rows(elt(groups_sexp, k)) {
-                Some(r) => sizes.push(r),
-                None => return decline("a group without columns"),
-            }
-        }
-        let n_ag: usize = sizes.iter().sum();
-        let (Some(fc), Some(tc)) = (find_str(edges, b"from")?, find_str(edges, b"to")?) else {
-            return decline("relation edges without from/to");
+        let Some((_, gs, szs, n_ag)) = load_groups_sizes(st)? else {
+            return Ok(None);
         };
-        let (ecf, ect) = (elt(edges, fc), elt(edges, tc));
-        if !st_all_bare(&[ecf, ect])? {
-            return decline("relation edges with attributes");
-        }
-        let (Some(ef), Some(et)) = (
-            store::numbers_of::<i32>(ecf, INTSXP)?,
-            store::numbers_of::<i32>(ect, INTSXP)?,
-        ) else {
-            return decline("relation edges that are not integers");
+        groups_sexp = gs;
+        sizes = szs;
+        let Some((_, _, ef, et)) = read_bare_edges(edges)? else {
+            return Ok(None);
         };
         if ef.len() != m || et.len() != m {
             return decline("malformed relation edges");
@@ -2512,18 +2549,8 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             _ => return Err(bad("pairs vkind")),
         }
     }
-    let mut xs = Vec::new();
-    if !read_globals(st, &gp.globs, &mut xs)? {
-        return decline("a global not found");
-    }
-    let Some(svals) = scope_values(plan)? else {
-        return decline("a formula-environment value that cannot be read");
-    };
-    if !read_scope(&svals, &gp.scope, &mut xs)? {
-        return decline("a formula-environment value not found");
-    }
-    let Some(more) = inputs(&xs)? else {
-        return decline("a global or scope value of an unsupported type");
+    let Some((_svals, more)) = load_gp_globals_scope(plan, st, gp)? else {
+        return Ok(None);
     };
     ins.extend(more);
     // SAFETY: the program is kept alive by the plan's descriptor.
@@ -2585,9 +2612,13 @@ pub(super) fn exec_pairs(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     let Some(e2) = e2 else {
         return Ok(Some(keep(st)?));
     };
-    // SAFETY: reading a static of R's (unused names: indices are in range).
-    let blank = unsafe { rapi::R_BlankString };
-    let rel2 = with_elt(rel, ei, e2.get(), blank)?;
-    let rels2 = with_elt(rels, rel_i, rel2.get(), blank)?;
-    Ok(Some(with_elt(st, ri, rels2.get(), blank)?))
+    Ok(Some(update_rel_edges(
+        st,
+        ri,
+        rels,
+        rel_i,
+        rel,
+        ei,
+        e2.get(),
+    )?))
 }

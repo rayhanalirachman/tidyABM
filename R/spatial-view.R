@@ -123,18 +123,17 @@ abm_view_lattice <- function(result, fill = NULL, file = NULL, agents = FALSE,
   }
 
   # the cells: each layer is one run-length string per tick ------------------
+  wh <- w * h
+  n_ticks <- length(ticks)
+  cell_idx <- (cells$.x - 1L) + (cells$.y - 1L) * w
+  cell_t <- match(cells$tick, ticks)
+  cell_pos <- cell_idx + 1L + (cell_t - 1L) * (wh + 1L)
   cell_layers <- list()
   add_cell_layer <- function(values, role, name, colours) {
     enc <- encode_values(values, colours, name = name)
-    idx <- (cells$.x - 1L) + (cells$.y - 1L) * w
-    by_tick <- split(seq_len(nrow(cells)), factor(cells$tick, levels = ticks))
-    strings <- vapply(by_tick, function(i) {
-      frame <- rep(NA_integer_, w * h)
-      frame[idx[i] + 1L] <- enc$codes[i]
-      rle_encode(frame)
-    }, "")
+    strings <- rle_encode_frames(enc$codes, cell_pos, wh, n_ticks)
     cell_layers[[length(cell_layers) + 1L]] <<-
-      list(spec = c(enc$spec, list(role = role)), frames = unname(as.list(strings)))
+      list(spec = c(enc$spec, list(role = role)), frames = as.list(strings))
   }
   if (!rlang::quo_is_null(fill)) {
     add_cell_layer(eval_over(fill, cells, "fill"), "fill", label_of("fill", fill),
@@ -169,17 +168,54 @@ abm_view_lattice <- function(result, fill = NULL, file = NULL, agents = FALSE,
     hover_cols <- hover_cols[vapply(hover_cols, function(x) !all(is.na(movers[[x]])), TRUE)]
     hov <- lapply(hover_cols, function(x) encode_values(movers[[x]], NULL, name = x,
                                                         exact = TRUE))
-    m <- cbind((movers$.x - 1L) + (movers$.y - 1L) * w, movers$.id,
-               group$codes, col$codes)
-    for (hv in hov) m <- cbind(m, hv$codes)
-    by_tick <- split(seq_len(nrow(movers)), factor(movers$tick, levels = ticks))
+    fmt_col <- function(v) {
+      s <- as.character(v)
+      if (anyNA(v)) s[is.na(v)] <- "null"
+      s
+    }
+    rows_chr <- c(
+      list(
+        fmt_col((movers$.x - 1L) + (movers$.y - 1L) * w),
+        fmt_col(movers$.id),
+        fmt_col(group$codes),
+        fmt_col(col$codes)
+      ),
+      lapply(hov, function(hv) fmt_col(hv$codes))
+    )
+    stride <- length(rows_chr)
+    cm <- do.call(rbind, rows_chr)
+    mov_t <- match(movers$tick, ticks)
+    if (is.unsorted(mov_t)) {
+      ord_m <- order(mov_t)
+      cm <- cm[, ord_m, drop = FALSE]
+      mov_t <- mov_t[ord_m]
+    }
+    cnts <- tabulate(mov_t, nbins = n_ticks)
+    nz <- which(cnts > 0L)
+    frame_strs <- rep("[]", n_ticks)
+    if (length(nz)) {
+      seps <- rep(",", length(cm))
+      ends <- cumsum(cnts[nz]) * stride
+      if (length(ends) > 1L) seps[ends[-length(ends)]] <- "]|["
+      seps[ends[length(ends)]] <- "]"
+      joined_ag <- paste0("[", paste0(cm, seps, collapse = ""))
+      frame_strs[nz] <- if (length(nz) == 1L) joined_ag else strsplit(joined_ag, "|", fixed = TRUE)[[1L]]
+    }
     agent_data <- list(
       groups = group$spec$levels,
       colour = col$spec,
       hover = lapply(hov, function(hv) hv$spec),
-      stride = ncol(m),
-      frames = unname(lapply(by_tick, function(i) as.vector(t(m[i, , drop = FALSE]))))
+      stride = stride,
+      frames = raw_json(paste0("[", paste0(frame_strs, collapse = ","), "]"))
     )
+  }
+
+  frames_json <- if (!length(cell_layers)) {
+    raw_json(paste0("[", paste0(rep("[]", n_ticks), collapse = ","), "]"))
+  } else {
+    l_strs <- lapply(cell_layers, function(l) json_string(unlist(l$frames, use.names = FALSE)))
+    per_t <- do.call(paste, c(l_strs, list(sep = ",")))
+    raw_json(paste0("[[", paste0(per_t, collapse = "],["), "]]"))
   }
 
   data <- list(
@@ -187,9 +223,7 @@ abm_view_lattice <- function(result, fill = NULL, file = NULL, agents = FALSE,
     subtitle = subtitle,
     w = w, h = h, ticks = as.list(ticks), fps = fps,
     layers = lapply(cell_layers, function(l) l$spec),
-    frames = lapply(seq_along(ticks), function(t) {
-      lapply(cell_layers, function(l) l$frames[[t]])
-    }),
+    frames = frames_json,
     agents = agent_data
   )
   file <- file %||% tempfile(fileext = ".html")
@@ -231,8 +265,18 @@ eval_over <- function(quo, rows, arg, call = rlang::caller_env()) {
 encode_values <- function(values, colours = NULL, name, exact = FALSE,
                           call = rlang::caller_env()) {
   if (is.logical(values) || is.character(values) || is.factor(values)) {
-    levels <- if (is.factor(values)) levels(values) else sort(unique(values[!is.na(values)]))
-    levels <- as.character(levels)
+    if (is.logical(values)) {
+      has_f <- any(!values, na.rm = TRUE)
+      has_t <- any(values, na.rm = TRUE)
+      levels <- c(if (has_f) "FALSE", if (has_t) "TRUE")
+      codes <- if (has_f && has_t) as.integer(values) else as.integer(values) * 0L
+    } else if (is.factor(values)) {
+      levels <- as.character(levels(values))
+      codes <- as.integer(values) - 1L
+    } else {
+      levels <- sort(unique(values[!is.na(values)]))
+      codes <- match(values, levels) - 1L
+    }
     if (length(levels) > 64L) {
       abm_abort(
         c("{.code {name}} has {length(levels)} levels; the viewer draws at most 64.",
@@ -244,7 +288,7 @@ encode_values <- function(values, colours = NULL, name, exact = FALSE,
     return(list(
       spec = list(name = name, type = "discrete", levels = as.list(levels),
                   colours = as.list(unname(cols))),
-      codes = match(as.character(values), levels) - 1L
+      codes = codes
     ))
   }
   if (!is.numeric(values)) {
@@ -308,11 +352,34 @@ code_symbols <- strsplit(
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-:", ""
 )[[1]]
 
+code_frame_lut <- c("|", ".", ".", code_symbols)
+
 rle_encode <- function(codes) {
-  sym <- code_symbols[codes + 1L]
-  sym[is.na(codes)] <- "."
-  r <- rle(sym)
-  paste0(r$values, ifelse(r$lengths > 1L, r$lengths, ""), collapse = "")
+  c_int <- codes
+  c_int[is.na(c_int)] <- -2L
+  r <- rle(c_int)
+  tok <- code_frame_lut[r$values + 4L]
+  gt1 <- which(r$lengths > 1L)
+  if (length(gt1)) tok[gt1] <- paste0(tok[gt1], r$lengths[gt1])
+  paste0(tok, collapse = "")
+}
+
+rle_encode_frames <- function(codes, cell_pos, wh, n_ticks) {
+  mat <- matrix(-2L, nrow = wh + 1L, ncol = n_ticks)
+  c_int <- codes
+  c_int[is.na(c_int)] <- -2L
+  mat[cell_pos] <- c_int
+  mat[wh + 1L, ] <- -3L
+  r <- rle(as.vector(mat))
+  nv <- length(r$values) - 1L
+  vals <- r$values[seq_len(nv)]
+  lens <- r$lengths[seq_len(nv)]
+  tok <- code_frame_lut[vals + 4L]
+  gt1 <- which(lens > 1L & vals != -3L)
+  if (length(gt1)) tok[gt1] <- paste0(tok[gt1], lens[gt1])
+  joined <- paste0(tok, collapse = "")
+  if (n_ticks == 1L) return(joined)
+  strsplit(joined, "|", fixed = TRUE)[[1L]]
 }
 
 #' A small JSON writer: enough for the viewer's data
@@ -321,40 +388,75 @@ rle_encode <- function(codes) {
 #' length one a scalar and any other atomic vector an array (so a one-element
 #' array is written as `as.list(x)`). `NA`, `NaN` and infinities are `null`.
 #' @noRd
+raw_json <- function(s) structure(s, class = "abm_raw_json")
+
 to_json <- function(x) {
+  if (inherits(x, "abm_raw_json")) return(unclass(x))
   if (is.null(x)) return("null")
   if (is.list(x)) {
+    nx <- length(x)
+    if (!nx) return("[]")
+    if (is.null(names(x)) && all(lengths(x) == 1L)) {
+      if (all(vapply(x, function(e) is.character(e) && !is.object(e), NA))) {
+        u <- unlist(x, use.names = FALSE)
+        s <- json_string(u)
+        if (anyNA(u)) s[is.na(u)] <- "null"
+        return(paste0("[", paste0(s, collapse = ","), "]"))
+      }
+      if (all(vapply(x, function(e) is.integer(e) && !is.object(e), NA))) {
+        u <- unlist(x, use.names = FALSE)
+        s <- as.character(u)
+        if (anyNA(u)) s[is.na(u)] <- "null"
+        return(paste0("[", paste0(s, collapse = ","), "]"))
+      }
+    }
     inner <- vapply(x, to_json, "", USE.NAMES = FALSE)
-    if (!is.null(names(x)) && length(x)) {
+    if (!is.null(names(x))) {
       return(paste0("{", paste0(json_string(names(x)), ":", inner, collapse = ","), "}"))
     }
     return(paste0("[", paste0(inner, collapse = ","), "]"))
   }
   if (is.factor(x)) x <- as.character(x)
+  if (!length(x)) return("[]")
+  if (is.integer(x)) {
+    s <- as.character(x)
+    if (anyNA(x)) s[is.na(x)] <- "null"
+    if (length(x) == 1L) return(s)
+    return(paste0("[", paste0(s, collapse = ","), "]"))
+  }
   if (is.character(x)) {
     s <- json_string(x)
-  } else if (is.logical(x)) {
+    if (anyNA(x)) s[is.na(x)] <- "null"
+    if (length(x) == 1L) return(s)
+    return(paste0("[", paste0(s, collapse = ","), "]"))
+  }
+  if (is.logical(x)) {
     s <- ifelse(x, "true", "false")
+    if (anyNA(x)) s[is.na(x)] <- "null"
   } else if (is.numeric(x)) {
     s <- formatC(x, digits = 15L, format = "g", width = 1L)
     s <- sub("^\\s+", "", s)
+    bad <- is.na(x) | !is.finite(x)
+    if (any(bad)) s[bad] <- "null"
   } else {
     abm_abort("Cannot write {.cls {class(x)}} as JSON.", class = "tidyABM_internal",
               .internal = TRUE)
   }
-  s[is.na(x) | (is.numeric(x) & !is.finite(x))] <- "null"
   if (length(x) == 1L) return(s)
   paste0("[", paste0(s, collapse = ","), "]")
 }
 
 json_string <- function(x) {
-  x <- gsub("\\", "\\\\", x, fixed = TRUE)
-  x <- gsub("\"", "\\\"", x, fixed = TRUE)
-  x <- gsub("\n", "\\n", x, fixed = TRUE)
-  x <- gsub("\r", "\\r", x, fixed = TRUE)
-  x <- gsub("\t", "\\t", x, fixed = TRUE)
-  x <- gsub("[[:cntrl:]]", " ", x)
-  x <- gsub("</", "<\\/", x, fixed = TRUE)       # never close the <script>
+  if (!length(x)) return(character())
+  if (any(grepl("[\\\\\"<[:cntrl:]]", x, perl = TRUE))) {
+    x <- gsub("\\", "\\\\", x, fixed = TRUE)
+    x <- gsub("\"", "\\\"", x, fixed = TRUE)
+    x <- gsub("\n", "\\n", x, fixed = TRUE)
+    x <- gsub("\r", "\\r", x, fixed = TRUE)
+    x <- gsub("\t", "\\t", x, fixed = TRUE)
+    x <- gsub("[[:cntrl:]]", " ", x)
+    x <- gsub("</", "<\\/", x, fixed = TRUE)       # never close the <script>
+  }
   paste0("\"", x, "\"")
 }
 

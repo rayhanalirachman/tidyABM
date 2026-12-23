@@ -3,6 +3,7 @@
 //! firms, and `sum(loan[.group == "firm"])` too. The skipped rows add nothing, so the
 //! value is the one over all rows, bit for bit.
 
+use crate::calls::Fun;
 use crate::expr::{lend, Bin, Konst, Node, Red, Un, Vals};
 
 /// A column of the stacked groups.
@@ -59,6 +60,16 @@ impl Windows {
         let all = (0, self.n);
         match c {
             Node::Cse(_, _, x) => self.not_false(x),
+            Node::Unary(Un::Not, x) => {
+                let mut inner = x.as_ref();
+                while let Node::Cse(_, _, z) = inner {
+                    inner = z.as_ref();
+                }
+                match inner {
+                    Node::Unary(Un::IsNa | Un::IsNaN, v) => self.known(v),
+                    _ => all,
+                }
+            }
             Node::Bin(Bin::And, a, b) => both(self.not_false(a), self.not_false(b)),
             Node::Bin(Bin::Or, a, b) => hull(self.not_false(a), self.not_false(b)),
             Node::Bin(Bin::Eq, a, b) => match (&**a, &**b) {
@@ -104,10 +115,7 @@ impl Windows {
         let inner = |x: &Node| self.per_row(x, ins) == Some(true);
         let w = match x {
             Node::Index(v, c) => {
-                if !matches!(&**c, Node::Bin(op, ..) if !matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Div))
-                    || !inner(v)
-                    || !inner(c)
-                {
+                if !is_logical_cmp(c) || !inner(v) || !inner(c) {
                     return None;
                 }
                 let w = self.not_false(c);
@@ -117,17 +125,69 @@ impl Windows {
                     w
                 }
             }
-            _ if !inner(x) => return None,
             _ => {
-                let w = if sum { self.not_false(x) } else { (0, self.n) };
-                if na_rm {
-                    both(w, self.known(x))
+                if let Some((c, kv)) = self.same_indexed(x, ins) {
+                    let w = self.not_false(c);
+                    if na_rm {
+                        both(w, both(kv, self.known(c)))
+                    } else {
+                        w
+                    }
+                } else if !inner(x) {
+                    return None;
                 } else {
-                    w
+                    let w = if sum { self.not_false(x) } else { (0, self.n) };
+                    if na_rm {
+                        both(w, self.known(x))
+                    } else {
+                        w
+                    }
                 }
             }
         };
         (w.0 < w.1 && w.1 - w.0 < self.n).then_some(w)
+    }
+
+    /// Elementwise tree over one or more `v_i[c]` leaves sharing the exact same logical
+    /// filter `c` (plus optional scalar constants/inputs), e.g. `lossg[.group == "firm"] - seize[.group == "firm"]`.
+    fn same_indexed<'a>(&self, x: &'a Node, ins: &[Vals]) -> Option<(&'a Node, W)> {
+        fn merge_cond<'a>(
+            a: Option<(&'a Node, W)>,
+            b: Option<(&'a Node, W)>,
+            all: W,
+        ) -> Option<Option<(&'a Node, W)>> {
+            match (a, b) {
+                (None, None) => Some(None),
+                (Some(p), None) | (None, Some(p)) => Some(Some((p.0, both(p.1, all)))),
+                (Some((c1, w1)), Some((c2, w2))) => {
+                    same_cond_ast(c1, c2).then_some(Some((c1, both(w1, w2))))
+                }
+            }
+        }
+        fn walk<'a>(w: &Windows, x: &'a Node, ins: &[Vals]) -> Option<Option<(&'a Node, W)>> {
+            match x {
+                Node::Cse(_, _, inner) => walk(w, inner, ins),
+                Node::Const(_) => Some(None),
+                Node::Input(k) if *k >= w.cols.len() && ins.get(*k)?.len() == 1 => Some(None),
+                Node::Index(v, c) => {
+                    if !is_logical_cmp(c)
+                        || w.per_row(v, ins) != Some(true)
+                        || w.per_row(c, ins) != Some(true)
+                    {
+                        return None;
+                    }
+                    Some(Some((c.as_ref(), w.known(v))))
+                }
+                Node::Abs(a) | Node::Unary(_, a) | Node::Cast(false, a) => walk(w, a, ins),
+                Node::Bin(_, a, b) => {
+                    let ra = walk(w, a, ins)?;
+                    let rb = walk(w, b, ins)?;
+                    merge_cond(ra, rb, (0, w.n))
+                }
+                _ => None,
+            }
+        }
+        walk(self, x, ins).flatten()
     }
 
     /// The reduction `x` makes of one argument: the argument, `na.rm`, and whether it
@@ -138,6 +198,10 @@ impl Windows {
             Node::ReduceNaRm(r, x) => Some((x, true, *r == Red::Sum)),
             Node::Extreme(_, na_rm, v) if v.len() == 1 => Some((&v[0], *na_rm, false)),
             Node::AnyAll(any, na_rm, x) => Some((x, *na_rm, *any)),
+            Node::Fun(Fun::Median(na_rm) | Fun::Var(na_rm) | Fun::Sd(na_rm), v) if v.len() == 1 => {
+                Some((&v[0], *na_rm, false))
+            }
+            Node::Fun(Fun::Quantile(na_rm), v) if v.len() == 2 => Some((&v[0], *na_rm, false)),
             _ => None,
         }
     }
@@ -167,6 +231,34 @@ impl Windows {
         self.mark(node, None, ins, full);
     }
 
+    /// Accumulates in `used[k]` the row hull `(lo, hi)` over which column `k` is actually read.
+    pub fn mark_used(&self, node: &Node, ins: &[Vals], used: &mut [Option<W>]) {
+        if let Some(w) = Self::arg(node).and_then(|(x, na_rm, sum)| self.of_arg(x, na_rm, sum, ins))
+        {
+            let x = Self::arg(node).expect("a reduction").0;
+            self.mark_used_in(x, Some(w), ins, used);
+            return;
+        }
+        self.mark_used_in(node, None, ins, used);
+    }
+
+    fn mark_used_in(&self, node: &Node, w: Option<W>, ins: &[Vals], used: &mut [Option<W>]) {
+        if let Node::Input(k) = node {
+            if *k < self.cols.len() {
+                let span = w.unwrap_or((0, self.n));
+                used[*k] = Some(match used[*k] {
+                    Some(prev) => hull(prev, span),
+                    None => span,
+                });
+            }
+            return;
+        }
+        node.each_child(&mut |x| match w {
+            Some(_) => self.mark_used_in(x, w, ins, used),
+            None => self.mark_used(x, ins, used),
+        });
+    }
+
     fn mark(&self, node: &Node, w: Option<W>, ins: &[Vals], full: &mut [bool]) {
         if let Node::Input(k) = node {
             if let Some(c) = self.cols.get(*k) {
@@ -178,5 +270,35 @@ impl Windows {
             Some(_) => self.mark(x, w, ins, full),
             None => self.mark_full(x, ins, full),
         });
+    }
+}
+
+fn is_logical_cmp(mut c: &Node) -> bool {
+    while let Node::Cse(_, _, inner) = c {
+        c = inner;
+    }
+    matches!(c, Node::Bin(op, ..) if !matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Div))
+}
+
+fn same_cond_ast(mut a: &Node, mut b: &Node) -> bool {
+    while let Node::Cse(_, _, inner) = a {
+        a = inner;
+    }
+    while let Node::Cse(_, _, inner) = b {
+        b = inner;
+    }
+    match (a, b) {
+        (Node::Input(x), Node::Input(y)) => x == y,
+        (Node::Const(x), Node::Const(y)) => match (x, y) {
+            (Konst::Lgl(p), Konst::Lgl(q)) | (Konst::Int(p), Konst::Int(q)) => p == q,
+            (Konst::Dbl(p), Konst::Dbl(q)) => p.to_bits() == q.to_bits(),
+            (Konst::Str(p), Konst::Str(q)) => p == q,
+            _ => false,
+        },
+        (Node::Unary(ox, x), Node::Unary(oy, y)) => ox == oy && same_cond_ast(x, y),
+        (Node::Bin(ox, a1, a2), Node::Bin(oy, b1, b2)) => {
+            ox == oy && same_cond_ast(a1, b1) && same_cond_ast(a2, b2)
+        }
+        _ => false,
     }
 }

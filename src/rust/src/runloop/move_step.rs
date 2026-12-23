@@ -94,6 +94,42 @@ impl FreeSet {
     }
 }
 
+/// A random neighbour each for the agents in `cells` (one vector per group; those of `who`,
+/// which runs over all the groups); one outside the lattice or without neighbours stays. A
+/// function of its own over slices, so that nothing in the loop is reloaded from memory.
+#[inline(never)]
+fn random_steps(
+    cells: &mut [Vec<i32>],
+    who: Option<&[bool]>,
+    (off, idx): &(Vec<u32>, Vec<i32>),
+    draws: &mut match_step::FastBitDraws<'_>,
+) {
+    let (off, idx) = (&off[..], &idx[..]);
+    let mut bits = [0u32; 128];
+    let (mut at, mut have) = (0, 0);
+    for (row, cell) in cells.iter_mut().flatten().enumerate() {
+        let stays = who.is_some_and(|w| !w[row]);
+        // (NA wraps to a cell past the end)
+        let c = cell.wrapping_sub(1) as u32 as usize;
+        if stays || c >= off.len() - 1 {
+            continue;
+        }
+        let (a, deg) = (off[c], off[c + 1] - off[c]);
+        if deg > 0 {
+            let k = draws.index_of_block(&mut bits, &mut at, &mut have, deg);
+            *cell = idx[a as usize + k];
+        }
+    }
+}
+
+/// Are all of `cells` cells of a lattice of `ncell`?
+fn on_lattice(cells: &[i32], ncell: i32) -> bool {
+    // (NA and 0 wrap past the end)
+    cells.iter().fold(true, |ok, &c| {
+        ok & ((c.wrapping_sub(1) as u32) < ncell as u32)
+    })
+}
+
 fn coords_match(col: Option<SEXP>, lv: &Vals<'_>, cell: &[i32]) -> savvy::Result<bool> {
     let Some(cs) = col else {
         return Ok(false);
@@ -103,7 +139,13 @@ fn coords_match(col: Option<SEXP>, lv: &Vals<'_>, cell: &[i32]) -> savvy::Result
     }
     Ok(match (expr::vals_of(cs, false)?, lv) {
         (Some(Vals::Int(a)), Vals::Int(b)) => {
-            a.len() == cell.len() && a.iter().zip(cell).all(|(&x, &c)| x == b[c as usize - 1])
+            // by blocks: no branch per row, and still out at the first that differ
+            a.len() == cell.len()
+                && a.chunks(256).zip(cell.chunks(256)).all(|(a, cell)| {
+                    a.iter()
+                        .zip(cell)
+                        .fold(true, |ok, (&x, &c)| ok & (x == b[c as usize - 1]))
+                })
         }
         (Some(Vals::Dbl(a)), Vals::Dbl(b)) => {
             a.len() == cell.len()
@@ -133,16 +175,10 @@ fn commit_grid_group(
     let n = cell.len();
     let cp = cell.as_ptr();
     let old_ncol = len(g);
-    let mut x_pos = xi.unwrap_or(old_ncol);
+    let x_pos = xi.unwrap_or(old_ncol);
     let append_x = lx.is_some() && xi.is_none();
-    let mut y_pos = yi.unwrap_or(old_ncol + usize::from(append_x));
+    let y_pos = yi.unwrap_or(old_ncol + usize::from(append_x));
     let append_y = ly.is_some() && yi.is_none();
-    if append_x && !append_y {
-        x_pos = old_ncol;
-    }
-    if append_y && !append_x {
-        y_pos = old_ncol;
-    }
     let new_ncol = old_ncol + usize::from(append_x) + usize::from(append_y);
     #[derive(Clone, Copy)]
     enum Src {
@@ -336,6 +372,159 @@ fn same_continuous_space(sp: SEXP, mv: &MovePlan) -> savvy::Result<bool> {
             _ => false,
         }
     }))
+}
+
+#[allow(clippy::large_enum_variant)]
+enum TieRng<'a> {
+    Fast(match_step::FastBitDraws<'a>),
+    R(&'a mut crate::rng::RRng),
+}
+
+impl<'a> TieRng<'a> {
+    fn new(r: &'a mut crate::rng::RRng, n_hint: usize) -> Self {
+        if r.is_fast() {
+            Self::Fast(match_step::FastBitDraws::new(r, n_hint))
+        } else {
+            Self::R(r)
+        }
+    }
+
+    #[inline(always)]
+    fn pick(&mut self, n: usize) -> usize {
+        match self {
+            TieRng::Fast(fd) => fd.index(n as u32),
+            TieRng::R(r) => tidyabm_core::sample::RDraws::unif_index(*r, n as f64) as usize,
+        }
+    }
+}
+
+fn read_f64_col(s: SEXP, na_real: f64) -> savvy::Result<Option<Vec<f64>>> {
+    if !st_all_bare(&[s])? {
+        return Ok(None);
+    }
+    let Some(v) = expr::vals_of(s, false)? else {
+        return Ok(None);
+    };
+    Ok(vals_as_f64(&v, na_real))
+}
+
+fn scores_from_vals(val: &Vals<'_>, fill_na: f64) -> Option<Vec<f64>> {
+    use tidyabm_core::sample::NA_INT;
+    match val {
+        Vals::Dbl(x) => Some(
+            x.iter()
+                .map(|&v| if v.is_nan() { fill_na } else { v })
+                .collect(),
+        ),
+        Vals::Int(x) | Vals::Lgl(x) => Some(
+            x.iter()
+                .map(|&v| if v == NA_INT { fill_na } else { f64::from(v) })
+                .collect(),
+        ),
+        Vals::Str(_) => None,
+    }
+}
+
+#[inline]
+fn move_occupied(occupied: &mut [i32], here: i32, target: i32) -> bool {
+    if here < 1 || target < 1 || here as usize > occupied.len() || target as usize > occupied.len()
+    {
+        return false;
+    }
+    occupied[here as usize - 1] -= 1;
+    occupied[target as usize - 1] += 1;
+    true
+}
+
+/// Write updated continuous-move column `vals` into `g` at `col_idx` (in place if
+/// possible, else copy-on-write into a private replacement group).
+fn commit_cont_col(
+    g: SEXP,
+    col_idx: usize,
+    name: SEXP,
+    vals: Vals<'static>,
+    active: &[usize],
+    sz: usize,
+) -> savvy::Result<Option<H>> {
+    use std::borrow::Cow;
+    let sub = (active.len() < sz).then_some(active);
+    let c = elt(g, col_idx);
+    if write_col_in_place(c, &vals, sub, None, sz)? {
+        return Ok(None);
+    }
+    let full = if sub.is_some() {
+        match vals {
+            Vals::Dbl(nv) => {
+                let mut v = store::numbers_of::<f64>(c, rapi::REALSXP)?
+                    .ok_or_else(|| bad("old cont dbl col"))?
+                    .to_vec();
+                for (q, &row_i) in active.iter().enumerate() {
+                    v[row_i] = nv[q];
+                }
+                Vals::Dbl(Cow::Owned(v))
+            }
+            Vals::Int(nv) => {
+                let mut v = store::numbers_of::<i32>(c, INTSXP)?
+                    .ok_or_else(|| bad("old cont int col"))?
+                    .to_vec();
+                for (q, &row_i) in active.iter().enumerate() {
+                    v[row_i] = nv[q];
+                }
+                Vals::Int(Cow::Owned(v))
+            }
+            other => other,
+        }
+    } else {
+        vals
+    };
+    let mut hold = List::new(1)?;
+    hold.set_value(0, expr::to_r(&full, sz)?)?;
+    let col_s = elt(hold.inner(), 0);
+    let g2 = set_named(g, name, col_s)?;
+    private_insert_atomic(col_s);
+    private_insert_list(g2.get());
+    Ok(Some(g2))
+}
+
+/// The most cells the four arms of [`best_on_arms()`] have together.
+const ARMS: usize = 64;
+
+/// The best (`UP`: highest) score of an agent's own cell `(hx, hy)`, worth `here`, and the
+/// cells up to `rk` steps north, south, east and west of it, round the edges: the cells that
+/// have it (1-based) go in `ties`, their number is returned. A function of its own, without a
+/// branch per cell, so that the loops keep their values in registers.
+#[inline(never)]
+fn best_on_arms<const UP: bool>(
+    open: &[i32],
+    (gw, gh, hx, hy): (usize, usize, usize, usize),
+    rk: usize,
+    here: i32,
+    ties: &mut [i32; ARMS + 1],
+) -> usize {
+    let (mut at, mut val) = ([0u32; ARMS], [0i32; ARMS]);
+    let up = |c: usize, dim: usize| if c >= dim { c - dim } else { c };
+    let row = hy * gw;
+    let mut best = here;
+    for k in 1..=rk {
+        let arms = [
+            up(hy + k, gh) * gw + hx,
+            up(hy + gh - k, gh) * gw + hx,
+            row + up(hx + k, gw),
+            row + up(hx + gw - k, gw),
+        ];
+        for (a, c) in arms.into_iter().enumerate() {
+            let (s, i) = (open[c], (a * rk + k - 1) % ARMS);
+            (at[i], val[i]) = (c as u32, s);
+            best = if UP { best.max(s) } else { best.min(s) };
+        }
+    }
+    ties[0] = row as i32 + hx as i32 + 1;
+    let mut m = usize::from(here == best);
+    for (&v, &c) in val.iter().zip(&at).take(4 * rk) {
+        ties[m % (ARMS + 1)] = c as i32 + 1;
+        m += usize::from(v == best);
+    }
+    m
 }
 
 /// `abm_move()` natively ([run_move()]): `stay`, continuous `offset()`/`forward()`,
@@ -659,11 +848,6 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         for cm in moves {
             let gs = cur.as_ref().map_or(groups, |h| h.get());
             let g = elt(gs, cm.k);
-            let sub = if cm.active.len() < cm.sz {
-                Some(cm.active.as_slice())
-            } else {
-                None
-            };
             let new_cells: Option<Vec<i32>> = match (cm.cj, hybrid_patches) {
                 (Some(_), Some((pids, pnx, pny))) => {
                     let mut out = Vec::with_capacity(cm.nx_vals.len());
@@ -689,89 +873,54 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 _ => None,
             };
             let mut g_cur: Option<H> = None;
-            let cx = elt(g, cm.xj);
-            if !write_col_in_place(cx, &Vals::Dbl(Cow::Borrowed(&cm.nx_vals)), sub, None, cm.sz)? {
-                let full_x = if sub.is_some() {
-                    let old_x = store::numbers_of::<f64>(cx, rapi::REALSXP)?
-                        .ok_or_else(|| bad("old .x"))?;
-                    let mut nx = old_x.to_vec();
-                    for (q, &row_i) in cm.active.iter().enumerate() {
-                        nx[row_i] = cm.nx_vals[q];
-                    }
-                    nx
-                } else {
-                    cm.nx_vals
-                };
-                let mut hold = List::new(1)?;
-                hold.set_value(0, expr::to_r(&Vals::Dbl(Cow::Owned(full_x)), cm.sz)?)?;
-                let xn = cached_char(|s| s.x_ch.get(), c".x")?;
-                let col_s = elt(hold.inner(), 0);
-                let g1 = set_named(g, xn.get(), col_s)?;
-                private_insert_atomic(col_s);
-                private_insert_list(g1.get());
+            let xn = cached_char(|s| s.x_ch.get(), c".x")?;
+            if let Some(g1) = commit_cont_col(
+                g,
+                cm.xj,
+                xn.get(),
+                Vals::Dbl(Cow::Owned(cm.nx_vals)),
+                &cm.active,
+                cm.sz,
+            )? {
                 g_cur = Some(g1);
             }
             if let (Some(yj), Some(ny_vals)) = (cm.yj, cm.ny_vals) {
                 let base_g = g_cur.as_ref().map_or(g, |h| h.get());
-                let cy = elt(base_g, yj);
-                if !write_col_in_place(cy, &Vals::Dbl(Cow::Borrowed(&ny_vals)), sub, None, cm.sz)? {
-                    let full_y = if sub.is_some() {
-                        let old_y = store::numbers_of::<f64>(cy, rapi::REALSXP)?
-                            .ok_or_else(|| bad("old .y"))?;
-                        let mut ny = old_y.to_vec();
-                        for (q, &row_i) in cm.active.iter().enumerate() {
-                            ny[row_i] = ny_vals[q];
-                        }
-                        ny
-                    } else {
-                        ny_vals
-                    };
-                    let mut hold = List::new(1)?;
-                    hold.set_value(0, expr::to_r(&Vals::Dbl(Cow::Owned(full_y)), cm.sz)?)?;
-                    let yn = cached_char(|s| s.y_ch.get(), c".y")?;
-                    let col_s = elt(hold.inner(), 0);
-                    let g2 = set_named(base_g, yn.get(), col_s)?;
-                    private_insert_atomic(col_s);
-                    private_insert_list(g2.get());
+                let yn = cached_char(|s| s.y_ch.get(), c".y")?;
+                if let Some(g2) = commit_cont_col(
+                    base_g,
+                    yj,
+                    yn.get(),
+                    Vals::Dbl(Cow::Owned(ny_vals)),
+                    &cm.active,
+                    cm.sz,
+                )? {
                     g_cur = Some(g2);
                 }
             }
             if let (Some(cj), Some(nc_vals)) = (cm.cj, new_cells) {
                 let base_g = g_cur.as_ref().map_or(g, |h| h.get());
-                let cc = elt(base_g, cj);
-                if !write_col_in_place(cc, &Vals::Int(Cow::Borrowed(&nc_vals)), sub, None, cm.sz)? {
-                    let full_c = if sub.is_some() {
-                        let old_c = store::numbers_of::<i32>(cc, INTSXP)?
-                            .ok_or_else(|| bad("old .cell"))?;
-                        let mut nc = old_c.to_vec();
-                        for (q, &row_i) in cm.active.iter().enumerate() {
-                            nc[row_i] = nc_vals[q];
-                        }
-                        nc
-                    } else {
-                        nc_vals
-                    };
-                    let mut hold = List::new(1)?;
-                    hold.set_value(0, expr::to_r(&Vals::Int(Cow::Owned(full_c)), cm.sz)?)?;
-                    let cn = unsafe { build(|| rapi::Rf_mkChar(c".cell".as_ptr())) }?;
-                    let col_s = elt(hold.inner(), 0);
-                    let g3 = set_named(base_g, cn.get(), col_s)?;
-                    private_insert_atomic(col_s);
-                    private_insert_list(g3.get());
+                let cn = unsafe { build(|| rapi::Rf_mkChar(c".cell".as_ptr())) }?;
+                if let Some(g3) = commit_cont_col(
+                    base_g,
+                    cj,
+                    cn.get(),
+                    Vals::Int(Cow::Owned(nc_vals)),
+                    &cm.active,
+                    cm.sz,
+                )? {
                     g_cur = Some(g3);
                 }
             }
             if let Some(g2) = g_cur {
-                // SAFETY: reading a static of R's (unused name: `cm.k` is in range).
-                let gs2 = with_elt(gs, cm.k, g2.get(), unsafe { rapi::R_BlankString })?;
+                let gs2 = replace_elt(gs, cm.k, g2.get())?;
                 private_insert_list(gs2.get());
                 cur = Some(gs2);
             }
         }
         return match cur {
-            // SAFETY: as above.
             Some(gs) => {
-                let s2 = with_elt(st, gi, gs.get(), unsafe { rapi::R_BlankString })?;
+                let s2 = replace_elt(st, gi, gs.get())?;
                 private_insert_list(s2.get());
                 Ok(Some(s2))
             }
@@ -811,18 +960,9 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     } else {
         None
     };
-    // (group, row) of every active mover
-    let mut owner: Vec<(usize, usize)> = Vec::with_capacity(n_all);
-    let mut off = 0usize;
-    for (gk, &sz) in sizes.iter().enumerate() {
-        for r in 0..sz {
-            if when_all.as_ref().map_or(true, |w| w[off + r]) {
-                owner.push((gk, r));
-            }
-        }
-        off += sz;
-    }
-    let n_movers = owner.len();
+    let n_movers = when_all
+        .as_ref()
+        .map_or(n_all, |w| w.iter().filter(|&&b| b).count());
     if n_movers == 0 {
         return Ok(Some(keep(st)?));
     }
@@ -846,7 +986,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         }
         store::numbers_of::<i32>(v, INTSXP)
     };
-    let mut ranges: Vec<Vec<i32>> = Vec::new();
+    let mut ranges: Vec<std::borrow::Cow<'_, [i32]>> = Vec::new();
     if mv.has_range {
         for (p, &k) in ks.iter().enumerate() {
             let g = elt(groups, k);
@@ -857,14 +997,33 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 .ok_or_else(|| bad("no range program"))?;
             let ng = sizes[p];
             if ng == 0 {
-                ranges.push(Vec::new());
+                ranges.push(std::borrow::Cow::Borrowed(&[]));
                 continue;
+            }
+            // SAFETY: the program is kept alive by the plan's descriptor.
+            let prog = unsafe { &*gp.prog };
+            // Fast path: bare integer column (`range = vision`) without `entry_inputs`/`compute`.
+            if prog.rules().len() == 1
+                && matches!(prog.rules()[0], tidyabm_core::expr::Node::Input(0))
+                && gp.cols.len() == 1
+                && gp.globs.is_empty()
+                && gp.scope.is_empty()
+            {
+                if let Some(j) = find(names_of(g)?, gp.cols[0]) {
+                    let c = elt(g, j);
+                    if st_all_bare(&[c])? {
+                        if let Some(xs) = store::numbers_of::<i32>(c, INTSXP)? {
+                            if xs.len() == ng {
+                                ranges.push(std::borrow::Cow::Borrowed(xs));
+                                continue;
+                            }
+                        }
+                    }
+                }
             }
             let Some(ins) = entry_inputs(st, groups, g, gp, &svals, None)? else {
                 return decline("range inputs that cannot be built natively");
             };
-            // SAFETY: the program is kept alive by the plan's descriptor.
-            let prog = unsafe { &*gp.prog };
             let v = match prog.compute(ins, ng, ng)? {
                 Ok(mut r) => recycle(r.remove(0), ng),
                 Err(d) => {
@@ -887,7 +1046,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     .collect(),
                 _ => return decline("a range that is not numeric (R's error)"),
             };
-            ranges.push(rv);
+            ranges.push(std::borrow::Cow::Owned(rv));
         }
     }
     // `direction =`: each mover's side of the lattice (`heading_names()`), as an
@@ -1044,25 +1203,13 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 }
                 None => (mv.x, (mv.y != rapi_nil()).then_some(mv.y)),
             };
-            if !st_all_bare(&[px_s])? {
-                return decline("patch .x with attributes");
-            }
-            let Some(vx) = expr::vals_of(px_s, false)? else {
-                return decline("patch .x of another type");
-            };
-            let Some(px) = vals_as_f64(&vx, na_real) else {
-                return decline("patch .x not numeric");
+            let Some(px) = read_f64_col(px_s, na_real)? else {
+                return decline("patch .x not numeric or has attributes");
             };
             let py = match py_s {
                 Some(ys) if mv.dims.len() >= 2 => {
-                    if !st_all_bare(&[ys])? {
-                        return decline("patch .y with attributes");
-                    }
-                    let Some(vy) = expr::vals_of(ys, false)? else {
-                        return decline("patch .y of another type");
-                    };
-                    let Some(py) = vals_as_f64(&vy, na_real) else {
-                        return decline("patch .y not numeric");
+                    let Some(py) = read_f64_col(ys, na_real)? else {
+                        return decline("patch .y not numeric or has attributes");
                     };
                     Some(py)
                 }
@@ -1143,28 +1290,14 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 let Some(xi) = mnames.iter().position(|&c| bytes(c) == b".x") else {
                     return decline("mover without .x for .dist");
                 };
-                let xs_c = elt(g, xi);
-                if !st_all_bare(&[xs_c])? {
-                    return decline("mover .x with attributes");
-                }
-                let Some(vx) = expr::vals_of(xs_c, false)? else {
-                    return decline("mover .x of another type");
-                };
-                let Some(mx) = vals_as_f64(&vx, na_real) else {
-                    return decline("mover .x not numeric");
+                let Some(mx) = read_f64_col(elt(g, xi), na_real)? else {
+                    return decline("mover .x not numeric or has attributes");
                 };
                 let my = if mv.dims.len() >= 2 {
                     match mnames.iter().position(|&c| bytes(c) == b".y") {
                         Some(yi) => {
-                            let ys_c = elt(g, yi);
-                            if !st_all_bare(&[ys_c])? {
-                                return decline("mover .y with attributes");
-                            }
-                            let Some(vy) = expr::vals_of(ys_c, false)? else {
-                                return decline("mover .y of another type");
-                            };
-                            let Some(my) = vals_as_f64(&vy, na_real) else {
-                                return decline("mover .y not numeric");
+                            let Some(my) = read_f64_col(elt(g, yi), na_real)? else {
+                                return decline("mover .y not numeric or has attributes");
                             };
                             Some(my)
                         }
@@ -1197,6 +1330,225 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             });
         }
     }
+    // Pre-evaluate patch-only gradient scores once across all cells (before opening RNG
+    // so any decline leaves `.Random.seed` untouched).
+    enum PatchScores<'a> {
+        Int(&'a [i32]),
+        Dbl(Vec<f64>),
+    }
+    impl PatchScores<'_> {
+        #[inline(always)]
+        fn get(&self, idx: usize, fill_na: f64) -> f64 {
+            match self {
+                PatchScores::Int(xs) => {
+                    let v = xs[idx];
+                    if v == NA_INT {
+                        fill_na
+                    } else {
+                        f64::from(v)
+                    }
+                }
+                PatchScores::Dbl(xs) => xs[idx],
+            }
+        }
+    }
+    struct PatchScoreTable<'a> {
+        scores: PatchScores<'a>,
+        valid: Option<Vec<bool>>,
+    }
+    let mut patch_score_tables: Option<Vec<PatchScoreTable<'_>>> = None;
+    if mv.grad != 0
+        && mv.ncell > 0
+        && grad_groups.iter().all(|gg| {
+            !gg.prog.draws_any()
+                && gg.cols.iter().all(|(vk, _)| *vk == 0)
+                && gg.rest.iter().all(|v| v.len() == 1)
+        })
+    {
+        let uphill = mv.grad > 0;
+        let fill_na = if uphill {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+        let ncell_u = mv.ncell as usize;
+        let n_patch = match &widx {
+            Some(IdIndex::Shift { len, .. }) => *len,
+            Some(_) => grad_groups
+                .first()
+                .and_then(|gg| gg.cols.first().and_then(|(_, v)| v.as_ref().map(Vals::len)))
+                .unwrap_or(ncell_u),
+            None => ncell_u,
+        };
+        let identity_map = match &widx {
+            None => n_patch == ncell_u,
+            Some(IdIndex::Shift { min, len }) => *min == 1 && *len == ncell_u,
+            _ => false,
+        };
+        let mut tables = Vec::with_capacity(grad_groups.len());
+        let mut all_ok = n_patch > 0;
+        for gg in &grad_groups {
+            if !all_ok {
+                break;
+            }
+            if identity_map
+                && gg.prog.rules().len() == 1
+                && matches!(gg.prog.rules()[0], tidyabm_core::expr::Node::Input(0))
+                && !gg.cols.is_empty()
+            {
+                if let Some(
+                    Vals::Int(std::borrow::Cow::Borrowed(xs))
+                    | Vals::Lgl(std::borrow::Cow::Borrowed(xs)),
+                ) = gg.cols[0].1.as_ref()
+                {
+                    if xs.len() == n_patch {
+                        tables.push(PatchScoreTable {
+                            scores: PatchScores::Int(xs),
+                            valid: None,
+                        });
+                        continue;
+                    }
+                }
+            }
+            let val_opt: Option<Vals<'_>> = if gg.prog.rules().len() == 1
+                && matches!(gg.prog.rules()[0], tidyabm_core::expr::Node::Input(0))
+                && !gg.cols.is_empty()
+            {
+                gg.cols[0].1.clone()
+            } else {
+                let mut ins = Vec::with_capacity(gg.cols.len() + gg.rest.len());
+                for (_, v) in &gg.cols {
+                    match v {
+                        Some(cv) => ins.push(tidyabm_core::expr::lend(cv, None)),
+                        None => {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !all_ok {
+                    break;
+                }
+                ins.extend(gg.rest.iter().cloned());
+                match gg.prog.compute_one(0, &ins, n_patch)? {
+                    Ok(v) => Some(recycle(v, n_patch)),
+                    Err(d) => {
+                        expr::note_decline(&d);
+                        return Ok(None);
+                    }
+                }
+            };
+            let Some(val) = val_opt else {
+                all_ok = false;
+                break;
+            };
+            let Some(raw_scores) = scores_from_vals(&val, fill_na) else {
+                all_ok = false;
+                break;
+            };
+            if raw_scores.len() != n_patch {
+                all_ok = false;
+                break;
+            }
+            if identity_map {
+                tables.push(PatchScoreTable {
+                    scores: PatchScores::Dbl(raw_scores),
+                    valid: None,
+                });
+            } else {
+                let mut scores = vec![fill_na; ncell_u];
+                let mut valid = vec![false; ncell_u];
+                for c in 1..=mv.ncell {
+                    let wr = match &widx {
+                        Some(ix) => ix.get(c),
+                        None => Some(c as usize - 1),
+                    };
+                    if let Some(wr) = wr {
+                        if wr < raw_scores.len() {
+                            scores[c as usize - 1] = raw_scores[wr];
+                            valid[c as usize - 1] = true;
+                        }
+                    }
+                }
+                tables.push(PatchScoreTable {
+                    scores: PatchScores::Dbl(scores),
+                    valid: Some(valid),
+                });
+            }
+        }
+        if all_ok && tables.len() == grad_groups.len() {
+            patch_score_tables = Some(tables);
+        }
+    }
+    // Extract 2-D grid geometry `(w, h, tx, ty, diag)` from `mv.lattice` when it is
+    // a standard 2-D grid (`ncell == w * h`, `x = ci % w + 1`, `y = ci / w + 1`).
+    let move_grid: Option<(usize, usize, bool, bool, bool)> = (|| -> savvy::Result<Option<_>> {
+        let lat = mv.lattice;
+        if lat == rapi_nil() || mv.ncell < 4 {
+            return Ok(None);
+        }
+        let Some(ti) = find_str(lat, b"type")? else {
+            return Ok(None);
+        };
+        let ty_s = elt(lat, ti);
+        let is_grid = unsafe {
+            rapi::TYPEOF(ty_s) == STRSXP
+                && len(ty_s) == 1
+                && bytes(rapi::STRING_ELT(ty_s, 0)) == b"grid"
+        };
+        if !is_grid {
+            return Ok(None);
+        }
+        let Some(di) = find_str(lat, b"dims")? else {
+            return Ok(None);
+        };
+        let ds = elt(lat, di);
+        let (w, h) = match unsafe { rapi::TYPEOF(ds) } {
+            INTSXP if len(ds) == 2 => {
+                let Some(p) = store::numbers_of::<i32>(ds, INTSXP)? else {
+                    return Ok(None);
+                };
+                if p[0] < 2 || p[1] < 2 {
+                    return Ok(None);
+                }
+                (p[0] as usize, p[1] as usize)
+            }
+            rapi::REALSXP if len(ds) == 2 => {
+                let Some(p) = store::numbers_of::<f64>(ds, rapi::REALSXP)? else {
+                    return Ok(None);
+                };
+                if p[0] < 2.0 || p[1] < 2.0 || p[0].fract() != 0.0 || p[1].fract() != 0.0 {
+                    return Ok(None);
+                }
+                (p[0] as usize, p[1] as usize)
+            }
+            _ => return Ok(None),
+        };
+        if w.checked_mul(h) != Some(mv.ncell as usize) {
+            return Ok(None);
+        }
+        let Some(tri) = find_str(lat, b"torus")? else {
+            return Ok(None);
+        };
+        let Some(tr) = store::numbers_of::<i32>(elt(lat, tri), rapi::LGLSXP)? else {
+            return Ok(None);
+        };
+        let (tx, ty) = match tr.len() {
+            1 if tr[0] != NA_INT => (tr[0] == 1, tr[0] == 1),
+            2 if tr[0] != NA_INT && tr[1] != NA_INT => (tr[0] == 1, tr[1] == 1),
+            _ => return Ok(None),
+        };
+        let Some(dgi) = find_str(lat, b"diagonals")? else {
+            return Ok(None);
+        };
+        let Some(dg) = store::numbers_of::<i32>(elt(lat, dgi), rapi::LGLSXP)? else {
+            return Ok(None);
+        };
+        if dg.len() != 1 || dg[0] == NA_INT {
+            return Ok(None);
+        }
+        Ok(Some((w, h, tx, ty, dg[0] == 1)))
+    })()?;
     let cand_cells = |here: i32, rk: i32| -> savvy::Result<Option<Vec<i32>>> {
         if rk == NA_INT || rk < 1 {
             return Ok(Some(Vec::new()));
@@ -1227,10 +1579,62 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
             return Ok(Some(out));
         }
-        let mut seen = vec![here];
+        thread_local! {
+            static BFS_STAMP: std::cell::RefCell<(Vec<u32>, u32)> =
+                const { std::cell::RefCell::new((Vec::new(), 0)) };
+        }
+        let cap = n_nb.max(mv.ncell.max(0) as usize);
+        let use_stamp = here >= 1 && (here as usize) <= cap;
+        let mut seen = Vec::with_capacity(16);
         let mut frontier = vec![here];
+        let mut next = Vec::with_capacity(16);
+        if use_stamp {
+            let res: savvy::Result<Option<()>> = BFS_STAMP.with(|cell| {
+                let mut st = cell.borrow_mut();
+                if st.0.len() < cap {
+                    st.0.resize(cap, 0);
+                }
+                st.1 = st.1.wrapping_add(1);
+                if st.1 == 0 {
+                    st.0.fill(0);
+                    st.1 = 1;
+                }
+                let stamp = st.1;
+                st.0[here as usize - 1] = stamp;
+                for _ in 0..rk {
+                    next.clear();
+                    for &c in &frontier {
+                        let Some(ns) = nb_at(c)? else {
+                            return Ok(None);
+                        };
+                        for &nb in ns {
+                            if nb >= 1 && (nb as usize) <= cap {
+                                let idx = nb as usize - 1;
+                                if st.0[idx] != stamp {
+                                    st.0[idx] = stamp;
+                                    next.push(nb);
+                                }
+                            } else if nb != here && !seen.contains(&nb) && !next.contains(&nb) {
+                                next.push(nb);
+                            }
+                        }
+                    }
+                    if next.is_empty() {
+                        break;
+                    }
+                    seen.extend_from_slice(&next);
+                    std::mem::swap(&mut frontier, &mut next);
+                }
+                Ok(Some(()))
+            });
+            if res?.is_none() {
+                return Ok(None);
+            }
+            return Ok(Some(seen));
+        }
+        seen.push(here);
         for _ in 0..rk {
-            let mut next = Vec::new();
+            next.clear();
             for &c in &frontier {
                 let Some(ns) = nb_at(c)? else {
                     return Ok(None);
@@ -1245,7 +1649,7 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 break;
             }
             seen.extend_from_slice(&next);
-            frontier = next;
+            std::mem::swap(&mut frontier, &mut next);
         }
         seen.remove(0);
         Ok(Some(seen))
@@ -1264,51 +1668,22 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             && mv.range <= 1
             && !mv.axes
         {
-            if let Some((ref nb_off, ref nb_idx)) = mv.nb_csr {
-                const BLOCK: usize = 128;
-                let mut buf = [0u64; BLOCK];
-                let mut pos = 2 * BLOCK;
-                let mut next_u32 = |r: &mut crate::rng::RRng| -> u32 {
-                    if pos == 2 * BLOCK {
-                        r.fill_bits(&mut buf);
-                        pos = 0;
-                    }
-                    let w = buf[pos >> 1];
-                    let h = if pos & 1 == 0 {
-                        w as u32
-                    } else {
-                        (w >> 32) as u32
-                    };
-                    pos += 1;
-                    h
-                };
-                for &(gk, rw) in &owner {
-                    let here = cells[gk][rw];
-                    if here == NA_INT || here < 1 || here as usize > n_nb {
-                        continue;
-                    }
-                    let c = here as usize - 1;
-                    let s = &nb_idx[nb_off[c] as usize..nb_off[c + 1] as usize];
-                    let deg = s.len() as u32;
-                    if deg > 0 {
-                        let j = if deg == 1 {
-                            0
-                        } else {
-                            let d64 = u64::from(deg);
-                            let mut m = u64::from(next_u32(r)) * d64;
-                            if (m as u32) < deg {
-                                let floor = deg.wrapping_neg() % deg;
-                                while (m as u32) < floor {
-                                    m = u64::from(next_u32(r)) * d64;
-                                }
-                            }
-                            (m >> 32) as usize
-                        };
-                        cells[gk][rw] = s[j];
-                    }
-                }
+            if let Some(csr) = &mv.nb_csr {
+                let mut draws = match_step::FastBitDraws::new(r, n_movers);
+                random_steps(&mut cells, when_all.as_deref(), csr, &mut draws);
                 return Ok(Some(()));
             }
+        }
+        // (group, row) of every active mover
+        let mut owner: Vec<(usize, usize)> = Vec::with_capacity(n_all);
+        let mut off = 0usize;
+        for (gk, &sz) in sizes.iter().enumerate() {
+            for r in 0..sz {
+                if when_all.as_ref().map_or(true, |w| w[off + r]) {
+                    owner.push((gk, r));
+                }
+            }
+            off += sz;
         }
         let ord: Vec<usize> = if n_movers > 1 {
             if r.is_fast() && i32::try_from(n_movers).is_ok() {
@@ -1346,6 +1721,8 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             }
             Some(occ)
         };
+        let taken =
+            |occ: &[i32], i: i32| i >= 1 && (i as usize) <= occ.len() && occ[i as usize - 1] > 0;
         if mv.mode == 2 {
             let mut occupied: Vec<i32> = if mv.avoid {
                 let Some(o) = build_occ(&cells) else {
@@ -1426,17 +1803,12 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     continue;
                 }
                 if mv.avoid {
-                    if target < 1
-                        || target as usize > occupied.len()
-                        || here as usize > occupied.len()
-                    {
-                        return Ok(None);
-                    }
-                    if target != here && occupied[target as usize - 1] > 0 {
+                    if target != here && taken(&occupied, target) {
                         continue;
                     }
-                    occupied[here as usize - 1] -= 1;
-                    occupied[target as usize - 1] += 1;
+                    if !move_occupied(&mut occupied, here, target) {
+                        return Ok(None);
+                    }
                 }
                 cells[gk][rw] = target;
             }
@@ -1465,28 +1837,6 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 }
                 return Ok(Some(()));
             }
-            // fallback when `nb_csr` was not available: batch draw when constant degree > 1
-            let here: Vec<i32> = ord.iter().map(|&m| cells[owner[m].0][owner[m].1]).collect();
-            let ok_here = here
-                .iter()
-                .all(|&c| c != NA_INT && c >= 1 && c as usize <= n_nb);
-            if ok_here {
-                let mut cand: Vec<&[i32]> = Vec::with_capacity(n_movers);
-                for &c in &here {
-                    match nb_at(c)? {
-                        Some(v) => cand.push(v),
-                        None => return Ok(None),
-                    }
-                }
-                let k = cand[0].len();
-                if k > 1 && cand.iter().all(|c| c.len() == k && !c.contains(&NA_INT)) {
-                    for (q, &m) in ord.iter().enumerate() {
-                        let j = tidyabm_core::sample::RDraws::unif_index(r, k as f64) as usize;
-                        cells[owner[m].0][owner[m].1] = cand[q][j];
-                    }
-                    return Ok(Some(()));
-                }
-            }
         }
         // one mover at a time (random with avoid/range/axes, or uphill/downhill)
         let mut occupied: Vec<i32> = if mv.avoid {
@@ -1497,10 +1847,372 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         } else {
             Vec::new()
         };
-        let taken =
-            |occ: &Vec<i32>, i: i32| i >= 1 && (i as usize) <= occ.len() && occ[i as usize - 1] > 0;
         if mv.grad != 0 {
             let uphill = mv.grad > 0;
+            if let Some(ref tables) = patch_score_tables {
+                let ncell_u = mv.ncell as usize;
+                let mut best_cells: Vec<i32> = Vec::with_capacity(32);
+                thread_local! {
+                    static SEEN_STAMP: std::cell::RefCell<(Vec<u32>, u32)> =
+                        const { std::cell::RefCell::new((Vec::new(), 0)) };
+                }
+                let (mut seen_stamp, mut stamp) = if mv.axes {
+                    SEEN_STAMP.with(|cell| {
+                        let (mut v, s) = std::mem::take(&mut *cell.borrow_mut());
+                        if v.len() < ncell_u {
+                            v.resize(ncell_u, 0);
+                        }
+                        (v, s)
+                    })
+                } else {
+                    (Vec::new(), 0)
+                };
+                let mut tie_rng = TieRng::new(r, n_movers);
+                // Ultra-fast 2-D grid axes_only integer-score path (e.g. Sugarscape):
+                // walks `(x, y)` directly in registers (eliminates 40KB `axis_vecs` pointer
+                // chasing, `seen_stamp` when `2*rku < min(w, h)`, and `i32 -> f64` casts).
+                if mv.axes && axis_vecs.len() == 4 {
+                    if let Some((gw, gh, gtx, gty, _)) = move_grid {
+                        let all_int_direct = tables
+                            .iter()
+                            .all(|t| t.valid.is_none() && matches!(t.scores, PatchScores::Int(_)));
+                        if all_int_direct {
+                            let min_dim = gw.min(gh);
+                            let fill_i = if uphill { i32::MIN } else { i32::MAX };
+                            let mut grad_err = false;
+                            let mut ties = [0i32; ARMS + 1];
+                            // per group, once it has a mover: each cell's score, `fill_i`
+                            // where nobody may enter
+                            let mut open: Vec<Vec<i32>> = vec![Vec::new(); tables.len()];
+                            let entry = |s: i32, busy: bool| {
+                                if (s == NA_INT) | busy {
+                                    fill_i
+                                } else {
+                                    s
+                                }
+                            };
+                            let resettle =
+                                |occ: &mut [i32], open: &mut [Vec<i32>], from: usize, to: i32| {
+                                    let to = to as usize - 1;
+                                    occ[from] -= 1;
+                                    occ[to] += 1;
+                                    for (o, t) in open.iter_mut().zip(tables.iter()) {
+                                        if let (false, PatchScores::Int(s)) =
+                                            (o.is_empty(), &t.scores)
+                                        {
+                                            o[from] = entry(s[from], occ[from] > 0);
+                                            o[to] = fill_i;
+                                        }
+                                    }
+                                };
+                            for &m in &ord {
+                                let (gk, rw) = owner[m];
+                                let here = cells[gk][rw];
+                                if here == NA_INT {
+                                    continue;
+                                }
+                                if here < 1 || here as usize > ncell_u {
+                                    grad_err = true;
+                                    break;
+                                }
+                                let PatchScores::Int(iscores) = tables[gk].scores else {
+                                    unreachable!();
+                                };
+                                if open[gk].is_empty() {
+                                    let mut o = iscores.to_vec();
+                                    if mv.avoid {
+                                        for (s, &busy) in o.iter_mut().zip(&occupied) {
+                                            *s = entry(*s, busy > 0);
+                                        }
+                                    } else {
+                                        o.iter_mut().for_each(|s| *s = entry(*s, false));
+                                    }
+                                    open[gk] = o;
+                                }
+                                let h_idx = here as usize - 1;
+                                let raw_h = iscores[h_idx];
+                                let mut best_val = if raw_h == NA_INT { fill_i } else { raw_h };
+                                best_cells.clear();
+                                best_cells.push(here);
+                                let rk = if mv.has_range {
+                                    ranges[gk][rw]
+                                } else {
+                                    mv.range as i32
+                                };
+                                if rk != NA_INT && rk >= 1 {
+                                    let rku = rk as usize;
+                                    let hx = h_idx % gw;
+                                    let hy = h_idx / gw;
+                                    let no_dup = 2 * rku < min_dim;
+                                    if !no_dup {
+                                        stamp = stamp.wrapping_add(1);
+                                        if stamp == 0 {
+                                            seen_stamp.fill(0);
+                                            stamp = 1;
+                                        }
+                                        seen_stamp[h_idx] = stamp;
+                                    }
+                                    // the common case, without a branch per cell: read the arms,
+                                    // then find the best value, then the cells that have it
+                                    let inside = |at: usize, dim: usize, wraps: bool| {
+                                        wraps || (at >= rku && at + rku < dim)
+                                    };
+                                    if no_dup
+                                        && best_val != fill_i
+                                        && 4 * rku <= ARMS
+                                        && inside(hx, gw, gtx)
+                                        && inside(hy, gh, gty)
+                                    {
+                                        let dims = (gw, gh, hx, hy);
+                                        let m = if uphill {
+                                            best_on_arms::<true>(
+                                                &open[gk], dims, rku, best_val, &mut ties,
+                                            )
+                                        } else {
+                                            best_on_arms::<false>(
+                                                &open[gk], dims, rku, best_val, &mut ties,
+                                            )
+                                        };
+                                        let pick = if m == 1 { 0 } else { tie_rng.pick(m) };
+                                        let target = ties[pick];
+                                        if mv.avoid && target != here {
+                                            resettle(&mut occupied, &mut open, h_idx, target);
+                                        }
+                                        cells[gk][rw] = target;
+                                        continue;
+                                    }
+                                    // north (+y), south (-y), east (+x), west (-x)
+                                    let dirs: [(isize, isize); 4] =
+                                        [(0, 1), (0, -1), (1, 0), (-1, 0)];
+                                    for (dx, dy) in dirs {
+                                        let mut cx = hx as isize;
+                                        let mut cy = hy as isize;
+                                        for _ in 0..rku {
+                                            cx += dx;
+                                            cy += dy;
+                                            if dx != 0 {
+                                                if cx < 0 {
+                                                    if gtx {
+                                                        cx = gw as isize - 1;
+                                                    } else {
+                                                        break;
+                                                    }
+                                                } else if cx >= gw as isize {
+                                                    if gtx {
+                                                        cx = 0;
+                                                    } else {
+                                                        break;
+                                                    }
+                                                }
+                                            } else if cy < 0 {
+                                                if gty {
+                                                    cy = gh as isize - 1;
+                                                } else {
+                                                    break;
+                                                }
+                                            } else if cy >= gh as isize {
+                                                if gty {
+                                                    cy = 0;
+                                                } else {
+                                                    break;
+                                                }
+                                            }
+                                            let ci = cy as usize * gw + cx as usize;
+                                            if ci == h_idx {
+                                                break;
+                                            }
+                                            if !no_dup {
+                                                if seen_stamp[ci] == stamp {
+                                                    continue;
+                                                }
+                                                seen_stamp[ci] = stamp;
+                                            }
+                                            if mv.avoid && occupied[ci] > 0 {
+                                                continue;
+                                            }
+                                            let raw_s = iscores[ci];
+                                            let s = if raw_s == NA_INT { fill_i } else { raw_s };
+                                            if (uphill && s > best_val) || (!uphill && s < best_val)
+                                            {
+                                                best_val = s;
+                                                best_cells.clear();
+                                                best_cells.push(ci as i32 + 1);
+                                            } else if s == best_val {
+                                                best_cells.push(ci as i32 + 1);
+                                            }
+                                        }
+                                    }
+                                }
+                                let target = if best_cells.len() == 1 {
+                                    best_cells[0]
+                                } else {
+                                    best_cells[tie_rng.pick(best_cells.len())]
+                                };
+                                if mv.avoid && target != here {
+                                    resettle(&mut occupied, &mut open, h_idx, target);
+                                }
+                                cells[gk][rw] = target;
+                            }
+                            SEEN_STAMP.with(|cell| {
+                                *cell.borrow_mut() = (seen_stamp, stamp);
+                            });
+                            if grad_err {
+                                return Ok(None);
+                            }
+                            return Ok(Some(()));
+                        }
+                    }
+                }
+                let mut grad_err = false;
+                let fill_na = if uphill {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                };
+                for &m in &ord {
+                    let (gk, rw) = owner[m];
+                    let here = cells[gk][rw];
+                    if here == NA_INT {
+                        continue;
+                    }
+                    if here < 1 || here as usize > ncell_u {
+                        grad_err = true;
+                        break;
+                    }
+                    let tbl_s = &tables[gk];
+                    let h_idx = here as usize - 1;
+                    if let Some(ref val_m) = tbl_s.valid {
+                        if !val_m[h_idx] {
+                            grad_err = true;
+                            break;
+                        }
+                    }
+                    let rk = if mv.has_range {
+                        ranges[gk][rw]
+                    } else {
+                        mv.range as i32
+                    };
+                    let scores = &tbl_s.scores;
+                    let mut best_val = scores.get(h_idx, fill_na);
+                    best_cells.clear();
+                    best_cells.push(here);
+                    if rk != NA_INT && rk >= 1 {
+                        let consider =
+                            |c: i32, best_val: &mut f64, best_cells: &mut Vec<i32>| -> bool {
+                                if mv.avoid && taken(&occupied, c) {
+                                    return true;
+                                }
+                                if c < 1 || c as usize > ncell_u {
+                                    return false;
+                                }
+                                let ci = c as usize - 1;
+                                if tbl_s.valid.as_ref().is_some_and(|vm| !vm[ci]) {
+                                    return false;
+                                }
+                                let s = scores.get(ci, fill_na);
+                                if (uphill && s > *best_val) || (!uphill && s < *best_val) {
+                                    *best_val = s;
+                                    best_cells.clear();
+                                    best_cells.push(c);
+                                } else if s == *best_val {
+                                    best_cells.push(c);
+                                }
+                                true
+                            };
+                        if mv.axes {
+                            stamp = stamp.wrapping_add(1);
+                            if stamp == 0 {
+                                seen_stamp.fill(0);
+                                stamp = 1;
+                            }
+                            seen_stamp[h_idx] = stamp;
+                            let rku = rk as usize;
+                            for ax in &axis_vecs {
+                                let mut cur = here;
+                                for _ in 0..rku {
+                                    if cur < 1 {
+                                        grad_err = true;
+                                        break;
+                                    }
+                                    if cur as usize > ax.len() {
+                                        break;
+                                    }
+                                    cur = ax[cur as usize - 1];
+                                    if cur == NA_INT || cur == here {
+                                        break;
+                                    }
+                                    if cur < 1 || cur as usize > ncell_u {
+                                        grad_err = true;
+                                        break;
+                                    }
+                                    let ci = cur as usize - 1;
+                                    if seen_stamp[ci] == stamp {
+                                        continue;
+                                    }
+                                    seen_stamp[ci] = stamp;
+                                    if !consider(cur, &mut best_val, &mut best_cells) {
+                                        grad_err = true;
+                                        break;
+                                    }
+                                }
+                                if grad_err {
+                                    break;
+                                }
+                            }
+                            if grad_err {
+                                break;
+                            }
+                        } else {
+                            let owned_raw;
+                            let slice: &[i32] = if rk == 1 {
+                                let Some(ns) = nb_at(here)? else {
+                                    grad_err = true;
+                                    break;
+                                };
+                                ns
+                            } else {
+                                let Some(raw) = cand_cells(here, rk)? else {
+                                    grad_err = true;
+                                    break;
+                                };
+                                owned_raw = raw;
+                                &owned_raw
+                            };
+                            for &c in slice {
+                                if c == NA_INT || c == here {
+                                    continue;
+                                }
+                                if !consider(c, &mut best_val, &mut best_cells) {
+                                    grad_err = true;
+                                    break;
+                                }
+                            }
+                            if grad_err {
+                                break;
+                            }
+                        }
+                    }
+                    let target = if best_cells.len() == 1 {
+                        best_cells[0]
+                    } else {
+                        best_cells[tie_rng.pick(best_cells.len())]
+                    };
+                    if mv.avoid && target != here && !move_occupied(&mut occupied, here, target) {
+                        grad_err = true;
+                        break;
+                    }
+                    cells[gk][rw] = target;
+                }
+                if mv.axes {
+                    SEEN_STAMP.with(|cell| {
+                        *cell.borrow_mut() = (seen_stamp, stamp);
+                    });
+                }
+                if grad_err {
+                    return Ok(None);
+                }
+                return Ok(Some(()));
+            }
             let fill_na = if uphill {
                 f64::NEG_INFINITY
             } else {
@@ -1588,16 +2300,8 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                         return Ok(None);
                     }
                 };
-                let scores: Vec<f64> = match &val {
-                    Vals::Dbl(x) => x
-                        .iter()
-                        .map(|&v| if v.is_nan() { fill_na } else { v })
-                        .collect(),
-                    Vals::Int(x) | Vals::Lgl(x) => x
-                        .iter()
-                        .map(|&v| if v == NA_INT { fill_na } else { f64::from(v) })
-                        .collect(),
-                    Vals::Str(_) => return Ok(None),
+                let Some(scores) = scores_from_vals(&val, fill_na) else {
+                    return Ok(None);
                 };
                 let best_val = if uphill {
                     scores.iter().copied().fold(f64::NEG_INFINITY, f64::max)
@@ -1619,16 +2323,8 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     best[tidyabm_core::sample::RDraws::unif_index(rng, best.len() as f64) as usize]
                 };
                 let target = cand[pick];
-                if mv.avoid && target != here {
-                    if here < 1
-                        || target < 1
-                        || here as usize > occupied.len()
-                        || target as usize > occupied.len()
-                    {
-                        return Ok(None);
-                    }
-                    occupied[here as usize - 1] -= 1;
-                    occupied[target as usize - 1] += 1;
+                if mv.avoid && target != here && !move_occupied(&mut occupied, here, target) {
+                    return Ok(None);
                 }
                 cells[gk][rw] = target;
             }
@@ -1636,7 +2332,9 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         }
         if mv.avoid && !mv.has_range && mv.range <= 1 && !mv.axes {
             if let Some((ref nb_off, ref nb_idx)) = mv.nb_csr {
-                let mut cand_buf: Vec<i32> = Vec::with_capacity(16);
+                let mut tie_rng = TieRng::new(r, n_movers);
+                let mut cand_arr = [0i32; 16];
+                let mut cand_buf: Vec<i32> = Vec::new();
                 for &m in &ord {
                     let (gk, rw) = owner[m];
                     let here = cells[gk][rw];
@@ -1645,35 +2343,150 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                     }
                     let c = here as usize - 1;
                     let s = &nb_idx[nb_off[c] as usize..nb_off[c + 1] as usize];
-                    cand_buf.clear();
-                    for &nb in s {
-                        if nb == here || !taken(&occupied, nb) {
-                            cand_buf.push(nb);
+                    let target = if s.len() <= 16 {
+                        let mut nc = 0usize;
+                        for &nb in s {
+                            if nb == here || !taken(&occupied, nb) {
+                                cand_arr[nc] = nb;
+                                nc += 1;
+                            }
                         }
-                    }
-                    if cand_buf.is_empty() {
-                        continue;
-                    }
-                    let target = if cand_buf.len() == 1 {
-                        cand_buf[0]
+                        if nc == 0 {
+                            continue;
+                        }
+                        if nc == 1 {
+                            cand_arr[0]
+                        } else {
+                            cand_arr[tie_rng.pick(nc)]
+                        }
                     } else {
-                        cand_buf[tidyabm_core::sample::RDraws::unif_index(r, cand_buf.len() as f64)
-                            as usize]
-                    };
-                    if target != here {
-                        if here < 1
-                            || target < 1
-                            || here as usize > occupied.len()
-                            || target as usize > occupied.len()
-                        {
-                            return Ok(None);
+                        cand_buf.clear();
+                        for &nb in s {
+                            if nb == here || !taken(&occupied, nb) {
+                                cand_buf.push(nb);
+                            }
                         }
-                        occupied[here as usize - 1] -= 1;
-                        occupied[target as usize - 1] += 1;
+                        if cand_buf.is_empty() {
+                            continue;
+                        }
+                        if cand_buf.len() == 1 {
+                            cand_buf[0]
+                        } else {
+                            cand_buf[tie_rng.pick(cand_buf.len())]
+                        }
+                    };
+                    if target != here && !move_occupied(&mut occupied, here, target) {
+                        return Ok(None);
                     }
                     cells[gk][rw] = target;
                 }
                 return Ok(Some(()));
+            }
+        }
+        // Fast-RNG 2-D grid range > 1 (`!axes`, e.g. Rebellion): enumerate Chebyshev
+        // (diagonals) or Manhattan (!diagonals) ball directly without BFS or per-mover allocs.
+        if r.is_fast() && !mv.axes {
+            if let Some((gw, gh, gtx, gty, gdiag)) = move_grid {
+                let min_dim = gw.min(gh);
+                let ncell_u = gw * gh;
+                if !mv.avoid || occupied.len() >= ncell_u {
+                    let mut fdraws = match_step::FastBitDraws::new(r, n_movers);
+                    let mut cand_buf: Vec<i32> = Vec::with_capacity(128);
+                    let mut fallback = false;
+                    for &m in &ord {
+                        let (gk, rw) = owner[m];
+                        let here = cells[gk][rw];
+                        if here == NA_INT {
+                            continue;
+                        }
+                        let rk = if mv.has_range {
+                            ranges[gk][rw]
+                        } else {
+                            mv.range as i32
+                        };
+                        if rk == NA_INT || rk < 1 {
+                            continue;
+                        }
+                        if here < 1 || here as usize > ncell_u || 2 * (rk as usize) >= min_dim {
+                            fallback = true;
+                            break;
+                        }
+                        let rki = rk as isize;
+                        let h_idx = here as usize - 1;
+                        let hx = (h_idx % gw) as isize;
+                        let hy = (h_idx / gw) as isize;
+                        let gwi = gw as isize;
+                        let ghi = gh as isize;
+                        cand_buf.clear();
+                        for dy in -rki..=rki {
+                            let mut uy = hy + dy;
+                            if uy < 0 {
+                                if gty {
+                                    uy += ghi;
+                                } else {
+                                    continue;
+                                }
+                            } else if uy >= ghi {
+                                if gty {
+                                    uy -= ghi;
+                                } else {
+                                    continue;
+                                }
+                            }
+                            let row_base = uy as usize * gw;
+                            let max_dx = if gdiag { rki } else { rki - dy.abs() };
+                            for dx in -max_dx..=max_dx {
+                                if dx == 0 && dy == 0 {
+                                    continue;
+                                }
+                                let mut ux = hx + dx;
+                                if ux < 0 {
+                                    if gtx {
+                                        ux += gwi;
+                                    } else {
+                                        continue;
+                                    }
+                                } else if ux >= gwi {
+                                    if gtx {
+                                        ux -= gwi;
+                                    } else {
+                                        continue;
+                                    }
+                                }
+                                let ci = row_base + ux as usize;
+                                if !mv.avoid || occupied[ci] == 0 {
+                                    cand_buf.push(ci as i32 + 1);
+                                }
+                            }
+                        }
+                        if cand_buf.is_empty() {
+                            continue;
+                        }
+                        let target = if cand_buf.len() == 1 {
+                            cand_buf[0]
+                        } else {
+                            cand_buf[fdraws.index(cand_buf.len() as u32)]
+                        };
+                        if mv.avoid && target != here {
+                            occupied[h_idx] -= 1;
+                            occupied[target as usize - 1] += 1;
+                        }
+                        cells[gk][rw] = target;
+                    }
+                    if !fallback {
+                        return Ok(Some(()));
+                    }
+                    for (p, orig) in orig_cells.iter().enumerate() {
+                        cells[p].copy_from_slice(orig);
+                    }
+                    if mv.avoid {
+                        if let Some(o) = build_occ(&cells) {
+                            occupied = o;
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                }
             }
         }
         for &m in &ord {
@@ -1746,6 +2559,12 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         yi: Option<usize>,
         need_y: bool,
     }
+    type SyncKey = (usize, usize, usize, usize, usize, i32);
+    thread_local! {
+        static VERIFIED_SYNC: std::cell::RefCell<[SyncKey; 4]> =
+            const { std::cell::RefCell::new([(0, 0, 0, 0, 0, 0); 4]) };
+        static VERIFIED_SYNC_NEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
     let mut gcommits: Vec<GridCommit<'_>> = Vec::with_capacity(len(groups));
     for k in 0..len(groups) {
         let g = elt(groups, k);
@@ -1756,6 +2575,34 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         if rows(g).unwrap_or(0) == 0 {
             continue;
         }
+        let xi = find_str(g, b".x")?;
+        let yi = if ly.is_some() {
+            find_str(g, b".y")?
+        } else {
+            None
+        };
+        let sync_key =
+            |g: SEXP, j: usize, xi: Option<usize>, yi: Option<usize>| -> Option<SyncKey> {
+                let cs = elt(g, j);
+                let xs_s = xi.map_or(rapi_nil(), |idx| elt(g, idx));
+                let ys_s = yi.map_or(rapi_nil(), |idx| elt(g, idx));
+                (!private_contains(cs) && !private_contains(xs_s) && !private_contains(ys_s))
+                    .then_some((
+                        cs as usize,
+                        xs_s as usize,
+                        ys_s as usize,
+                        mv.x as usize,
+                        mv.y as usize,
+                        mv.ncell,
+                    ))
+            };
+        if moved.is_none() {
+            if let Some(key) = sync_key(g, j, xi, yi) {
+                if VERIFIED_SYNC.with(|c| c.borrow().contains(&key)) {
+                    continue;
+                }
+            }
+        }
         let cell: &[i32] = match moved {
             Some(p) => &cells[p],
             None => match store::numbers_of::<i32>(elt(g, j), INTSXP)? {
@@ -1763,18 +2610,12 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
                 None => return decline("a .cell that is not integer"),
             },
         };
-        if cell.iter().any(|&c| c == NA_INT || c < 1 || c > mv.ncell) {
+        if !on_lattice(cell, mv.ncell) {
             return decline("a .cell that is not a cell (R's error)");
         }
         let cell_unchanged = match moved {
             Some(p) => cells[p] == orig_cells[p],
             None => true,
-        };
-        let xi = find_str(g, b".x")?;
-        let yi = if ly.is_some() {
-            find_str(g, b".y")?
-        } else {
-            None
         };
         let need_x = !coords_match(xi.map(|idx| elt(g, idx)), &lx, cell)?;
         let need_y = match &ly {
@@ -1782,6 +2623,18 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             None => false,
         };
         if cell_unchanged && !need_x && !need_y {
+            if moved.is_none() {
+                if let Some(key) = sync_key(g, j, xi, yi) {
+                    VERIFIED_SYNC.with(|c| {
+                        let slot = VERIFIED_SYNC_NEXT.with(|n| {
+                            let i = n.get();
+                            n.set((i + 1) & 3);
+                            i
+                        });
+                        c.borrow_mut()[slot] = key;
+                    });
+                }
+            }
             continue;
         }
         gcommits.push(GridCommit {
@@ -1809,16 +2662,14 @@ pub(super) fn exec_move(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             gc.yi,
             if gc.need_y { ly.as_ref() } else { None },
         )? {
-            // SAFETY: reading a static of R's (unused name: `gc.k` is in range).
-            let gs2 = with_elt(gs, gc.k, g_new.get(), unsafe { rapi::R_BlankString })?;
+            let gs2 = replace_elt(gs, gc.k, g_new.get())?;
             private_insert_list(gs2.get());
             cur = Some(gs2);
         }
     }
     match cur {
-        // SAFETY: as above.
         Some(gs) => {
-            let s2 = with_elt(st, gi, gs.get(), unsafe { rapi::R_BlankString })?;
+            let s2 = replace_elt(st, gi, gs.get())?;
             private_insert_list(s2.get());
             Ok(Some(s2))
         }

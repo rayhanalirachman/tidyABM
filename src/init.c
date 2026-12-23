@@ -39,8 +39,28 @@ SEXP handle_result(SEXP res_) {
     return (SEXP)res;
 }
 
+SEXP savvy_init_chr__impl(DllInfo* c_arg__dll) {
+    SEXP res = savvy_init_chr__ffi(c_arg__dll);
+    return handle_result(res);
+}
+
 SEXP savvy_rs_bernoulli__impl(SEXP c_arg__n, SEXP c_arg__p) {
     SEXP res = savvy_rs_bernoulli__ffi(c_arg__n, c_arg__p);
+    return handle_result(res);
+}
+
+SEXP savvy_rs_chr_new__impl(SEXP c_arg__at, SEXP c_arg__words) {
+    SEXP res = savvy_rs_chr_new__ffi(c_arg__at, c_arg__words);
+    return handle_result(res);
+}
+
+SEXP savvy_rs_chr_parts__impl(SEXP c_arg__x) {
+    SEXP res = savvy_rs_chr_parts__ffi(c_arg__x);
+    return handle_result(res);
+}
+
+SEXP savvy_rs_chr_stack__impl(SEXP c_arg__xs) {
+    SEXP res = savvy_rs_chr_stack__ffi(c_arg__xs);
     return handle_result(res);
 }
 
@@ -169,6 +189,16 @@ SEXP savvy_AgentStore_ticks__impl(SEXP self__) {
     return handle_result(res);
 }
 
+SEXP savvy_HelperProgram_new__impl(SEXP c_arg__fns, SEXP c_arg__globals) {
+    SEXP res = savvy_HelperProgram_new__ffi(c_arg__fns, c_arg__globals);
+    return handle_result(res);
+}
+
+SEXP savvy_HelperProgram_run__impl(SEXP self__, SEXP c_arg__args, SEXP c_arg__globals) {
+    SEXP res = savvy_HelperProgram_run__ffi(self__, c_arg__args, c_arg__globals);
+    return handle_result(res);
+}
+
 SEXP savvy_RunLoop_new__impl(SEXP c_arg__kinds, SEXP c_arg__prep, SEXP c_arg__seg, SEXP c_arg__tick, SEXP c_arg__rng, SEXP c_arg__ctx, SEXP c_arg__mprep, SEXP c_arg__until) {
     SEXP res = savvy_RunLoop_new__ffi(c_arg__kinds, c_arg__prep, c_arg__seg, c_arg__tick, c_arg__rng, c_arg__ctx, c_arg__mprep, c_arg__until);
     return handle_result(res);
@@ -212,6 +242,9 @@ SEXP savvy_RxProgram_new__impl(SEXP c_arg__rules, SEXP c_arg__writes) {
 
 static const R_CallMethodDef CallEntries[] = {
     {"savvy_rs_bernoulli__impl", (DL_FUNC) &savvy_rs_bernoulli__impl, 2},
+    {"savvy_rs_chr_new__impl", (DL_FUNC) &savvy_rs_chr_new__impl, 2},
+    {"savvy_rs_chr_parts__impl", (DL_FUNC) &savvy_rs_chr_parts__impl, 1},
+    {"savvy_rs_chr_stack__impl", (DL_FUNC) &savvy_rs_chr_stack__impl, 1},
     {"savvy_rs_copy_doubles__impl", (DL_FUNC) &savvy_rs_copy_doubles__impl, 1},
     {"savvy_rs_draw__impl", (DL_FUNC) &savvy_rs_draw__impl, 4},
     {"savvy_rs_group_sum__impl", (DL_FUNC) &savvy_rs_group_sum__impl, 4},
@@ -237,6 +270,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"savvy_AgentStore_snapshot__impl", (DL_FUNC) &savvy_AgentStore_snapshot__impl, 3},
     {"savvy_AgentStore_stats__impl", (DL_FUNC) &savvy_AgentStore_stats__impl, 1},
     {"savvy_AgentStore_ticks__impl", (DL_FUNC) &savvy_AgentStore_ticks__impl, 1},
+    {"savvy_HelperProgram_new__impl", (DL_FUNC) &savvy_HelperProgram_new__impl, 2},
+    {"savvy_HelperProgram_run__impl", (DL_FUNC) &savvy_HelperProgram_run__impl, 3},
     {"savvy_RunLoop_new__impl", (DL_FUNC) &savvy_RunLoop_new__impl, 8},
     {"savvy_RunLoop_rebind__impl", (DL_FUNC) &savvy_RunLoop_rebind__impl, 8},
     {"savvy_RunLoop_run__impl", (DL_FUNC) &savvy_RunLoop_run__impl, 7},
@@ -253,5 +288,5 @@ void R_init_tidyABM(DllInfo *dll) {
     R_useDynamicSymbols(dll, FALSE);
 
     // Functions for initialization, if any.
-
+    savvy_init_chr__impl(dll);
 }

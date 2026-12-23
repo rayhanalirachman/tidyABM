@@ -58,7 +58,15 @@ const FUSE_MIN_ROWS: usize = 64;
 struct FusedCache {
     entries: Vec<FusedEntry>,
     conds: Vec<CondEntry>,
+    reds: Vec<RedEntry>,
     scratch: FusedScratch,
+}
+
+/// A compiled chunked reduction program for a specific `Node` pointer and input signature.
+struct RedEntry {
+    node_ptr: usize,
+    key: u128,
+    prog: Option<FusedProg>,
 }
 
 /// A conditional-update program for rule `rule` updating input `target`.
@@ -93,11 +101,150 @@ struct FusedEntry {
     end: usize,
     writes: bool,
     key: u128,
-    prog: Option<FusedProg>,
+    prog: Option<std::sync::Arc<FusedProg>>,
+}
+
+impl FusedCache {
+    fn get_rules(
+        &mut self,
+        range: std::ops::Range<usize>,
+        writes: Option<&[Option<usize>]>,
+        key: u128,
+        rules: &[Node],
+        ins: &[Vals<'_>],
+        h: &dyn Host,
+    ) -> (&Option<std::sync::Arc<FusedProg>>, &mut FusedScratch) {
+        let (start, end, has_w) = (range.start, range.end, writes.is_some());
+        let at = match self
+            .entries
+            .iter()
+            .position(|e| e.start == start && e.end == end && e.writes == has_w && e.key == key)
+        {
+            Some(i) => i,
+            None => {
+                if self.entries.len() >= 16 {
+                    self.entries.clear();
+                }
+                let none = vec![None; end - start];
+                let w = writes.unwrap_or(&none);
+                let prog = FusedProg::compile(rules, w, ins, h).map(std::sync::Arc::new);
+                self.entries.push(FusedEntry {
+                    start,
+                    end,
+                    writes: has_w,
+                    key,
+                    prog,
+                });
+                self.entries.len() - 1
+            }
+        };
+        (&self.entries[at].prog, &mut self.scratch)
+    }
+
+    fn get_cond(
+        &mut self,
+        rule: usize,
+        target: usize,
+        key: u128,
+        node: &Node,
+        ins: &[Vals<'_>],
+        h: &dyn Host,
+    ) -> (&mut CondEntry, &mut FusedScratch) {
+        let at = match self
+            .conds
+            .iter()
+            .position(|e| e.rule == rule && e.target == target && e.key == key)
+        {
+            Some(i) => i,
+            None => {
+                if self.conds.len() >= 16 {
+                    self.conds.clear();
+                }
+                let prog = FusedProg::compile_cond(node, target, ins, h);
+                let gated = FusedProg::compile_cond_gated(node, target, ins, h);
+                self.conds.push(CondEntry {
+                    rule,
+                    target,
+                    key,
+                    prog,
+                    gated,
+                    skip: 0,
+                });
+                self.conds.len() - 1
+            }
+        };
+        (&mut self.conds[at], &mut self.scratch)
+    }
 }
 
 fn bad(what: &str) -> savvy::Error {
     typed_error(format!("malformed expression IR: {what}"))
+}
+
+fn decode_fun(op: &str) -> Option<Fun> {
+    Some(match op {
+        "^" => Fun::Pow,
+        "%%" => Fun::Mod(false),
+        "%/%" => Fun::Mod(true),
+        "round" => Fun::Round(false),
+        "signif" => Fun::Round(true),
+        "log_base" => Fun::LogBase,
+        "cumsum" => Fun::CumSum,
+        "cumprod" => Fun::CumProd,
+        "cummin" => Fun::CumExtreme(false),
+        "cummax" => Fun::CumExtreme(true),
+        "median" => Fun::Median(false),
+        "median_narm" => Fun::Median(true),
+        "var" => Fun::Var(false),
+        "var_narm" => Fun::Var(true),
+        "sd" => Fun::Sd(false),
+        "sd_narm" => Fun::Sd(true),
+        "quantile" => Fun::Quantile(false),
+        "quantile_narm" => Fun::Quantile(true),
+        "max_table" => Fun::MaxTable,
+        "which" => Fun::Which,
+        "which.min" => Fun::WhichExtreme(false),
+        "which.max" => Fun::WhichExtreme(true),
+        "unique" => Fun::Unique,
+        "isTRUE" => Fun::IsTrue,
+        "bitwAnd" => Fun::BitwAnd,
+        "rank_average" => Fun::Rank(0),
+        "rank_first" => Fun::Rank(1),
+        "rank_min" => Fun::Rank(2),
+        "rank_max" => Fun::Rank(3),
+        "atan2" => Fun::MathTwo(0),
+        "beta" => Fun::MathTwo(1),
+        "lbeta" => Fun::MathTwo(2),
+        "choose" => Fun::MathTwo(3),
+        "lchoose" => Fun::MathTwo(4),
+        "gamma" => Fun::Gamma(0),
+        "lgamma" => Fun::Gamma(1),
+        "digamma" => Fun::Gamma(2),
+        ":" => Fun::More(More::Colon),
+        "seq1" => Fun::More(More::Seq1),
+        "seq_by" => Fun::More(More::SeqBy),
+        "seq_out" => Fun::More(More::SeqOut),
+        "range" => Fun::More(More::Range(false)),
+        "range_narm" => Fun::More(More::Range(true)),
+        "cor" => Fun::More(More::Cor),
+        "weighted.mean" => Fun::More(More::WeightedMean(false)),
+        "weighted.mean_narm" => Fun::More(More::WeightedMean(true)),
+        "anyDuplicated" => Fun::More(More::AnyDuplicated),
+        "cumany" => Fun::More(More::CumLogic(true)),
+        "cumall" => Fun::More(More::CumLogic(false)),
+        "cummean" => Fun::More(More::CumMean),
+        "lag" => Fun::More(More::Lag(false)),
+        "lead" => Fun::More(More::Lag(true)),
+        "nth" => Fun::More(More::Nth),
+        "row_number" => Fun::More(More::RowRank(0)),
+        "min_rank" => Fun::More(More::RowRank(1)),
+        "dense_rank" => Fun::More(More::RowRank(2)),
+        "percent_rank" => Fun::More(More::RowRank(3)),
+        "cume_dist" => Fun::More(More::RowRank(4)),
+        "na_if" => Fun::More(More::NaIf),
+        "findInterval" => Fun::More(More::FindInterval),
+        _ => return None,
+    })
 }
 
 fn decode(x: SEXP) -> savvy::Result<Node> {
@@ -110,6 +257,15 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
         decode(l.get_by_index(i).ok_or_else(|| bad("missing argument"))?.0)
     };
     let boxed = |i: usize| arg(i).map(Box::new);
+    let opt_boxed = |i: usize| -> savvy::Result<Option<Box<Node>>> {
+        match l.get_by_index(i) {
+            Some(s) if !s.is_null() => Ok(Some(Box::new(decode(s.0)?))),
+            _ => Ok(None),
+        }
+    };
+    let flag_bool = |i: usize, what: &str| -> savvy::Result<bool> {
+        Ok(logicals_of(l.get_by_index(i).ok_or_else(|| bad(what))?.0)?.first() == Some(&1))
+    };
     let bin = |b: Bin| -> savvy::Result<Node> { Ok(Node::Bin(b, boxed(1)?, boxed(2)?)) };
     let slot = |i: usize| -> savvy::Result<usize> {
         let k = l.get_by_index(i).ok_or_else(|| bad("slot index"))?.0;
@@ -181,10 +337,7 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
                 let get = |i| p.get_by_index(i).ok_or_else(|| bad("case_when pair"));
                 out.push((decode(get(0)?.0)?, decode(get(1)?.0)?));
             }
-            let def = match l.get_by_index(2) {
-                Some(d) if !d.is_null() => Some(Box::new(decode(d.0)?)),
-                _ => None,
-            };
+            let def = opt_boxed(2)?;
             Node::CaseWhen(out, def)
         }
         "pmin" | "pmax" => {
@@ -222,100 +375,20 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
                 None => return Err(bad("constv of an unsupported type")),
             }
         }
-        "^" | "%%" | "%/%" | "round" | "signif" | "log_base" | "cumsum" | "cumprod" | "cummin"
-        | "cummax" | "median" | "median_narm" | "var" | "var_narm" | "sd" | "sd_narm"
-        | "quantile" | "quantile_narm" | "max_table" | "which" | "which.min" | "which.max"
-        | "unique" | "isTRUE" | "bitwAnd" | "rank_average" | "rank_first" | "rank_min"
-        | "rank_max" => {
-            let f = match op.as_str() {
-                "^" => Fun::Pow,
-                "%%" => Fun::Mod(false),
-                "%/%" => Fun::Mod(true),
-                "round" => Fun::Round(false),
-                "signif" => Fun::Round(true),
-                "log_base" => Fun::LogBase,
-                "cumsum" => Fun::CumSum,
-                "cumprod" => Fun::CumProd,
-                "cummin" => Fun::CumExtreme(false),
-                "cummax" => Fun::CumExtreme(true),
-                "median" => Fun::Median(false),
-                "median_narm" => Fun::Median(true),
-                "var" => Fun::Var(false),
-                "var_narm" => Fun::Var(true),
-                "sd" => Fun::Sd(false),
-                "sd_narm" => Fun::Sd(true),
-                "quantile" => Fun::Quantile(false),
-                "quantile_narm" => Fun::Quantile(true),
-                "max_table" => Fun::MaxTable,
-                "which" => Fun::Which,
-                "which.min" => Fun::WhichExtreme(false),
-                "which.max" => Fun::WhichExtreme(true),
-                "unique" => Fun::Unique,
-                "isTRUE" => Fun::IsTrue,
-                "bitwAnd" => Fun::BitwAnd,
-                "rank_average" => Fun::Rank(0),
-                "rank_first" => Fun::Rank(1),
-                "rank_min" => Fun::Rank(2),
-                _ => Fun::Rank(3),
-            };
-            Node::Fun(f, (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?)
-        }
-        "atan2" | "beta" | "lbeta" | "choose" | "lchoose" | "gamma" | "lgamma" | "digamma"
-        | ":" | "seq1" | "seq_by" | "seq_out" | "range" | "range_narm" | "cor"
-        | "weighted.mean" | "weighted.mean_narm" | "anyDuplicated" | "cumany" | "cumall"
-        | "cummean" | "lag" | "lead" | "nth" | "row_number" | "min_rank" | "dense_rank"
-        | "percent_rank" | "cume_dist" | "na_if" | "findInterval" => {
-            let f = match op.as_str() {
-                "atan2" => Fun::MathTwo(0),
-                "beta" => Fun::MathTwo(1),
-                "lbeta" => Fun::MathTwo(2),
-                "choose" => Fun::MathTwo(3),
-                "lchoose" => Fun::MathTwo(4),
-                "gamma" => Fun::Gamma(0),
-                "lgamma" => Fun::Gamma(1),
-                "digamma" => Fun::Gamma(2),
-                ":" => Fun::More(More::Colon),
-                "seq1" => Fun::More(More::Seq1),
-                "seq_by" => Fun::More(More::SeqBy),
-                "seq_out" => Fun::More(More::SeqOut),
-                "range" => Fun::More(More::Range(false)),
-                "range_narm" => Fun::More(More::Range(true)),
-                "cor" => Fun::More(More::Cor),
-                "weighted.mean" => Fun::More(More::WeightedMean(false)),
-                "weighted.mean_narm" => Fun::More(More::WeightedMean(true)),
-                "anyDuplicated" => Fun::More(More::AnyDuplicated),
-                "cumany" => Fun::More(More::CumLogic(true)),
-                "cumall" => Fun::More(More::CumLogic(false)),
-                "cummean" => Fun::More(More::CumMean),
-                "lag" => Fun::More(More::Lag(false)),
-                "lead" => Fun::More(More::Lag(true)),
-                "nth" => Fun::More(More::Nth),
-                "row_number" => Fun::More(More::RowRank(0)),
-                "min_rank" => Fun::More(More::RowRank(1)),
-                "dense_rank" => Fun::More(More::RowRank(2)),
-                "percent_rank" => Fun::More(More::RowRank(3)),
-                "cume_dist" => Fun::More(More::RowRank(4)),
-                "na_if" => Fun::More(More::NaIf),
-                _ => Fun::More(More::FindInterval),
-            };
-            Node::Fun(f, (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?)
-        }
         "coalesce" => Node::Coalesce((1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?),
         "%in%" => Node::In(boxed(1)?, boxed(2)?),
-        "sample" => {
-            let sz = match l.get_by_index(2) {
-                Some(s) if !s.is_null() => Some(Box::new(decode(s.0)?)),
-                _ => None,
-            };
-            let rep = logicals_of(l.get_by_index(3).ok_or_else(|| bad("sample replace"))?.0)?
-                .first()
-                .copied()
-                == Some(1);
-            let prob = match l.get_by_index(4) {
-                Some(s) if !s.is_null() => Some(Box::new(decode(s.0)?)),
-                _ => None,
-            };
-            Node::Sample(boxed(1)?, sz, rep, prob)
+        "sample" | "sample_int" => {
+            let (x, sz, rep, prob) = (
+                boxed(1)?,
+                opt_boxed(2)?,
+                flag_bool(3, "sample replace")?,
+                opt_boxed(4)?,
+            );
+            if op == "sample" {
+                Node::Sample(x, sz, rep, prob)
+            } else {
+                Node::SampleInt(x, sz, rep, prob)
+            }
         }
         "runif_ab" => Node::Rand(false, boxed(1)?, boxed(2)?),
         "rnorm_ab" => Node::Rand(true, boxed(1)?, boxed(2)?),
@@ -333,20 +406,12 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
             Node::Block(out)
         }
         "for" => Node::For(slot(1)?, boxed(2)?, boxed(3)?),
-        "jump" => Node::Jump(
-            logicals_of(l.get_by_index(1).ok_or_else(|| bad("jump"))?.0)?.first() == Some(&1),
-        ),
+        "jump" => Node::Jump(flag_bool(1, "jump")?),
         "let" => Node::Let(slot(1)?, boxed(2)?),
         "local" => Node::Local(slot(1)?),
         "set_local_elem" => Node::SetLocalElem(slot(1)?, boxed(2)?, boxed(3)?),
         "set_local_idx" => Node::SetLocalIdx(slot(1)?, boxed(2)?, boxed(3)?),
-        "if" => {
-            let el = match l.get_by_index(3) {
-                Some(s) if !s.is_null() => Some(Box::new(decode(s.0)?)),
-                _ => None,
-            };
-            Node::If(boxed(1)?, boxed(2)?, el)
-        }
+        "if" => Node::If(boxed(1)?, boxed(2)?, opt_boxed(3)?),
         "runif_ab1" => Node::Draw1(false, boxed(1)?, boxed(2)?),
         "rnorm_ab1" => Node::Draw1(true, boxed(1)?, boxed(2)?),
         "as_int" => Node::Cast(true, boxed(1)?),
@@ -450,13 +515,13 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
         "pdist" => {
             let k = l.get_by_index(1).ok_or_else(|| bad("pdist kind"))?.0;
             let k = store::numbers_of::<i32>(k, rapi::INTSXP)?.ok_or_else(|| bad("pdist kind"))?;
-            let flag = |i: usize| -> savvy::Result<bool> {
-                let v = logicals_of(l.get_by_index(i).ok_or_else(|| bad("pdist flag"))?.0)?;
-                Ok(v.first() == Some(&1))
-            };
             let kind = u8::try_from(k[0]).map_err(|_| bad("pdist kind"))?;
             Node::Fun(
-                Fun::Dist(kind, flag(2)?, flag(3)?),
+                Fun::Dist(
+                    kind,
+                    flag_bool(2, "pdist flag")?,
+                    flag_bool(3, "pdist flag")?,
+                ),
                 (4..7).map(arg).collect::<savvy::Result<Vec<_>>>()?,
             )
         }
@@ -470,91 +535,64 @@ fn decode(x: SEXP) -> savvy::Result<Node> {
         "seq_along" => Node::SeqAlong(boxed(1)?),
         "length" => Node::Length(boxed(1)?),
         "rank_random" => Node::RankRandom(boxed(1)?),
-        "sample_int" => {
-            let sz = match l.get_by_index(2) {
-                Some(s) if !s.is_null() => Some(Box::new(decode(s.0)?)),
-                _ => None,
-            };
-            let rep = logicals_of(
-                l.get_by_index(3)
-                    .ok_or_else(|| bad("sample_int replace"))?
-                    .0,
-            )?
-            .first()
-            .copied()
-                == Some(1);
-            let prob = match l.get_by_index(4) {
-                Some(s) if !s.is_null() => Some(Box::new(decode(s.0)?)),
-                _ => None,
-            };
-            Node::SampleInt(boxed(1)?, sz, rep, prob)
-        }
         "rdist" => {
             let k = l.get_by_index(1).ok_or_else(|| bad("rdist kind"))?.0;
             let k = store::numbers_of::<i32>(k, rapi::INTSXP)?.ok_or_else(|| bad("rdist kind"))?;
             let kind = u8::try_from(k[0]).map_err(|_| bad("rdist kind"))?;
-            let one = logicals_of(l.get_by_index(2).ok_or_else(|| bad("rdist one"))?.0)?
-                .first()
-                .copied()
-                == Some(1);
-            let b = match l.get_by_index(4) {
-                Some(s) if !s.is_null() => Some(Box::new(decode(s.0)?)),
-                _ => None,
-            };
-            Node::RDist(kind, one, boxed(3)?, b)
+            Node::RDist(kind, flag_bool(2, "rdist one")?, boxed(3)?, opt_boxed(4)?)
         }
-        other => return Err(bad(&format!("unknown operator `{other}`"))),
+        other => match decode_fun(other) {
+            Some(f) => Node::Fun(f, (1..l.len()).map(arg).collect::<savvy::Result<Vec<_>>>()?),
+            None => return Err(bad(&format!("unknown operator `{other}`"))),
+        },
     })
 }
 
 fn draws(n: &Node) -> bool {
+    n.any_node(&mut |x| {
+        matches!(
+            x,
+            Node::Runif
+                | Node::Sample(..)
+                | Node::Rand(..)
+                | Node::Draw1(..)
+                | Node::SampleInt(..)
+                | Node::RDist(..)
+                | Node::RankRandom(..)
+        )
+    })
+}
+
+/// Whether each row's value of `n` depends on that row alone, its draws too: then one
+/// evaluation over all rows has the distribution of one per group (not the same draws:
+/// for tidyABM's own generator only). `one(j)`: is input `j` a single value?
+fn draws_by_row(n: &Node, one: &dyn Fn(usize) -> bool) -> bool {
+    let all = |v: &[&Node]| v.iter().all(|x| draws_by_row(x, one));
     match n {
-        Node::Runif
-        | Node::Sample(..)
-        | Node::Rand(..)
-        | Node::Draw1(..)
-        | Node::SampleInt(..)
-        | Node::RDist(..)
-        | Node::RankRandom(..) => true,
-        Node::Const(_)
-        | Node::Input(_)
-        | Node::N
-        | Node::ConstVec(_)
-        | Node::Local(_)
-        | Node::Jump(_) => false,
-        Node::Unary(_, x)
-        | Node::Libm(_, x)
-        | Node::Reduce(_, x)
-        | Node::ReduceNaRm(_, x)
-        | Node::Cast(_, x)
-        | Node::Abs(x)
-        | Node::AnyAll(_, _, x)
-        | Node::SeqLen(x)
-        | Node::SeqAlong(x)
-        | Node::Length(x)
-        | Node::Let(_, x) => draws(x),
-        Node::Bin(_, a, b)
-        | Node::In(a, b)
-        | Node::Index(a, b)
-        | Node::Elem(a, b)
-        | Node::ShortLogic(_, a, b)
-        | Node::For(_, a, b)
-        | Node::SetLocalElem(_, a, b)
-        | Node::SetLocalIdx(_, a, b) => draws(a) || draws(b),
-        Node::Fun(_, a)
-        | Node::Coalesce(a)
-        | Node::Extreme(_, _, a)
-        | Node::Vec1(_, a)
-        | Node::Block(a) => a.iter().any(draws),
-        Node::IfElse(a, b, c) | Node::Between(a, b, c) | Node::BaseIfElse(a, b, c) => {
-            draws(a) || draws(b) || draws(c)
+        Node::Rand(_, a, b) => all(&[a, b]),
+        Node::RDist(_, false, a, b) => all(&[a]) && !b.as_deref().is_some_and(|b| !all(&[b])),
+        Node::SampleInt(k, Some(size), true, None) => {
+            matches!(**size, Node::N)
+                && match **k {
+                    Node::Const(_) => true,
+                    Node::Input(j) => one(j),
+                    _ => false,
+                }
         }
-        Node::If(a, b, c) => draws(a) || draws(b) || c.as_deref().is_some_and(draws),
+        Node::Unary(_, x) | Node::Libm(_, x) | Node::Cast(_, x) | Node::Abs(x) => all(&[x]),
+        Node::Cse(_, _, x) => all(&[x]),
+        Node::Bin(_, a, b) => all(&[a, b]),
+        Node::IfElse(a, b, c) | Node::Between(a, b, c) => all(&[a, b, c]),
         Node::CaseWhen(p, d) => {
-            p.iter().any(|(c, v)| draws(c) || draws(v)) || d.as_deref().is_some_and(draws)
+            p.iter().all(|(c, v)| all(&[c, v])) && !d.as_deref().is_some_and(|d| !all(&[d]))
         }
-        Node::PMinMax(_, a) => a.iter().any(draws),
-        Node::Cse(_, _, inner) => draws(inner),
+        Node::PMinMax(_, v) | Node::Coalesce(v) => v.iter().all(|x| draws_by_row(x, one)),
+        // (a function `runif_sites_of()` takes: of any drawing arguments)
+        Node::Fun(f, v) if runif_sites_of(&Node::Fun(*f, Vec::new()), false).is_some() => {
+            v.iter().all(|x| draws_by_row(x, one))
+        }
+        // the rest as for `runif(n())`
+        n => runif_sites_of(n, false).is_some(),
     }
 }
 
@@ -662,22 +700,7 @@ fn runif_sites_of(n: &Node, solo: bool) -> Option<usize> {
 
 /// The data of a protected logical vector, in place (ALTREP materialised in `protect`).
 fn logicals_of<'a>(x: SEXP) -> savvy::Result<&'a [i32]> {
-    // SAFETY: main thread; `x` is a protected LGLSXP (checked by every caller).
-    let n = unsafe { rapi::Rf_xlength(x) } as usize;
-    if n == 0 {
-        return Ok(&[]);
-    }
-    // SAFETY: as above; DATAPTR_OR_NULL never allocates or raises.
-    let direct = unsafe { rapi::DATAPTR_OR_NULL(x) } as *const i32;
-    if !direct.is_null() {
-        // SAFETY: a logical vector's data is `n` ints, fixed while `x` is protected.
-        return Ok(unsafe { std::slice::from_raw_parts(direct, n) });
-    }
-    // SAFETY: as above; LOGICAL_RO may materialise (allocate), hence `protect`.
-    unsafe {
-        let p = rapi::protect_value(std::ptr::null(), move || rapi::LOGICAL_RO(x))?;
-        Ok(std::slice::from_raw_parts(p, n))
-    }
+    store::numbers_of::<i32>(x, LGLSXP)?.ok_or_else(|| bad("logical"))
 }
 
 /// One input as evaluator values, borrowing R's memory; `None` for a type the
@@ -741,15 +764,7 @@ pub(crate) fn stacked<'a>(x: SEXP) -> savvy::Result<Option<Vals<'a>>> {
     Ok(out)
 }
 
-/// `v` with its data owned, so further parts can be appended.
-pub(crate) fn owned(v: Vals<'_>) -> Vals<'static> {
-    match v {
-        Vals::Dbl(b) => Vals::Dbl(Cow::Owned(b.into_owned())),
-        Vals::Int(b) => Vals::Int(Cow::Owned(b.into_owned())),
-        Vals::Lgl(b) => Vals::Lgl(Cow::Owned(b.into_owned())),
-        Vals::Str(b) => Vals::Str(Cow::Owned(b.into_owned())),
-    }
-}
+pub(crate) use ce::owned;
 
 struct RHost<'r> {
     rng: Option<&'r mut RRng>,
@@ -761,11 +776,73 @@ struct RHost<'r> {
     /// an R condition caught while calling R back, re-raised after `eval()`
     err: Option<savvy::Error>,
     win: Option<Box<tidyabm_core::window::Windows>>,
+    fused: Option<&'r std::cell::RefCell<FusedCache>>,
+}
+
+impl<'r> RHost<'r> {
+    fn new(
+        rng: Option<&'r mut RRng>,
+        tape: Vec<Vec<f64>>,
+        win: Option<Box<tidyabm_core::window::Windows>>,
+        fused: Option<&'r std::cell::RefCell<FusedCache>>,
+    ) -> Self {
+        // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
+        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
+        RHost {
+            rng,
+            tape,
+            na_real,
+            na_str,
+            err: None,
+            win,
+            fused,
+        }
+    }
+
+    fn pure() -> RHost<'static> {
+        RHost::new(None, Vec::new(), None, None)
+    }
+
+    fn err_or<T>(&mut self, d: Decline) -> savvy::Result<Result<T, Decline>> {
+        match self.err.take() {
+            Some(e) => Err(e),
+            None => Ok(Err(d)),
+        }
+    }
 }
 
 impl Host for RHost<'_> {
     fn windows(&mut self) -> Option<&mut Option<Box<tidyabm_core::window::Windows>>> {
         Some(&mut self.win)
+    }
+    fn fused_reduce(&mut self, node: &Node, ins: &[Vals<'_>], n: usize) -> Option<Vals<'static>> {
+        let fc_cell = self.fused?;
+        let key = FusedProg::key(ins, n)?;
+        let node_ptr = node as *const Node as usize;
+        let Ok(mut fc) = fc_cell.try_borrow_mut() else {
+            return None;
+        };
+        let FusedCache { reds, scratch, .. } = &mut *fc;
+        let at = match reds
+            .iter()
+            .position(|e| e.node_ptr == node_ptr && e.key == key)
+        {
+            Some(i) => i,
+            None => {
+                if reds.len() >= 32 {
+                    reds.clear();
+                }
+                let prog = FusedProg::compile_reduce(node, ins, self);
+                reds.push(RedEntry {
+                    node_ptr,
+                    key,
+                    prog,
+                });
+                reds.len() - 1
+            }
+        };
+        let prog = reds[at].prog.as_ref()?;
+        prog.eval_reduce(ins, n, self, scratch).ok()
     }
     fn na_real(&self) -> f64 {
         self.na_real
@@ -822,6 +899,9 @@ impl Host for RHost<'_> {
     }
     fn cov_narm(&self, x: &[f64]) -> f64 {
         reduce::cov_narm(x)
+    }
+    fn cov3(&self, x: &[f64], y: &[f64]) -> [f64; 3] {
+        reduce::cov3(x, y)
     }
     fn sum(&self, x: &[f64]) -> f64 {
         reduce::sum(x, false)
@@ -1249,37 +1329,15 @@ impl RxProgram {
         }
         let key = FusedProg::key(ins, n)?;
         let mut fc = self.fused.try_borrow_mut().ok()?;
-        let FusedCache {
-            entries, scratch, ..
-        } = &mut *fc;
-        let at = match entries
-            .iter()
-            .position(|e| e.start == start && e.end == end && e.writes == writes && e.key == key)
-        {
-            Some(i) => i,
-            None => {
-                if entries.len() >= 16 {
-                    entries.clear();
-                }
-                let none = vec![None; end - start];
-                let w = if writes {
-                    &self.writes[start..end]
-                } else {
-                    &none[..]
-                };
-                let prog = FusedProg::compile(&self.rules[start..end], w, ins, &*h);
-                entries.push(FusedEntry {
-                    start,
-                    end,
-                    writes,
-                    key,
-                    prog,
-                });
-                entries.len() - 1
-            }
-        };
-        let prog = entries[at].prog.as_ref();
-        let prog = prog.filter(|p| p.row_ops() >= 2)?;
+        let (prog, scratch) = fc.get_rules(
+            start..end,
+            writes.then_some(&self.writes[start..end]),
+            key,
+            &self.rules[start..end],
+            ins,
+            &*h,
+        );
+        let prog = prog.as_ref().filter(|p| p.row_ops() >= 2)?;
         let mut sites = Vec::with_capacity(prog.sites());
         for _ in 0..prog.sites() {
             match h.runif(n) {
@@ -1321,45 +1379,16 @@ impl RxProgram {
         let Ok(mut fc) = self.fused.try_borrow_mut() else {
             return CondRun::No;
         };
-        let FusedCache { conds, scratch, .. } = &mut *fc;
-        let at = match conds
-            .iter()
-            .position(|e| e.rule == k && e.target == target && e.key == key)
-        {
-            Some(i) => i,
-            None => {
-                if conds.len() >= 16 {
-                    conds.clear();
-                }
-                let prog = FusedProg::compile_cond(&self.rules[k], target, ins, &*h);
-                let gated = FusedProg::compile_cond_gated(&self.rules[k], target, ins, &*h);
-                conds.push(CondEntry {
-                    rule: k,
-                    target,
-                    key,
-                    prog,
-                    gated,
-                    skip: 0,
-                });
-                conds.len() - 1
-            }
-        };
+        let (entry, scratch) = fc.get_cond(k, target, key, &self.rules[k], ins, &*h);
         // Under fast RNG with no pre-filled tape, prefer the gated program so `runif`
         // is drawn only for rows where the non-drawing gate condition holds.
         if h.tape.is_empty() && h.rng.as_ref().is_some_and(|r| r.is_fast()) {
-            if let Some(ref gprog) = conds[at].gated {
+            if let Some(ref gprog) = entry.gated {
                 let mut r_opt = h.rng.take();
                 let eval_res = {
                     let rng = r_opt.as_mut().expect("fast rng");
-                    let pure_h = RHost {
-                        rng: None,
-                        tape: Vec::new(),
-                        na_real: h.na_real,
-                        na_str: h.na_str,
-                        err: None,
-                        win: None,
-                    };
-                    gprog.eval_cond_gated(ins, n, &pure_h, || rng.next_unif_fast(), scratch)
+                    let pure_h = RHost::pure();
+                    gprog.eval_cond_gated(ins, n, &pure_h, |u| rng.fill_unif_seq(u), scratch)
                 };
                 h.rng = r_opt;
                 if let Ok(sp) = eval_res {
@@ -1367,11 +1396,11 @@ impl RxProgram {
                 }
             }
         }
-        if conds[at].skip > 0 {
-            conds[at].skip -= 1;
+        if entry.skip > 0 {
+            entry.skip -= 1;
             return CondRun::No;
         }
-        let Some(prog) = conds[at].prog.as_ref() else {
+        let Some(prog) = entry.prog.as_ref() else {
             return CondRun::No;
         };
         let mut sites = Vec::with_capacity(prog.sites());
@@ -1385,7 +1414,7 @@ impl RxProgram {
             Ok(sp) => {
                 // collecting changes costs more than a whole column when most rows change
                 if sp.rows.len() * 4 > n {
-                    conds[at].skip = 32;
+                    entry.skip = 32;
                 }
                 CondRun::Done(Ok(sp))
             }
@@ -1412,43 +1441,12 @@ impl RxProgram {
         let Some(key) = FusedProg::key(ins, n) else {
             return Ok(None);
         };
-        // SAFETY: reading statics of R's.
-        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-        let pure_h = RHost {
-            rng: None,
-            tape: Vec::new(),
-            na_real,
-            na_str,
-            err: None,
-            win: None,
-        };
+        let pure_h = RHost::pure();
         let Ok(mut fc) = self.fused.try_borrow_mut() else {
             return Ok(None);
         };
-        let FusedCache { conds, scratch, .. } = &mut *fc;
-        let at = match conds
-            .iter()
-            .position(|e| e.rule == k && e.target == target && e.key == key)
-        {
-            Some(i) => i,
-            None => {
-                if conds.len() >= 16 {
-                    conds.clear();
-                }
-                let prog = FusedProg::compile_cond(&self.rules[k], target, ins, &pure_h);
-                let gated = FusedProg::compile_cond_gated(&self.rules[k], target, ins, &pure_h);
-                conds.push(CondEntry {
-                    rule: k,
-                    target,
-                    key,
-                    prog,
-                    gated,
-                    skip: 0,
-                });
-                conds.len() - 1
-            }
-        };
-        let Some(ref gprog) = conds[at].gated else {
+        let (entry, scratch) = fc.get_cond(k, target, key, &self.rules[k], ins, &pure_h);
+        let Some(ref gprog) = entry.gated else {
             return Ok(None);
         };
         rng::with_rng(|r| {
@@ -1456,99 +1454,314 @@ impl RxProgram {
                 return Ok(None);
             }
             Ok(gprog
-                .eval_cond_gated(ins, n, &pure_h, || r.next_unif_fast(), scratch)
+                .eval_cond_gated(ins, n, &pure_h, |u| r.fill_unif_seq(u), scratch)
                 .ok())
         })
     }
 
-    /// Try evaluating a single-rule infallible program directly into a private bare
-    /// `REALSXP` column `dst_sexp` (zero output allocation, zero copy). `target_in`,
-    /// if `Some(tj)`, is the slot in `ins` that currently borrows `dst_sexp`; it is
-    /// temporarily replaced before mutating `dst_sexp` so `&[f64]` and `&mut [f64]`
-    /// never alias. Returns `Ok(true)` if the column was written in place.
-    pub(crate) fn try_eval_into_dbl(
+    /// Try evaluating a single fast-RNG gated conditional rule `k` directly in-place into a
+    /// verified private bare atomic column `dst_sexp` (`REALSXP`/`INTSXP`/`LGLSXP`), avoiding
+    /// `Sparse` row/value vector allocations and scatter passes.
+    pub(crate) fn try_eval_cond_gated_into_col(
         &self,
+        k: usize,
+        target: usize,
         ins: &mut [Vals<'_>],
-        target_in: Option<usize>,
         dst_sexp: SEXP,
-        mask: Option<&[bool]>,
         n: usize,
     ) -> savvy::Result<bool> {
-        if self.rules.len() != 1 || self.draws || n < FUSE_MIN_ROWS {
-            return Ok(false);
-        }
-        // SAFETY: reading type tag of protected SEXP `dst_sexp`.
-        if unsafe { rapi::TYPEOF(dst_sexp) } != REALSXP {
+        use tidyabm_core::fused::OutSlice;
+        if n < FUSE_MIN_ROWS || !rng::is_fast_active() || target >= ins.len() {
             return Ok(false);
         }
         let Some(key) = FusedProg::key(ins, n) else {
             return Ok(false);
         };
-        // SAFETY: reading statics of R's.
-        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-        let pure_h = RHost {
-            rng: None,
-            tape: Vec::new(),
-            na_real,
-            na_str,
-            err: None,
-            win: None,
-        };
+        let pure_h = RHost::pure();
         let Ok(mut fc) = self.fused.try_borrow_mut() else {
             return Ok(false);
         };
-        let FusedCache {
-            entries, scratch, ..
-        } = &mut *fc;
-        let at = match entries
-            .iter()
-            .position(|e| e.start == 0 && e.end == 1 && !e.writes && e.key == key)
-        {
-            Some(i) => i,
-            None => {
-                if entries.len() >= 16 {
-                    entries.clear();
+        let (entry, scratch) = fc.get_cond(k, target, key, &self.rules[k], ins, &pure_h);
+        let Some(ref gprog) = entry.gated else {
+            return Ok(false);
+        };
+        // SAFETY: reading type tag and data pointer of verified private bare SEXP.
+        let t = unsafe { rapi::TYPEOF(dst_sexp) };
+        enum RawOne {
+            Dbl(*mut f64),
+            Int(*mut i32),
+            Lgl(*mut i32),
+        }
+        let raw = match t {
+            rapi::REALSXP => {
+                let p = unsafe { rapi::DATAPTR_OR_NULL(dst_sexp) as *mut f64 };
+                if p.is_null() {
+                    return Ok(false);
                 }
-                let prog = FusedProg::compile(&self.rules[0..1], &[None], ins, &pure_h);
-                entries.push(FusedEntry {
-                    start: 0,
-                    end: 1,
-                    writes: false,
-                    key,
-                    prog,
-                });
-                entries.len() - 1
+                RawOne::Dbl(p)
+            }
+            rapi::INTSXP => {
+                let p = unsafe { rapi::DATAPTR_OR_NULL(dst_sexp) as *mut i32 };
+                if p.is_null() {
+                    return Ok(false);
+                }
+                RawOne::Int(p)
+            }
+            rapi::LGLSXP => {
+                let p = unsafe { rapi::DATAPTR_OR_NULL(dst_sexp) as *mut i32 };
+                if p.is_null() {
+                    return Ok(false);
+                }
+                RawOne::Lgl(p)
+            }
+            _ => return Ok(false),
+        };
+        for (j, v) in ins.iter().enumerate() {
+            if j == target {
+                continue;
+            }
+            let aliased = match (&raw, v) {
+                (RawOne::Dbl(p), Vals::Dbl(Cow::Borrowed(s))) => std::ptr::eq(s.as_ptr(), *p),
+                (RawOne::Int(p), Vals::Int(Cow::Borrowed(s))) => std::ptr::eq(s.as_ptr(), *p),
+                (RawOne::Lgl(p), Vals::Lgl(Cow::Borrowed(s))) => std::ptr::eq(s.as_ptr(), *p),
+                _ => false,
+            };
+            if aliased {
+                return Ok(false);
+            }
+        }
+        let dummy = match ins[target] {
+            Vals::Dbl(_) => Vals::Dbl(Cow::Borrowed(&[])),
+            Vals::Int(_) => Vals::Int(Cow::Borrowed(&[])),
+            Vals::Lgl(_) => Vals::Lgl(Cow::Borrowed(&[])),
+            Vals::Str(_) => Vals::Str(Cow::Borrowed(&[])),
+        };
+        let saved = std::mem::replace(&mut ins[target], dummy);
+        // SAFETY: `dst_sexp` is private bare of length `n`, and `ins[target]` was swapped out.
+        let dst_slice = unsafe {
+            match raw {
+                RawOne::Dbl(p) => OutSlice::Dbl(std::slice::from_raw_parts_mut(p, n)),
+                RawOne::Int(p) => OutSlice::Int(std::slice::from_raw_parts_mut(p, n)),
+                RawOne::Lgl(p) => OutSlice::Lgl(std::slice::from_raw_parts_mut(p, n)),
             }
         };
-        let Some(ref prog) = entries[at].prog else {
+        let res = rng::with_rng(|r| {
+            if !r.is_fast() {
+                return Ok(false);
+            }
+            Ok(gprog
+                .eval_cond_gated_into(ins, dst_slice, n, &pure_h, |u| r.fill_unif_seq(u), scratch)
+                .is_ok())
+        });
+        ins[target] = saved;
+        res
+    }
+
+    /// Whether rule `k` updating `target` has a fast-RNG gated conditional program
+    /// (which skips `runif`/`exp` on inactive rows and should run before full-column writes).
+    pub(crate) fn has_gated_cond(
+        &self,
+        k: usize,
+        target: usize,
+        ins: &[Vals<'_>],
+        n: usize,
+    ) -> bool {
+        if n < FUSE_MIN_ROWS || !rng::is_fast_active() || !self.draws {
+            return false;
+        }
+        let Some(key) = FusedProg::key(ins, n) else {
+            return false;
+        };
+        let pure_h = RHost::pure();
+        let Ok(mut fc) = self.fused.try_borrow_mut() else {
+            return false;
+        };
+        fc.get_cond(k, target, key, &self.rules[k], ins, &pure_h)
+            .0
+            .gated
+            .is_some()
+    }
+
+    /// Try evaluating all rules of a single-group infallible non-string step directly
+    /// into private bare R columns `dst_sexps` (`REALSXP`/`INTSXP`/`LGLSXP`), with
+    /// zero output allocation, zero copy, and chunk-local fast RNG draws.
+    pub(crate) fn try_eval_into_cols(
+        &self,
+        ins: &mut [Vals<'_>],
+        target_ins: &[Option<usize>],
+        dst_sexps: &[SEXP],
+        mask: Option<&[bool]>,
+        n: usize,
+    ) -> savvy::Result<bool> {
+        use tidyabm_core::fused::OutSlice;
+        let nr = self.rules.len();
+        if nr == 0
+            || dst_sexps.len() != nr
+            || target_ins.len() != nr
+            || n < FUSE_MIN_ROWS
+            || self.writes.iter().any(Option::is_some)
+        {
+            return Ok(false);
+        }
+        if self.draws && !rng::is_fast_active() {
+            return Ok(false);
+        }
+        // Distinct target SEXPs required (prevents aliasing `&mut` slices).
+        for i in 0..nr {
+            for j in (i + 1)..nr {
+                if dst_sexps[i] == dst_sexps[j] {
+                    return Ok(false);
+                }
+            }
+        }
+        // Ultra-fast direct fill when every rule is bare `runif(n())` with no mask.
+        if mask.is_none()
+            && self.draws
+            && rng::is_fast_active()
+            && self.rules.iter().all(|r| matches!(r, Node::Runif))
+            && dst_sexps
+                .iter()
+                .all(|&s| unsafe { rapi::TYPEOF(s) } == REALSXP)
+        {
+            let mut ptrs: Vec<*mut f64> = Vec::with_capacity(nr);
+            for &s in dst_sexps {
+                // SAFETY: `s` is verified private bare `REALSXP` of length `n`, main thread.
+                let p = unsafe { rapi::DATAPTR_OR_NULL(s) as *mut f64 };
+                if p.is_null() {
+                    return Ok(false);
+                }
+                ptrs.push(p);
+            }
+            rng::with_rng(|r| {
+                for p in ptrs {
+                    // SAFETY: distinct private bare `REALSXP` buffers of length `n`.
+                    let sl = unsafe { std::slice::from_raw_parts_mut(p, n) };
+                    r.fill_unif_fast(sl);
+                }
+                Ok(())
+            })?;
+            return Ok(true);
+        }
+        let Some(key) = FusedProg::key(ins, n) else {
             return Ok(false);
         };
-        if !prog.can_write_dbl_in_place() || prog.sites() != 0 {
+        let pure_h = RHost::pure();
+        let Ok(mut fc) = self.fused.try_borrow_mut() else {
+            return Ok(false);
+        };
+        let (prog, scratch) = fc.get_rules(0..nr, None, key, &self.rules[0..nr], ins, &pure_h);
+        let Some(ref prog) = *prog else {
+            return Ok(false);
+        };
+        if !prog.can_write_cols_in_place() || (prog.sites() > 0 && !rng::is_fast_active()) {
             return Ok(false);
         }
-        // SAFETY: `dst_sexp` is verified private bare `REALSXP` of length `n`, main thread.
-        let dst_ptr = unsafe { rapi::DATAPTR_OR_NULL(dst_sexp) as *mut f64 };
-        if dst_ptr.is_null() {
-            return Ok(false);
+        // Obtain raw writable pointers and verify no non-declared input aliases any dst.
+        enum RawDst {
+            Dbl(*mut f64),
+            Int(*mut i32),
+            Lgl(*mut i32),
         }
-        // Ensure no other input slot borrows `dst_sexp` (prevents aliasing `&[f64]` / `&mut [f64]`).
-        let aliases_other = ins.iter().enumerate().any(|(j, v)| {
-            Some(j) != target_in
-                && matches!(v, Vals::Dbl(std::borrow::Cow::Borrowed(s)) if std::ptr::eq(s.as_ptr(), dst_ptr))
-        });
-        if aliases_other {
-            return Ok(false);
+        let mut raw_dsts: Vec<RawDst> = Vec::with_capacity(nr);
+        for &s in dst_sexps {
+            // SAFETY: reading type tag and data pointer of protected private bare SEXP.
+            let t = unsafe { rapi::TYPEOF(s) };
+            let rd = match t {
+                rapi::REALSXP => {
+                    let p = unsafe { rapi::DATAPTR_OR_NULL(s) as *mut f64 };
+                    if p.is_null() {
+                        return Ok(false);
+                    }
+                    RawDst::Dbl(p)
+                }
+                rapi::INTSXP => {
+                    let p = unsafe { rapi::DATAPTR_OR_NULL(s) as *mut i32 };
+                    if p.is_null() {
+                        return Ok(false);
+                    }
+                    RawDst::Int(p)
+                }
+                rapi::LGLSXP => {
+                    let p = unsafe { rapi::DATAPTR_OR_NULL(s) as *mut i32 };
+                    if p.is_null() {
+                        return Ok(false);
+                    }
+                    RawDst::Lgl(p)
+                }
+                _ => return Ok(false),
+            };
+            raw_dsts.push(rd);
         }
-        let saved = target_in
-            .map(|tj| std::mem::replace(&mut ins[tj], Vals::Dbl(std::borrow::Cow::Borrowed(&[]))));
-        // SAFETY: `dst_sexp` is private (unshared in `cur_st`), bare `REALSXP` of length `n`,
-        // and any borrowing slot in `ins` has been swapped out above.
-        let dst_slice = unsafe { std::slice::from_raw_parts_mut(dst_ptr, n) };
-        let ok = prog
-            .eval_into_dbl(ins, target_in, dst_slice, mask, &pure_h, &[], scratch)
-            .is_ok();
-        if let (Some(tj), Some(v)) = (target_in, saved) {
-            ins[tj] = v;
+        for (j, v) in ins.iter().enumerate() {
+            if target_ins.contains(&Some(j)) {
+                continue;
+            }
+            let aliased = raw_dsts.iter().any(|rd| match (rd, v) {
+                (RawDst::Dbl(p), Vals::Dbl(Cow::Borrowed(s))) => std::ptr::eq(s.as_ptr(), *p),
+                (RawDst::Int(p), Vals::Int(Cow::Borrowed(s))) => std::ptr::eq(s.as_ptr(), *p),
+                (RawDst::Lgl(p), Vals::Lgl(Cow::Borrowed(s))) => std::ptr::eq(s.as_ptr(), *p),
+                _ => false,
+            });
+            if aliased {
+                return Ok(false);
+            }
+        }
+        let mut saved: Vec<(usize, Vals<'_>)> = Vec::with_capacity(nr);
+        for &ti in target_ins {
+            if let Some(tj) = ti {
+                if !saved.iter().any(|(k, _)| *k == tj) {
+                    let dummy = match ins[tj] {
+                        Vals::Dbl(_) => Vals::Dbl(Cow::Borrowed(&[])),
+                        Vals::Int(_) => Vals::Int(Cow::Borrowed(&[])),
+                        Vals::Lgl(_) => Vals::Lgl(Cow::Borrowed(&[])),
+                        Vals::Str(_) => Vals::Str(Cow::Borrowed(&[])),
+                    };
+                    let old = std::mem::replace(&mut ins[tj], dummy);
+                    saved.push((tj, old));
+                }
+            }
+        }
+        // SAFETY: all `raw_dsts` point to distinct private bare SEXPs of length `n`,
+        // and every borrowing slot in `ins` has been swapped out above.
+        let mut dst_slices: Vec<OutSlice<'_>> = raw_dsts
+            .into_iter()
+            .map(|rd| unsafe {
+                match rd {
+                    RawDst::Dbl(p) => OutSlice::Dbl(std::slice::from_raw_parts_mut(p, n)),
+                    RawDst::Int(p) => OutSlice::Int(std::slice::from_raw_parts_mut(p, n)),
+                    RawDst::Lgl(p) => OutSlice::Lgl(std::slice::from_raw_parts_mut(p, n)),
+                }
+            })
+            .collect();
+        let ok = if prog.sites() > 0 {
+            rng::with_rng(|r| {
+                let mut fill = |buf: &mut [f64]| r.fill_unif_fast(buf);
+                Ok(prog
+                    .eval_into_cols(
+                        ins,
+                        target_ins,
+                        &mut dst_slices,
+                        mask,
+                        &pure_h,
+                        Some(&mut fill),
+                        scratch,
+                    )
+                    .is_ok())
+            })?
+        } else {
+            prog.eval_into_cols(
+                ins,
+                target_ins,
+                &mut dst_slices,
+                mask,
+                &pure_h,
+                None,
+                scratch,
+            )
+            .is_ok()
+        };
+        for (tj, old) in saved {
+            ins[tj] = old;
         }
         Ok(ok)
     }
@@ -1563,23 +1776,13 @@ impl RxProgram {
         out_n: usize,
         cond: &[Option<usize>],
     ) -> savvy::Result<Result<Vec<RuleOut<'a>>, Decline>> {
-        // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
-        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
         let body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vec<RuleOut<'a>>, Decline>> {
-            let mut h = RHost {
-                rng,
-                tape: Vec::new(),
-                na_real,
-                na_str,
-                err: None,
-                win: None,
-            };
+            let mut h = self.host(rng, Vec::new());
             let mut res = Vec::with_capacity(self.rules.len());
             for (k, rule) in self.rules.iter().enumerate() {
                 if let Some(Some(t)) = cond.get(k) {
                     match self.fused_cond(k, *t, ins, n, &mut h) {
-                        CondRun::No => {}
-                        CondRun::Tree => {}
+                        CondRun::No | CondRun::Tree => {}
                         CondRun::Done(Ok(sp)) => {
                             // a dense change is cheaper to write as a whole column
                             res.push(if sp.rows.len() * 4 > n {
@@ -1589,33 +1792,19 @@ impl RxProgram {
                             });
                             continue;
                         }
-                        CondRun::Done(Err(d)) => {
-                            return match h.err.take() {
-                                Some(e) => Err(e),
-                                None => Ok(Err(d)),
-                            };
-                        }
+                        CondRun::Done(Err(d)) => return h.err_or(d),
                     }
                 }
                 let ev = match self.fused_rules(k, k + 1, false, ins, n, &mut h) {
                     Some(r) => r.map(|mut v| v.pop().expect("one result per rule")),
-                    None if self.cse_slots > 0 => {
-                        let mut cache = vec![None; self.cse_slots];
-                        ce::eval_cse(rule, ins, n, &mut h, &mut cache)
-                    }
-                    None => ce::eval(rule, ins, n, &mut h),
+                    None => self.eval_tree_one(rule, ins, n, &mut h),
                 };
                 match ev {
                     Ok(v) if v.len() != out_n && v.len() != 1 => {
                         return Ok(Err(Decline("a result of the wrong length")));
                     }
                     Ok(v) => res.push(RuleOut::Full(v)),
-                    Err(d) => {
-                        return match h.err.take() {
-                            Some(e) => Err(e),
-                            None => Ok(Err(d)),
-                        };
-                    }
+                    Err(d) => return h.err_or(d),
                 }
             }
             Ok(Ok(res))
@@ -1720,9 +1909,20 @@ impl RxProgram {
                 return Ok(None);
             };
             let mut cols = vec![vec![0.0; n]; l.sites.len()];
+            // (one draw per row: the groups do not matter to tidyABM's own generator)
+            let whole = |d: &segment::Site| d.per_row && r.is_fast();
+            let whole: Vec<bool> = l.sites.iter().map(whole).collect();
+            for ((c, d), _) in cols.iter_mut().zip(&l.sites).zip(&whole).filter(|x| *x.1) {
+                let f = if d.norm {
+                    rapi::Rf_rnorm
+                } else {
+                    rapi::Rf_runif
+                };
+                r.fill(c, Draw::Rmath2(f, d.a, d.b))?;
+            }
             let mut at = 0;
             for &s in sizes {
-                for (c, d) in cols.iter_mut().zip(&l.sites) {
+                for ((c, d), _) in cols.iter_mut().zip(&l.sites).zip(&whole).filter(|x| !*x.1) {
                     let f = if d.norm {
                         rapi::Rf_rnorm
                     } else {
@@ -1774,6 +1974,107 @@ impl RxProgram {
         ))
     }
 
+    /// Whether [`RxProgram::compute_groups`] last gave rule `k` a value per row, not per group.
+    pub(crate) fn grouped_by_row(&self, k: usize) -> bool {
+        matches!(self.segs.borrow().get(k), Some(Some(Some(s))) if s.lifted.by_row)
+    }
+
+    /// Evaluate non-drawing grouped rule `k` directly on unpermuted `ins` using per-row
+    /// group ids, avoiding `take` on inputs and `scatter` on output.
+    pub(crate) fn compute_groups_unpermuted(
+        &self,
+        k: usize,
+        ins: &[Vals],
+        per_row: &[bool],
+        groups: &tidyabm_core::segment::Groups,
+        n: usize,
+    ) -> savvy::Result<Option<Result<Vals<'static>, Decline>>> {
+        use tidyabm_core::segment;
+        if self.draws_rule(k)
+            || groups.gids.len() != n
+            || ins
+                .iter()
+                .zip(per_row)
+                .any(|(v, &r)| v.len() != if r { n } else { 1 })
+        {
+            return Ok(None);
+        }
+        let seg = {
+            let mut segs = self.segs.borrow_mut();
+            if segs.len() <= k {
+                segs.resize_with(self.rules.len(), || None);
+            }
+            match &segs[k] {
+                Some(None) => return Ok(None),
+                Some(Some(s)) if s.per_row == per_row => s.clone(),
+                _ => {
+                    let made = match segment::lift(&self.rules[k], per_row) {
+                        None => None,
+                        Some(lifted) => Some(std::rc::Rc::new(Seg {
+                            per_row: per_row.to_vec(),
+                            prog: RxProgram {
+                                rules: lifted.rules.clone(),
+                                writes: vec![None; lifted.rules.len()],
+                                draws: false,
+                                cse_slots: 0,
+                                fused: std::cell::RefCell::new(FusedCache::default()),
+                                segs: std::cell::RefCell::new(Vec::new()),
+                                _ir: store::keep(self._ir.get())?,
+                            },
+                            lifted,
+                        })),
+                    };
+                    segs[k] = Some(made.clone());
+                    match made {
+                        Some(s) => s,
+                        None => return Ok(None),
+                    }
+                }
+            }
+        };
+        let l = &seg.lifted;
+        if !l.sites.is_empty() {
+            return Ok(None);
+        }
+        let mut all: Vec<Vals> = ins
+            .iter()
+            .map(|v| tidyabm_core::expr::lend(v, None))
+            .collect();
+        let mut h = self.host(None, Vec::new());
+        for a in &l.aggs {
+            let arg = |j: usize, all: &[Vals]| -> savvy::Result<Result<Vals<'static>, Decline>> {
+                Ok(seg.prog.compute_one(j, all, n)?.map(owned))
+            };
+            let x = match (&a.of, a.keep) {
+                (None, _) => None,
+                (Some(_), _) => match arg(a.arg, &all)? {
+                    Ok(v) => Some(v),
+                    Err(d) => return Ok(Some(Err(d))),
+                },
+            };
+            let c = match a.keep {
+                None => None,
+                Some(j) => match arg(j, &all)? {
+                    Ok(v) => Some(v),
+                    Err(d) => return Ok(Some(Err(d))),
+                },
+            };
+            match a.spread_unpermuted(x, c, groups, n, &mut h) {
+                Ok(v) => all.push(v),
+                Err(d) => return Ok(Some(Err(d))),
+            }
+        }
+        Ok(Some(seg.prog.compute_one(l.rules.len() - 1, &all, n)?.map(
+            |v| {
+                if v.len() == 1 && n != 1 {
+                    tidyabm_core::expr::take_at(&v, std::iter::repeat(0).take(n))
+                } else {
+                    owned(v)
+                }
+            },
+        )))
+    }
+
     /// Rule `k` as [`RxProgram::compute_one`], drawing from `rng` the caller already
     /// loaded (one `with_rng` around many calls).
     pub(crate) fn compute_one_rng<'a>(
@@ -1784,6 +2085,15 @@ impl RxProgram {
         rng: &mut RRng,
     ) -> savvy::Result<Result<Vals<'a>, Decline>> {
         self.eval_one(k, ins, n, Some(rng), Vec::new())
+    }
+
+    /// Can rule `k` be drawn over all rows at once ([`draws_by_row`])?
+    pub(crate) fn whole_draws(&self, k: usize, one: &dyn Fn(usize) -> bool) -> bool {
+        rng::is_fast_active()
+            && self
+                .rules
+                .get(k)
+                .is_some_and(|r| draws(r) && draws_by_row(r, one))
     }
 
     /// How many `runif(n())` sites rule `k` has, if a whole-vector evaluation with
@@ -1820,12 +2130,7 @@ impl RxProgram {
                     }))
                 }
                 CondRun::Done(Ok(_)) => return Ok(Err(Decline("taped draws left over"))),
-                CondRun::Done(Err(d)) => {
-                    return match h.err.take() {
-                        Some(e) => Err(e),
-                        None => Ok(Err(d)),
-                    }
-                }
+                CondRun::Done(Err(d)) => return h.err_or(d),
             }
         }
         let (r, left) = self.eval_one_in(k, rule, ins, n, &mut h)?;
@@ -1848,16 +2153,22 @@ impl RxProgram {
     }
 
     /// A host over R's `NA` values, with `rng` and/or `tape`.
-    fn host<'r>(&self, rng: Option<&'r mut RRng>, tape: Vec<Vec<f64>>) -> RHost<'r> {
-        // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
-        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-        RHost {
-            rng,
-            tape,
-            na_real,
-            na_str,
-            err: None,
-            win: None,
+    fn host<'r>(&'r self, rng: Option<&'r mut RRng>, tape: Vec<Vec<f64>>) -> RHost<'r> {
+        RHost::new(rng, tape, None, Some(&self.fused))
+    }
+
+    fn eval_tree_one<'a>(
+        &self,
+        rule: &Node,
+        ins: &[Vals<'a>],
+        n: usize,
+        h: &mut RHost<'_>,
+    ) -> Result<Vals<'a>, Decline> {
+        if self.cse_slots > 0 {
+            let mut cache = vec![None; self.cse_slots];
+            ce::eval_cse(rule, ins, n, h, &mut cache)
+        } else {
+            ce::eval(rule, ins, n, h)
         }
     }
 
@@ -1887,20 +2198,13 @@ impl RxProgram {
     ) -> savvy::Result<(Result<Vals<'a>, Decline>, usize)> {
         let r = match self.fused_rules(k, k + 1, false, ins, n, h) {
             Some(r) => r.map(|mut v| v.pop().expect("one result per rule")),
-            None if self.cse_slots > 0 => {
-                let mut cache = vec![None; self.cse_slots];
-                ce::eval_cse(rule, ins, n, h, &mut cache)
-            }
-            None => ce::eval(rule, ins, n, h),
+            None => self.eval_tree_one(rule, ins, n, h),
         };
         let left = h.tape.len();
         match r {
             Ok(v) if v.len() == n || v.len() == 1 => Ok((Ok(v), left)),
             Ok(_) => Ok((Err(Decline("a result of the wrong length")), left)),
-            Err(d) => match h.err.take() {
-                Some(e) => Err(e),
-                None => Ok((Err(d), left)),
-            },
+            Err(d) => h.err_or(d).map(|r| (r, left)),
         }
     }
 
@@ -1930,32 +2234,19 @@ impl RxProgram {
         out_n: usize,
         mut win: Option<Box<tidyabm_core::window::Windows>>,
     ) -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
-        // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
-        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
         let mut body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
-            let mut h = RHost {
-                rng,
-                tape: Vec::new(),
-                na_real,
-                na_str,
-                err: None,
-                win: win.take(),
-            };
-            if let Some(r) = self.fused_rules(0, self.rules.len(), true, &ins, n, &mut h) {
+            // rows stacked with others that have not the column are not summed over
+            let fused = win.is_none();
+            let mut h = RHost::new(rng, Vec::new(), win.take(), Some(&self.fused));
+            let whole = fused.then(|| self.fused_rules(0, self.rules.len(), true, &ins, n, &mut h));
+            if let Some(r) = whole.flatten() {
                 return match r {
                     Ok(v) => Ok(Ok(v)),
-                    Err(d) => match h.err.take() {
-                        Some(e) => Err(e),
-                        None => Ok(Err(d)),
-                    },
+                    Err(d) => h.err_or(d),
                 };
             }
             let mut res = Vec::with_capacity(self.rules.len());
-            let mut cache = if self.cse_slots > 0 {
-                vec![None; self.cse_slots]
-            } else {
-                Vec::new()
-            };
+            let mut cache = vec![None; self.cse_slots];
             for (rule, w) in self.rules.iter().zip(&self.writes) {
                 let ev = if self.cse_slots > 0 {
                     ce::eval_cse(rule, &ins, n, &mut h, &mut cache)
@@ -1972,12 +2263,7 @@ impl RxProgram {
                         }
                         res.push(v);
                     }
-                    Err(d) => {
-                        if let Some(e) = h.err.take() {
-                            return Err(e);
-                        }
-                        return Ok(Err(d));
-                    }
+                    Err(d) => return h.err_or(d),
                 }
             }
             Ok(Ok(res))
@@ -2012,35 +2298,19 @@ impl RxProgram {
         }
         let slice = &self.rules[start..end];
         let any_draws = slice.iter().any(draws);
-        // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
-        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
         let body = |rng: Option<&mut RRng>| -> savvy::Result<Result<Vec<Vals<'a>>, Decline>> {
-            let mut h = RHost {
-                rng,
-                tape: Vec::new(),
-                na_real,
-                na_str,
-                err: None,
-                win: None,
-            };
+            let mut h = self.host(rng, Vec::new());
             if let Some(r) = self.fused_rules(start, end, false, ins, n, &mut h) {
                 return match r {
                     Ok(v) if v.iter().any(|x| x.len() != n && x.len() != 1) => {
                         Ok(Err(Decline("a result of the wrong length")))
                     }
                     Ok(v) => Ok(Ok(v)),
-                    Err(d) => match h.err.take() {
-                        Some(e) => Err(e),
-                        None => Ok(Err(d)),
-                    },
+                    Err(d) => h.err_or(d),
                 };
             }
             let mut res = Vec::with_capacity(slice.len());
-            let mut cache = if self.cse_slots > 0 {
-                vec![None; self.cse_slots]
-            } else {
-                Vec::new()
-            };
+            let mut cache = vec![None; self.cse_slots];
             for rule in slice {
                 let ev = if self.cse_slots > 0 {
                     ce::eval_cse(rule, ins, n, &mut h, &mut cache)
@@ -2054,12 +2324,7 @@ impl RxProgram {
                         }
                         res.push(v);
                     }
-                    Err(d) => {
-                        if let Some(e) = h.err.take() {
-                            return Err(e);
-                        }
-                        return Ok(Err(d));
-                    }
+                    Err(d) => return h.err_or(d),
                 }
             }
             Ok(Ok(res))
@@ -2068,6 +2333,47 @@ impl RxProgram {
             rng::with_rng(|r| body(Some(r)))
         } else {
             body(None)
+        }
+    }
+
+    /// Evaluate pure non-drawing rules `start..end` over `n` rows into reusable scratch
+    /// buffers and pass borrowed views to `consume` (zero output `Vec` allocations).
+    /// Returns `Ok(Some(res))` if the fused scratch path handled it, `Ok(None)` to fall
+    /// back to [`RxProgram::compute_range`].
+    pub(crate) fn try_compute_range_scratch<R>(
+        &self,
+        start: usize,
+        end: usize,
+        ins: &[Vals<'_>],
+        n: usize,
+        consume: impl FnOnce(&[Vals<'_>]) -> savvy::Result<Result<R, Decline>>,
+    ) -> savvy::Result<Option<Result<R, Decline>>> {
+        if n < FUSE_MIN_ROWS || start >= end || end > self.rules.len() {
+            return Ok(None);
+        }
+        if self.writes[start..end].iter().any(Option::is_some)
+            || self.rules[start..end].iter().any(draws)
+        {
+            return Ok(None);
+        }
+        let Some(key) = FusedProg::key(ins, n) else {
+            return Ok(None);
+        };
+        let pure_h = RHost::pure();
+        let Ok(mut fc) = self.fused.try_borrow_mut() else {
+            return Ok(None);
+        };
+        let (prog, scratch) =
+            fc.get_rules(start..end, None, key, &self.rules[start..end], ins, &pure_h);
+        let Some(ref prog) = *prog else {
+            return Ok(None);
+        };
+        if prog.sites() != 0 || prog.row_ops() < 2 {
+            return Ok(None);
+        }
+        match prog.eval_into_scratch(ins, n, &pure_h, scratch, consume) {
+            Ok(r) => Ok(Some(r?)),
+            Err(Fallback) => Ok(None),
         }
     }
 }
@@ -2081,17 +2387,8 @@ pub(crate) struct Evaluator<'r> {
 
 impl<'r> Evaluator<'r> {
     pub(crate) fn new(rng: Option<&'r mut RRng>) -> Self {
-        // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
-        let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
         Evaluator {
-            h: RHost {
-                rng,
-                tape: Vec::new(),
-                na_real,
-                na_str,
-                err: None,
-                win: None,
-            },
+            h: RHost::new(rng, Vec::new(), None, None),
         }
     }
 
@@ -2135,10 +2432,7 @@ impl<'r> Evaluator<'r> {
         match ce::eval(rule, ins, n, &mut self.h) {
             Ok(v) if v.len() == n || v.len() == 1 => Ok(Ok(v)),
             Ok(_) => Ok(Err(Decline("a result of the wrong length"))),
-            Err(d) => match self.h.err.take() {
-                Some(e) => Err(e),
-                None => Ok(Err(d)),
-            },
+            Err(d) => self.h.err_or(d),
         }
     }
 }
@@ -2151,33 +2445,13 @@ pub(crate) fn assign_rows(
     value: &Vals,
     rows: &[bool],
 ) -> savvy::Result<Result<Vals<'static>, Decline>> {
-    // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
-    let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-    let h = RHost {
-        rng: None,
-        tape: Vec::new(),
-        na_real,
-        na_str,
-        err: None,
-        win: None,
-    };
-    Ok(ce::assign_rows(old, value.clone(), rows, &h))
+    Ok(ce::assign_rows(old, value.clone(), rows, &RHost::pure()))
 }
 
 /// `f` with an evaluator host that has no generator and no functions (R's NA
 /// values only), for the typing helpers of `tidyabm_core::expr`.
 pub(crate) fn with_host<T>(f: impl FnOnce(&dyn Host) -> T) -> T {
-    // SAFETY: reading statics of R's (its NA_real_ and NA_character_).
-    let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-    let h = RHost {
-        rng: None,
-        tape: Vec::new(),
-        na_real,
-        na_str,
-        err: None,
-        win: None,
-    };
-    f(&h)
+    f(&RHost::pure())
 }
 
 /// Keep `d` as the reason the last evaluation declined (for `rs_rx_reason()`).
@@ -2225,12 +2499,26 @@ fn rdist_out(v: Vec<f64>, as_int: bool) -> Vals<'static> {
 
 impl RxProgram {
     /// The fused program of rules `start..end` for inputs like `ins` (none is one row of a
-    /// longer column), or `None` when a rule draws or does not compile.
-    pub(crate) fn fused_prog(&self, start: usize, end: usize, ins: &[Vals]) -> Option<FusedProg> {
+    /// longer column), or `None` when a rule draws or does not compile. Cached in `self.fused`.
+    pub(crate) fn fused_prog(
+        &self,
+        start: usize,
+        end: usize,
+        ins: &[Vals],
+    ) -> Option<std::sync::Arc<FusedProg>> {
         let rules = self.rules.get(start..end)?;
         if rules.iter().any(draws) {
             return None;
         }
-        with_host(|h| FusedProg::compile(rules, &vec![None; rules.len()], ins, h))
+        let n = ins.iter().map(Vals::len).max().unwrap_or(0).max(2);
+        let key = FusedProg::key(ins, n)?;
+        let pure_h = RHost::pure();
+        if let Ok(mut fc) = self.fused.try_borrow_mut() {
+            return fc
+                .get_rules(start..end, None, key, rules, ins, &pure_h)
+                .0
+                .clone();
+        }
+        FusedProg::compile(rules, &vec![None; rules.len()], ins, &pure_h).map(std::sync::Arc::new)
     }
 }

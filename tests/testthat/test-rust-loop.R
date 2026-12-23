@@ -1519,3 +1519,65 @@ test_that("abm_match(random/one_of, .by = ) runs natively in Rust and agrees wit
   expect_engines_agree(m, go_rand, ticks = 3, seed = 9)
   expect_engines_agree(m, go_one, ticks = 3, seed = 9)
 })
+
+test_that("SnapCols, mixed GlobalCols, multi-group windowing, and fused grid/gated kernels match R", {
+  # 1. SnapCols: new col on tick 1, LGL->INT->DBL widening, character mutations, births/deaths, and spill()
+  m_snap <- abm_setup(
+    agents = list(
+      firm = abm_agents(n = 8, cpe = ~c(1:6, NA, 8) * 1.0, lossg = ~seq_len(n) * 2.0,
+                        seize = ~seq_len(n) * 0.5, sales = 0, w = TRUE, tag = "init"),
+      hh   = abm_agents(n = 30, firm = ~rep(1:8, length.out = n), spend = ~seq_len(n) * 0.25,
+                        inc = 0, tag = "hh")
+    ),
+    globals = list(n_cpe = 0L, net_loss = 0, label = "t0", box = list(numeric()), vec = c(1, 2)),
+    seed = 12
+  )
+  go_snap <- abm_go(
+    abm_global(
+      n_cpe    ~ sum(!is.na(cpe)),
+      net_loss ~ sum(lossg[.group == "firm"] - seize[.group == "firm"]),
+      label    ~ if (.tick %% 2L == 0L) "even" else "odd"
+    ),
+    abm_rules(inc ~ if_else(.group == "hh", sum(cpe[.group == "firm"], na.rm = TRUE), 0), .by = firm),
+    abm_match(pair = "one_of", eligible = .group == "hh", among = .group == "firm"),
+    abm_tell(sales ~ spend, to = .partner, when = .group == "hh", .resolve = "sum"),
+    abm_rules(
+      fresh ~ .tick * 2L,
+      w     ~ if (.tick == 1L) 3L else if (.tick >= 2L) 3.5 else w,
+      tag   ~ paste0("t", .tick),
+      when  = .group == "firm"
+    ),
+    abm_birth(when = .group == "hh" & .id <= 10L & .tick == 2L),
+    abm_death(when = .group == "hh" & .id == 9L & .tick == 3L)
+  )
+  expect_engines_agree(m_snap, go_snap, ticks = 4, seed = 17, what = "SnapCols + mixed GlobalCols + Gross kernels")
+
+  # Mid-run new list-column forces SnapCols::spill() after tick 2
+  go_spill <- abm_go(
+    abm_rules(sales ~ sales + 1, when = .group == "firm"),
+    abm_rules(bag ~ as.list(seq_len(n())), when = .group == "firm" & .tick >= 3L)
+  )
+  expect_engines_agree(m_snap, go_spill, ticks = 4, seed = 18, what = "SnapCols mid-run list-column spill")
+
+  # 2. Fused grid any(col == k) + 2-branch case_when (Fire shape) and gated Ising block
+  m_fire <- abm_setup(
+    agents = abm_grid(dims = c(6, 6), state = ~sample(1:3, n, TRUE)),
+    seed = 21
+  )
+  go_fire <- abm_go(
+    abm_neighbours(hot ~ any(state == 2L)),
+    abm_rules(state ~ case_when(state == 2L ~ 3L, state == 1L & hot ~ 2L, TRUE ~ state))
+  )
+  expect_engines_agree(m_fire, go_fire, ticks = 4, seed = 22, what = "fused grid any(state == 2L) + case_when")
+})
+
+test_that("go blocks whose neighbour rules differ in target or function only are not mixed up", {
+  m <- abm_setup(agents = abm_agents(n = 63, x = ~runif(n), y = ~runif(n)),
+                 network = abm_network(type = "grid", dims = c(9, 7), torus = TRUE), seed = 5)
+  gos <- list(abm_go(abm_neighbours(x ~ mean(y))), abm_go(abm_neighbours(x ~ sum(y))),
+              abm_go(abm_neighbours(u ~ sum(y))))
+  run <- function(engine) withr::with_options(list(tidyABM.engine = engine), lapply(gos, function(go) {
+    abm_run(m, go, ticks = 1, seed = 1)$agents
+  }))
+  expect_equal(run("auto"), run("r"))
+})

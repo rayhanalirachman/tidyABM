@@ -55,3 +55,40 @@ int tidyabm_bare(SEXP x) {
   return -1;
 #endif
 }
+
+/* How many attributes has `x`? */
+int tidyabm_attr_count(SEXP x) {
+#if R_VERSION >= R_Version(4, 6, 0)
+  return (int) R_getAttribCount(x);
+#else
+  return Rf_length(ATTRIB(x));
+#endif
+}
+
+/* A new vector of `n` elements, with room for `cap` where R has resizable vectors (4.6) */
+SEXP tidyabm_alloc_room(SEXPTYPE type, R_xlen_t n, R_xlen_t cap) {
+#if R_VERSION >= R_Version(4, 6, 0)
+  if (cap > n) {
+    SEXP x = PROTECT(R_allocResizableVector(type, cap));
+    R_resizeVector(x, n);
+    UNPROTECT(1);
+    return x;
+  }
+#endif
+  return Rf_allocVector(type, n);
+}
+
+/* The longest tidyabm_set_length() can make `x`; 0 when its length is fixed */
+R_xlen_t tidyabm_room(SEXP x) {
+#if R_VERSION >= R_Version(4, 6, 0)
+  return R_isResizable(x) ? R_maxLength(x) : 0;
+#else
+  return 0;
+#endif
+}
+
+void tidyabm_set_length(SEXP x, R_xlen_t n) {
+#if R_VERSION >= R_Version(4, 6, 0)
+  R_resizeVector(x, n);
+#endif
+}

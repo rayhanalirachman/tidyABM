@@ -13,13 +13,20 @@ abm_abort <- function(message, class = NULL, call = rlang::caller_env(),
   )
 }
 
+#' Is `x` one of `choices` as it stands? What `rlang::arg_match()` would return
+#' unchanged, without its 30 us; anything else is left to it.
+#' @noRd
+is_choice <- function(x, choices) {
+  is.character(x) && length(x) == 1L && is.null(attributes(x)) && x %in% choices
+}
+
 #' Is `x` a one-sided or two-sided formula?
 #' @noRd
-is_formula2 <- function(x) rlang::is_formula(x) && length(x) == 3L
+is_formula2 <- function(x) is.call(x) && length(x) == 3L && rlang::is_formula(x)
 
 #' Is `x` a one-sided formula (`~expr`)?
 #' @noRd
-is_formula1 <- function(x) rlang::is_formula(x) && length(x) == 2L
+is_formula1 <- function(x) is.call(x) && length(x) == 2L && rlang::is_formula(x)
 
 #' The left-hand side of a two-sided formula, as a single name
 #' @noRd
@@ -224,7 +231,7 @@ local_seed <- function(seed, frame = parent.frame()) {
     if (had) {
       assign(".Random.seed", old, envir = .GlobalEnv)
     } else if (exists(".Random.seed", .GlobalEnv, inherits = FALSE)) {
-      rm(".Random.seed", envir = .GlobalEnv)
+      rm(list = ".Random.seed", envir = .GlobalEnv)
     }
   }
   # registered on the caller's exit; the call holds the closure itself, so it
@@ -586,6 +593,16 @@ base_eval_blocked <- c(
   "cur_data", "cur_data_all", "across", "pick", "if_any", "if_all", "c_across",
   "::", ":::", ".data", ".env", ".top_env", "~", scope_writers
 )
+
+# names that read or change the scope they are evaluated in: such a formula, or
+# one that reaches a function of the model's own that does, could tell the loop's
+# scope (only what the formula names) from the R engine's
+direct_blocked <- c(
+  setdiff(base_eval_blocked, c("::", ":::", "<-", "=", "function", "with", "within", "local", "quote")),
+  "eval.parent", "dynGet", "sys.frames", "sys.parent", "sys.parents", "caller_env", "current_env",
+  ".partner", ".role", ".group_id", ".cost", ".dist", ".dx", ".dy", ".key")
+direct_fn_blocked <- c("parent.frame", "sys.frame", "sys.frames", "sys.parent", "sys.parents",
+                       "sys.calls", "sys.nframe", "eval.parent", "dynGet", "caller_env")
 
 # Calls whose own warnings name themselves, not the frame evaluating them
 # (`as.integer()` names the frame, so it is not here): base `eval()` and

@@ -7,6 +7,7 @@
 pub mod calls;
 pub mod expr;
 pub mod fused;
+pub mod matprod;
 pub mod more;
 pub mod nearest;
 pub mod neighbours;

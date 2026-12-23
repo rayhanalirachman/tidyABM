@@ -760,7 +760,7 @@ nb_one <- function(step, combined, state) {
   }
   cand_key <- combined[[key$cand]]
   if (key$cand != ".id" && anyDuplicated(cand_key[!is.na(cand_key)])) return(NULL)
-  cand_idx <- match(combined[[key$focal]], cand_key)
+  cand_idx <- match(combined[[key$focal]], cand_key, incomparables = NA)
   focal_idx <- which(!is.na(cand_idx))
   if (!length(focal_idx)) return(NULL)
   cand_idx <- cand_idx[focal_idx]

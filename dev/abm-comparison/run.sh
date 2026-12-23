@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 PY="${PY:-python3}"  # a Python with mesa 3.5
 {
   echo "model,size,framework,ms"
-  for m in wolfsheep flocking schelling wealth deffuant sir; do
+  for m in wolfsheep flocking schelling wealth deffuant sir mark0 rebellion ising fire voter pd sugarscape; do
     julia --project=. $m/agents.jl
     julia --project=. $m/ark.jl
     "$PY" $m/mesa_model.py

@@ -81,6 +81,7 @@ lattice_network_spec <- function(type, dims, diagonals, torus, on,
 
 .lattice_cache <- new.env(parent = emptyenv())
 .lattice_edges_cache <- new.env(parent = emptyenv())
+.last_lattice <- new.env(parent = emptyenv())
 
 #' Turn a lattice spec into its coordinate/neighbour metadata
 #'
@@ -92,6 +93,10 @@ build_lattice <- function(spec, group_name) {
   type <- spec$type
   dims <- spec$dims
   is_1d <- type == "line" || length(dims) == 1L
+  # the same lattice as last time, without building its key
+  if (identical(spec, .last_lattice$spec) && identical(group_name, .last_lattice$on)) {
+    return(.last_lattice$lat)
+  }
   torus <- rep_len(if (is.null(spec$torus)) TRUE else as.logical(spec$torus), length(dims))
   diagonals <- if (!is_1d) spec$diagonals %||% TRUE else FALSE
   key_type <- if (is_1d) "line" else "grid"
@@ -99,7 +104,7 @@ build_lattice <- function(spec, group_name) {
                 paste(torus, collapse = ","), diagonals,
                 group_name %||% "", sep = "|")
   hit <- .lattice_cache[[lkey]]
-  if (!is.null(hit)) return(hit)
+  if (!is.null(hit)) return(last_lattice(spec, group_name, hit))
 
   if (is_1d) {
     w <- dims[[1]]
@@ -142,7 +147,14 @@ build_lattice <- function(spec, group_name) {
   )
   if (length(.lattice_cache) >= 64L) rm(list = ls(.lattice_cache), envir = .lattice_cache)
   assign(lkey, out, envir = .lattice_cache)
-  out
+  last_lattice(spec, group_name, out)
+}
+
+last_lattice <- function(spec, on, lat) {
+  .last_lattice$spec <- spec
+  .last_lattice$on <- on
+  .last_lattice$lat <- lat
+  lat
 }
 
 #' Each cell's neighbours, in the order of `cols` (one neighbour id per cell
@@ -179,11 +191,12 @@ grid_shift <- function(x, y, dx, dy, w, h, torus_x, torus_y = torus_x) {
 #' The lattice as a from/to edge tibble (undirected, each edge once)
 #' @noRd
 lattice_edges <- function(lat) {
+  if (rlang::is_reference(lat, .last_lattice$edges_of)) return(.last_lattice$edges)
   ekey <- paste(lat$type, paste(lat$dims, collapse = "x"),
                 paste(rep_len(lat$torus, length(lat$dims)), collapse = ","),
                 isTRUE(lat$diagonals), sep = "|")
   hit <- .lattice_edges_cache[[ekey]]
-  if (!is.null(hit)) return(hit)
+  if (!is.null(hit)) return(last_edges(lat, hit))
 
   from <- rep(seq_len(lat$ncell), lengths(lat$nb))
   to <- unlist(lat$nb, use.names = FALSE)
@@ -198,7 +211,13 @@ lattice_edges <- function(lat) {
     rm(list = ls(.lattice_edges_cache), envir = .lattice_edges_cache)
   }
   assign(ekey, out, envir = .lattice_edges_cache)
-  out
+  last_edges(lat, out)
+}
+
+last_edges <- function(lat, edges) {
+  .last_lattice$edges_of <- lat
+  .last_lattice$edges <- edges
+  edges
 }
 
 # --- setup: build the lattice before the agent columns --------------------
@@ -276,7 +295,7 @@ setup_lattice <- function(specs, network, globals, extra_network = NULL,
     offset <- lat$ncell
   }
 
-  other_names <- if (is.null(on)) names(specs) else setdiff(names(specs), on)
+  other_names <- if (is.null(on)) names(specs) else unique(names(specs)[names(specs) != on])
   for (nm in other_names) {
     s <- specs[[nm]]
     if (is.null(s$n)) {
@@ -321,13 +340,12 @@ materialise_lattice_group <- function(spec, group_name, lat, globals) {
   out$.x <- lat$x
   if (!is.null(lat$y)) out$.y <- lat$y
   mask_extra <- list(n = n, dims = lat$dims)
-  with_env <- setup_env_cache(n, globals)
+  scope <- setup_scopes(n, globals)
 
   for (nm in names(spec$cols)) {
     val <- spec$cols[[nm]]
     if (is_formula1(val)) {
-      quo <- with_env(rlang::as_quosure(val))
-      value <- setup_eval(quo, c(as.list(out), mask_extra))
+      value <- setup_eval(val, scope, c(out, mask_extra))
     } else {
       value <- val
     }
@@ -409,7 +427,7 @@ place_on_lattice <- function(g, spec, group_name, lat, wired, globals,
   cols$.cell <- cell
   cols$.x <- lat$x[cell]
   if (!is.null(lat$y)) cols$.y <- lat$y[cell]
-  tibble::new_tibble(cols, nrow = n)
+  new_tbl(cols, n)
 }
 
 #' Re-derive `.x` / `.y` from `.cell` for every group that has one
@@ -542,6 +560,9 @@ abm_grid <- function(dims, diagonals = TRUE, torus = TRUE, ...) {
 #' Called at the top of [abm_setup()].
 #' @noRd
 expand_abm_grid <- function(agents, network, space = NULL, call = rlang::caller_env()) {
+  if (inherits(agents, "abm_agents")) {
+    return(list(agents = agents, network = network, space = space))
+  }
   if (inherits(agents, "abm_grid")) {
     agents <- list(patches = agents)
   }
@@ -702,7 +723,7 @@ equijoin_view <- function(step, combined, globals, relations = NULL,
     # joins on the candidate's `.id`, which is unique, so the join is one
     # `match()`: no sort over the whole lattice for the sake of a handful of
     # movers.
-    cand_idx <- match(focal_key, cand_key)
+    cand_idx <- match(focal_key, cand_key, incomparables = NA)
     focal_idx <- which(!is.na(cand_idx))
     cand_idx <- cand_idx[focal_idx]
   } else {

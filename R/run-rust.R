@@ -109,20 +109,9 @@ run_once_rust <- function(model, go, ticks, seed, keep, measures, checks = NULL,
                           bar = NULL, until = NULL, record = "all",
                           both = FALSE, kernels = active_kernels("rust")) {
   if (!is.null(seed)) local_seed(seed)
-  reset_run_envs(n_agents(model))
-
-  state <- list(
-    groups      = model$groups,
-    globals     = model$globals,
-    edges       = model$edges,
-    lattice     = model$lattice,
-    space       = model$space,
-    space_edges = model$space_edges,
-    relations   = model$relations,
-    match       = NULL,
-    next_id     = n_agents(model) + 1L,
-    agent_specs = model$agent_specs
-  )
+  n_ag <- n_agents(model)
+  reset_run_envs(n_ag)
+  state <- init_run_state(model, n_ag)
   # "both" exports fresh copies, so every step tests the conversion itself
   store <- rust_call(AgentStore$new(state$groups, store_special, !both))
   if (!both) state$groups <- store$export()
@@ -201,10 +190,7 @@ run_once_rust <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   if (both) {
     snapshots <- Filter(Negate(is.null), snapshots[seq_len(ran_ticks + 1L)])
     ref <- if (length(snapshots)) dplyr::bind_rows(snapshots) else first[0, , drop = FALSE]
-    front <- c("tick", ".id", ".group")
-    cols <- names(ref)
-    ref <- tibble::new_tibble(unclass(ref)[c(front, cols[!cols %in% front])],
-                              nrow = vctrs::vec_size(ref))
+    ref <- front_cols(ref, c("tick", ".id", ".group"), vctrs::vec_size(ref))
     where <- diff_where(ref, population)
     if (!is.null(where)) {
       abm_abort(c("The R engine and the Rust store stack the recorded ticks differently.",
@@ -373,10 +359,7 @@ store_population <- function(store) {
   })
   population <- if (length(snaps)) dplyr::bind_rows(snaps) else
     snapshot(list(groups = store$recorded_groups(-1L)), 0L)[0, , drop = FALSE]
-  front <- c("tick", ".id", ".group")
-  cols <- names(population)
-  tibble::new_tibble(unclass(population)[c(front, cols[!cols %in% front])],
-                     nrow = vctrs::vec_size(population))
+  front_cols(population, c("tick", ".id", ".group"), vctrs::vec_size(population))
 }
 
 # `.Random.seed`, or NULL when there is none; and back

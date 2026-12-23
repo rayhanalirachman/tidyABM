@@ -1,130 +1,5 @@
 use super::*;
 
-/// Group `g` without the rows where `drop` holds (`vctrs::vec_slice(g, !drop)`):
-/// each column sliced, the frame's attributes kept with compact row names.
-/// `None` (decline) for a column that is not a bare atomic or list vector.
-fn slice_group(g: SEXP, drop: &[bool]) -> savvy::Result<Option<H>> {
-    let k = len(g);
-    let cols: Vec<SEXP> = (0..k).map(|j| elt(g, j)).collect();
-    if !st_all_bare(&cols)? {
-        return Ok(None);
-    }
-    for &c in &cols {
-        // SAFETY: reading a type tag.
-        let t = unsafe { rapi::TYPEOF(c) };
-        if !matches!(t, rapi::LGLSXP | INTSXP | rapi::REALSXP | STRSXP | VECSXP)
-            || len(c) != drop.len()
-        {
-            return Ok(None);
-        }
-    }
-    // Compact survivor runs `(start, len)` for fast `copy_nonoverlapping` on atomic columns.
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    let mut m = 0usize;
-    let mut i = 0usize;
-    let n = drop.len();
-    while i < n {
-        if drop[i] {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < n && !drop[i] {
-            i += 1;
-        }
-        let rlen = i - start;
-        runs.push((start as u32, rlen as u32));
-        m += rlen;
-    }
-    let (rp_runs, n_runs, cp) = (runs.as_ptr(), runs.len(), cols.as_ptr());
-    let rn_sym = cached_sym(|s| s.row_names_sym.get(), c"row.names")?;
-    let rns = rn_sym.get();
-    // SAFETY: main thread; the new frame is protected while filled, each new
-    // column stored into it as soon as it is allocated; `rp_runs` covers `m` in-bounds
-    // indices and `cp` (k columns, protected by `g`) are alive for this call;
-    // `rns` is kept; the frame is kept before anything else allocates.
-    unsafe {
-        build(move || {
-            let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, k as isize));
-            for j in 0..k {
-                let c = *cp.add(j);
-                let t = rapi::TYPEOF(c);
-                let v = rapi::Rf_allocVector(t, m as isize);
-                rapi::SET_VECTOR_ELT(y, j as isize, v);
-                match t {
-                    rapi::REALSXP => {
-                        let (src, dst) = (rapi::REAL_RO(c), rapi::DATAPTR_OR_NULL(v) as *mut f64);
-                        let mut out = 0usize;
-                        for r in 0..n_runs {
-                            let (st, rl) = *rp_runs.add(r);
-                            let rl = rl as usize;
-                            std::ptr::copy_nonoverlapping(src.add(st as usize), dst.add(out), rl);
-                            out += rl;
-                        }
-                    }
-                    rapi::LGLSXP | INTSXP => {
-                        let src = if t == INTSXP {
-                            rapi::INTEGER_RO(c)
-                        } else {
-                            rapi::LOGICAL_RO(c)
-                        };
-                        let dst = rapi::DATAPTR_OR_NULL(v) as *mut i32;
-                        let mut out = 0usize;
-                        for r in 0..n_runs {
-                            let (st, rl) = *rp_runs.add(r);
-                            let rl = rl as usize;
-                            std::ptr::copy_nonoverlapping(src.add(st as usize), dst.add(out), rl);
-                            out += rl;
-                        }
-                    }
-                    STRSXP => {
-                        // NULL for an ALTREP column without its data in memory
-                        let sp = rapi::DATAPTR_OR_NULL(c) as *const SEXP;
-                        let mut out = 0isize;
-                        for r in 0..n_runs {
-                            let (st, rl) = *rp_runs.add(r);
-                            let st = st as usize;
-                            let rl = rl as usize;
-                            if sp.is_null() {
-                                for q in st..st + rl {
-                                    rapi::SET_STRING_ELT(v, out, rapi::STRING_ELT(c, q as isize));
-                                    out += 1;
-                                }
-                            } else {
-                                for q in st..st + rl {
-                                    rapi::SET_STRING_ELT(v, out, *sp.add(q));
-                                    out += 1;
-                                }
-                            }
-                        }
-                    }
-                    _ => {
-                        let mut out = 0isize;
-                        for r in 0..n_runs {
-                            let (st, rl) = *rp_runs.add(r);
-                            let st = st as usize;
-                            let rl = rl as usize;
-                            for q in st..st + rl {
-                                rapi::SET_VECTOR_ELT(v, out, rapi::VECTOR_ELT(c, q as isize));
-                                out += 1;
-                            }
-                        }
-                    }
-                }
-            }
-            rapi::SHALLOW_DUPLICATE_ATTRIB(y, g);
-            let rn = rapi::Rf_protect(rapi::Rf_allocVector(INTSXP, 2));
-            let rp = rapi::DATAPTR_OR_NULL(rn) as *mut i32;
-            *rp = tidyabm_core::sample::NA_INT;
-            *rp.add(1) = -(m as i32);
-            rapi::Rf_setAttrib(y, rns, rn);
-            rapi::Rf_unprotect(2);
-            y
-        })
-    }
-    .map(Some)
-}
-
 /// `abm_death(when =)` natively ([run_death()]): the condition over each group it
 /// applies to (with the standing match's columns where read), the rows where it
 /// holds removed, pruning dead endpoints from `state$edges` and `state$relations`.
@@ -152,8 +27,8 @@ pub(super) fn exec_death(
     let gi = find_str(st, b"groups")?.ok_or_else(|| bad("no groups"))?;
     let groups = elt(st, gi);
     let gnames = names_of(groups)?;
-    let mut new_groups: Vec<(usize, H)> = Vec::new();
-    let mut removed: Vec<i32> = Vec::new();
+    // the groups change once no step below can decline
+    let mut dying: Vec<(usize, &[i32], Vec<bool>)> = Vec::new();
     for gp in &plan.groups {
         let Some(k) = find(gnames, gp.name) else {
             return decline("a group not found");
@@ -176,30 +51,11 @@ pub(super) fn exec_death(
             }
             d
         } else {
-            let cn = names_of(g)?;
-            let mut xs = Vec::with_capacity(gp.cols.len() + gp.globs.len());
-            for &c in &gp.cols {
-                let Some(j) = find(cn, c) else {
-                    return decline("a column not found");
-                };
-                xs.push(elt(g, j));
-            }
-            if !read_globals(st, &gp.globs, &mut xs)? {
-                return decline("a global not found");
-            }
-            if !read_scope(&svals, &gp.scope, &mut xs)? {
-                return decline("a formula-environment value not found");
-            }
-            let Some(mut ins) = inputs(&xs)? else {
-                return decline("an input that is not a bare vector");
+            let Some(ins) =
+                entry_inputs_mv(st, groups, g, gp, &svals, None, mv_opt.as_ref(), None)?
+            else {
+                return decline("death inputs that cannot be built natively");
             };
-            if !gp.mcols.is_empty() {
-                let mnames: Vec<&[u8]> = gp.mcols.iter().map(|&c| bytes(c)).collect();
-                match match_inputs(st, groups, g, &mnames, mv_opt.as_ref())? {
-                    Some(v) => ins.extend(v),
-                    None => return decline("match columns that cannot be built natively"),
-                }
-            }
             // SAFETY: the program is kept alive by the plan's descriptor.
             let prog = unsafe { &*gp.prog };
             let res = match prog.compute(ins, n, n)? {
@@ -226,111 +82,123 @@ pub(super) fn exec_death(
         let Some(ids) = store::numbers_of::<i32>(elt(g, ii), INTSXP)? else {
             return decline("ids that are not integers");
         };
-        removed.extend(ids.iter().zip(&dead).filter(|(_, &d)| d).map(|(&id, _)| id));
-        match slice_group(g, &dead)? {
-            Some(h) => new_groups.push((k, h)),
-            None => return decline("a column that cannot be sliced natively"),
+        if !bare_columns(g, n, true)? {
+            return decline("a column that cannot be sliced natively");
         }
+        dying.push((k, ids, dead));
     }
     let mut cur_st: Option<H> = None;
+    // who died, asked only when edges may touch them
+    let dead_idx = std::cell::OnceCell::new();
+    let prune_edges = |e: SEXP, fv: &[i32], tv: &[i32]| -> savvy::Result<Option<Option<H>>> {
+        let dead = dead_idx.get_or_init(|| {
+            let ids = dying.iter().flat_map(|(_, ids, dead)| ids.iter().zip(dead));
+            IdIndex::new(
+                &ids.filter(|(_, &d)| d)
+                    .map(|(&id, _)| id)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let keep: Vec<bool> = fv
+            .iter()
+            .zip(tv)
+            .map(|(f, t)| dead.get(*f).is_none() && dead.get(*t).is_none())
+            .collect();
+        if keep.iter().all(|&k| k) {
+            return Ok(Some(None));
+        }
+        match slice_tibble(e, &keep)? {
+            Some(h) => Ok(Some(Some(h))),
+            None => Ok(None),
+        }
+    };
     // edges: `edge_max` kept as R keeps it; the dead's edges dropped
     let mut pruned: Option<H> = None;
-    if !removed.is_empty() && prune {
+    if !dying.is_empty() && prune {
         if let Some(ei) = find_str(st, b"edges")? {
             let e = elt(st, ei);
-            let from = find_str(e, b"from")?.map(|j| elt(e, j));
-            if let Some(fr) = from.filter(|&f| len(f) > 0) {
-                let to = find_str(e, b"to")?
-                    .map(|j| elt(e, j))
-                    .ok_or_else(|| bad("edges without to"))?;
-                let (Some(fv), Some(tv)) = (
-                    store::numbers_of::<i32>(fr, INTSXP)?,
-                    store::numbers_of::<i32>(to, INTSXP)?,
-                ) else {
-                    return decline("edges that are not integers");
-                };
-                let reuse = match find_str(st, b"edge_max")? {
-                    Some(mi) => {
-                        let em = elt(st, mi);
-                        find_str(em, b"edges")?.map(|j| elt(em, j)) == Some(e)
-                    }
-                    None => false,
-                };
-                let mx = if reuse {
-                    let em = elt(
-                        st,
-                        find_str(st, b"edge_max")?.ok_or_else(|| bad("edge_max"))?,
-                    );
-                    // a max taken over these very edges: `NA` when one of them is
-                    // (R's `max()`), and then R's `if()` errors
-                    match find_str(em, b"max")?.map(|j| elt(em, j)) {
-                        Some(v) => match store::numbers_of::<i32>(v, INTSXP)? {
-                            Some(x) if x.len() == 1 && x[0] == tidyabm_core::sample::NA_INT => {
-                                return decline("edges with NA");
-                            }
-                            Some(x) if x.len() == 1 => x[0],
-                            _ => return decline("an edge_max of another kind"),
-                        },
-                        None => return decline("an edge_max without max"),
-                    }
-                } else {
-                    if fv.contains(&tidyabm_core::sample::NA_INT)
-                        || tv.contains(&tidyabm_core::sample::NA_INT)
-                    {
-                        return decline("edges with NA");
-                    }
-                    let mx = fv
-                        .iter()
-                        .chain(tv.iter())
-                        .copied()
-                        .max()
-                        .unwrap_or(i32::MIN);
-                    // state$edge_max <- list(edges = <edges>, max = <max>)
-                    // SAFETY: main thread; `e` is protected by the state; the
-                    // list, its names and the scalar are protected while built.
-                    let em = unsafe {
-                        build(move || {
-                            let l = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, 2));
-                            rapi::SET_VECTOR_ELT(l, 0, e);
-                            rapi::SET_VECTOR_ELT(l, 1, rapi::Rf_ScalarInteger(mx));
-                            let nm = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 2));
-                            rapi::SET_STRING_ELT(nm, 0, rapi::Rf_mkChar(c"edges".as_ptr()));
-                            rapi::SET_STRING_ELT(nm, 1, rapi::Rf_mkChar(c"max".as_ptr()));
-                            rapi::Rf_setAttrib(l, rapi::R_NamesSymbol, nm);
-                            rapi::Rf_unprotect(2);
-                            l
-                        })
-                    }?;
-                    // SAFETY: as above.
-                    let key = unsafe { build(|| rapi::Rf_mkChar(c"edge_max".as_ptr())) }?;
-                    cur_st = Some(set_named(st, key.get(), em.get())?);
-                    mx
-                };
-                if removed.iter().copied().min().unwrap_or(i32::MAX) <= mx {
-                    // edges[!(from %in% removed | to %in% removed), , drop = FALSE]
-                    let dead = IdIndex::new(&removed);
-                    let keep: Vec<bool> = fv
-                        .iter()
-                        .zip(tv)
-                        .map(|(f, t)| dead.get(*f).is_none() && dead.get(*t).is_none())
-                        .collect();
-                    if keep.iter().any(|&k| !k) {
-                        match slice_tibble(e, &keep)? {
-                            Some(h) => pruned = Some(h),
+            if let Some((fv, tv)) = read_edge_from_to(e)? {
+                if !fv.is_empty() {
+                    let reuse = match find_str(st, b"edge_max")? {
+                        Some(mi) => {
+                            let em = elt(st, mi);
+                            find_str(em, b"edges")?.map(|j| elt(em, j)) == Some(e)
+                        }
+                        None => false,
+                    };
+                    let mx = if reuse {
+                        let em = elt(
+                            st,
+                            find_str(st, b"edge_max")?.ok_or_else(|| bad("edge_max"))?,
+                        );
+                        // a max taken over these very edges: `NA` when one of them is
+                        // (R's `max()`), and then R's `if()` errors
+                        match find_str(em, b"max")?.map(|j| elt(em, j)) {
+                            Some(v) => match store::numbers_of::<i32>(v, INTSXP)? {
+                                Some(x) if x.len() == 1 && x[0] == tidyabm_core::sample::NA_INT => {
+                                    return decline("edges with NA");
+                                }
+                                Some(x) if x.len() == 1 => x[0],
+                                _ => return decline("an edge_max of another kind"),
+                            },
+                            None => return decline("an edge_max without max"),
+                        }
+                    } else {
+                        if fv.contains(&tidyabm_core::sample::NA_INT)
+                            || tv.contains(&tidyabm_core::sample::NA_INT)
+                        {
+                            return decline("edges with NA");
+                        }
+                        let mx = fv
+                            .iter()
+                            .chain(tv.iter())
+                            .copied()
+                            .max()
+                            .unwrap_or(i32::MIN);
+                        // state$edge_max <- list(edges = <edges>, max = <max>)
+                        // SAFETY: main thread; `e` is protected by the state; the
+                        // list, its names and the scalar are protected while built.
+                        let em = unsafe {
+                            build(move || {
+                                let l = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, 2));
+                                rapi::SET_VECTOR_ELT(l, 0, e);
+                                rapi::SET_VECTOR_ELT(l, 1, rapi::Rf_ScalarInteger(mx));
+                                let nm = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 2));
+                                rapi::SET_STRING_ELT(nm, 0, rapi::Rf_mkChar(c"edges".as_ptr()));
+                                rapi::SET_STRING_ELT(nm, 1, rapi::Rf_mkChar(c"max".as_ptr()));
+                                rapi::Rf_setAttrib(l, rapi::R_NamesSymbol, nm);
+                                rapi::Rf_unprotect(2);
+                                l
+                            })
+                        }?;
+                        // SAFETY: as above.
+                        let key = unsafe { build(|| rapi::Rf_mkChar(c"edge_max".as_ptr())) }?;
+                        cur_st = Some(set_named(st, key.get(), em.get())?);
+                        mx
+                    };
+                    // (a pass over all the ids tells most often that no edge is touched)
+                    let touches = dying.iter().any(|(_, ids, dead)| {
+                        ids.iter().fold(i32::MAX, |a, &id| a.min(id)) <= mx
+                            && ids.iter().zip(dead).any(|(&id, &d)| d && id <= mx)
+                    });
+                    if touches {
+                        match prune_edges(e, fv, tv)? {
+                            Some(h) => pruned = h,
                             None => return decline("edges that cannot be sliced natively"),
                         }
                     }
                 }
+            } else if find_str(e, b"from")?.is_some_and(|j| len(elt(e, j)) > 0) {
+                return decline("edges that are not integers");
             }
         }
     }
     // relations: drop every row touching a removed agent (`prune_relations()`)
     let mut pruned_rels: Option<H> = None;
-    if !removed.is_empty() {
+    if !dying.is_empty() {
         if let Some(ri) = find_str(st, b"relations")? {
             let rels = elt(st, ri);
             if rels != rapi_nil() && len(rels) > 0 {
-                let dead = IdIndex::new(&removed);
                 let mut cur_rels: Option<H> = None;
                 for k in 0..len(rels) {
                     let r = elt(rels, k);
@@ -338,35 +206,19 @@ pub(super) fn exec_death(
                         return decline("a relation without edges");
                     };
                     let e = elt(r, ei);
-                    let (Some(fi), Some(ti)) = (find_str(e, b"from")?, find_str(e, b"to")?) else {
-                        return decline("relation edges without from/to");
+                    let Some((fv, tv)) = read_edge_from_to(e)? else {
+                        return decline("relation edges without integer from/to");
                     };
-                    let (fr, to) = (elt(e, fi), elt(e, ti));
-                    if len(fr) == 0 {
+                    if fv.is_empty() {
                         continue;
                     }
-                    let (Some(fv), Some(tv)) = (
-                        store::numbers_of::<i32>(fr, INTSXP)?,
-                        store::numbers_of::<i32>(to, INTSXP)?,
-                    ) else {
-                        return decline("relation edges that are not integers");
+                    let Some(sliced_opt) = prune_edges(e, fv, tv)? else {
+                        return decline("relation edges that cannot be sliced natively");
                     };
-                    let keep_r: Vec<bool> = fv
-                        .iter()
-                        .zip(tv)
-                        .map(|(f, t)| dead.get(*f).is_none() && dead.get(*t).is_none())
-                        .collect();
-                    if keep_r.iter().any(|&b| !b) {
-                        let Some(sliced) = slice_tibble(e, &keep_r)? else {
-                            return decline("relation edges that cannot be sliced natively");
-                        };
-                        // SAFETY: reading a static of R's (unused name: `ei` is in range).
-                        let r2 = with_elt(r, ei, sliced.get(), unsafe { rapi::R_BlankString })?;
+                    if let Some(sliced) = sliced_opt {
+                        let r2 = replace_elt(r, ei, sliced.get())?;
                         let base_r = cur_rels.as_ref().map_or(rels, |h| h.get());
-                        // SAFETY: as above (`k` is in range).
-                        cur_rels = Some(with_elt(base_r, k, r2.get(), unsafe {
-                            rapi::R_BlankString
-                        })?);
+                        cur_rels = Some(replace_elt(base_r, k, r2.get())?);
                     }
                 }
                 pruned_rels = cur_rels;
@@ -376,18 +228,17 @@ pub(super) fn exec_death(
     // commit
     let base_st = cur_st.as_ref().map_or(st, |h| h.get());
     let mut gs: Option<H> = None;
-    for (k, h) in &new_groups {
-        register_group_frame(h.get());
+    for (k, _, dead) in &dying {
         let cur = gs.as_ref().map_or(groups, |x| x.get());
-        // SAFETY: reading a static of R's (unused name: `k` is in range).
-        let gs2 = with_elt(cur, *k, h.get(), unsafe { rapi::R_BlankString })?;
+        let h = drop_rows(elt(groups, *k), dead, true)?;
+        register_group_frame(h.get());
+        let gs2 = replace_elt(cur, *k, h.get())?;
         private_insert_list(gs2.get());
         gs = Some(gs2);
     }
     let mut out = match &gs {
-        // SAFETY: as above.
         Some(g) => {
-            let s2 = with_elt(base_st, gi, g.get(), unsafe { rapi::R_BlankString })?;
+            let s2 = replace_elt(base_st, gi, g.get())?;
             private_insert_list(s2.get());
             s2
         }
@@ -395,13 +246,11 @@ pub(super) fn exec_death(
     };
     if let Some(pe) = &pruned {
         let ei = find_str(out.get(), b"edges")?.ok_or_else(|| bad("edges"))?;
-        // SAFETY: reading a static of R's (unused name: `ei` is in range).
-        out = with_elt(out.get(), ei, pe.get(), unsafe { rapi::R_BlankString })?;
+        out = replace_elt(out.get(), ei, pe.get())?;
     }
     if let Some(pr) = &pruned_rels {
         let ri = find_str(out.get(), b"relations")?.ok_or_else(|| bad("relations"))?;
-        // SAFETY: reading a static of R's (unused name: `ri` is in range).
-        out = with_elt(out.get(), ri, pr.get(), unsafe { rapi::R_BlankString })?;
+        out = replace_elt(out.get(), ri, pr.get())?;
     }
     // `state$relations <- prune_relations(NULL, ...)`: a NULL element is dropped
     if let Some(ri) = find_str(out.get(), b"relations")? {
@@ -412,144 +261,222 @@ pub(super) fn exec_death(
     Ok(Some(out))
 }
 
-/// Build an updated `tbl_df` appending `kid_rows` (or `kcols[j]` where overridden)
-/// onto `gcols` in a single `build()` allocation pass. Returns `Ok(None)` when
-/// any offspring override column has a different rank than its parent column.
-fn append_tbl_frame(
-    cn: &[SEXP],
-    gcols: &[Vals<'_>],
-    kcols: &[Option<Vals<'_>>],
-    kid_rows: &[usize],
-    n: usize,
-    total: usize,
-) -> savvy::Result<Option<H>> {
-    use tidyabm_core::sample::NA_INT;
-    if gcols
-        .iter()
-        .zip(kcols)
-        .any(|(a, b)| b.as_ref().is_some_and(|bv| rank(a) != rank(bv)))
-    {
-        return Ok(None);
+/// The rows [`add_rows`] appends to group number `k`, and what they change.
+struct Births<'a> {
+    k: usize,
+    cn: Vec<SEXP>,
+    /// the group's columns; an owned one (widened by a cost) replaces the column
+    gcols: Vec<Vals<'a>>,
+    /// each newborn's parent row, and its values where they are not the parent's
+    kid_rows: Vec<usize>,
+    kcols: Vec<Option<Vals<'static>>>,
+    /// `(column, the parents' new values)`, of the column's type, and the parents' rows
+    costs: Vec<(usize, Vals<'static>)>,
+    prows: Vec<u32>,
+}
+
+impl Births<'_> {
+    /// Are the newborns' own values of their columns' types?
+    fn fits(&self) -> bool {
+        self.gcols
+            .iter()
+            .zip(&self.kcols)
+            .all(|(a, b)| b.as_ref().map_or(true, |b| rank(a) == rank(b)))
     }
-    let ncol = cn.len();
+}
+
+/// Group frame `x` with the rows of `b` (which [`Births::fits`]) appended: `x` itself when
+/// it is private, else a new tibble. Its private columns with room for them get the rows
+/// in place, the others are new ones, with room for more.
+fn add_rows(x: SEXP, b: &Births<'_>) -> savvy::Result<H> {
+    let (n, ncol, total) = (b.gcols[0].len(), b.cn.len(), b.kid_rows.len());
     let all_n = n + total;
-    let rn_sym = cached_sym(|s| s.row_names_sym.get(), c"row.names")?;
-    let cl_sym = cached_sym(|s| s.class_sym.get(), c"class")?;
-    let cl_vec = if let Some(c) = active_sym(|s| s.tbl_class.get()) {
-        Sexps::Borrowed(c)
+    // the result has a tibble's names, row names and class, and no other attribute
+    // SAFETY: counts the attributes of a protected list.
+    let own = private_contains(x) && unsafe { rapi::tidyabm_attr_count(x) } == 3 && is_tibble(x)?;
+    let data = |v: &Vals<'_>| -> *const std::ffi::c_void {
+        match v {
+            Vals::Lgl(x) | Vals::Int(x) => x.as_ptr().cast(),
+            Vals::Dbl(x) => x.as_ptr().cast(),
+            Vals::Str(x) => x.as_ptr().cast(),
+        }
+    };
+    let mut cols = rows_cols(x, own, all_n)?;
+    for (c, v) in cols.iter_mut().zip(&b.gcols) {
+        let ty = [rapi::LGLSXP, INTSXP, rapi::REALSXP, STRSXP][rank(v) as usize];
+        if ty != c.ty {
+            (c.ty, c.src, c.in_place) = (ty, data(v), false);
+        }
+    }
+    let kids: Vec<_> = b
+        .kcols
+        .iter()
+        .map(|k| k.as_ref().map_or(std::ptr::null(), data))
+        .collect();
+    let out = if own {
+        keep(x)?
     } else {
-        // SAFETY: main thread; `cl` protected while filled and kept immediately.
-        Sexps::Owned(unsafe {
-            build(|| {
-                let cl = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, 3));
-                for (q, s) in [c"tbl_df", c"tbl", c"data.frame"].iter().enumerate() {
-                    rapi::SET_STRING_ELT(cl, q as isize, rapi::Rf_mkChar(s.as_ptr()));
+        tbl_frame(x, &b.cn, n)?
+    };
+    let (y, cp, kp, rp) = (out.get(), cols.as_ptr(), kids.as_ptr(), b.kid_rows.as_ptr());
+    let rn_sym = cached_sym(|s| s.row_names_sym.get(), c"row.names")?;
+    let rns = rn_sym.get();
+    /// `n` elements of `src` into `dst` (maybe `src` itself), then `total` newborns':
+    /// `kids`, or those of the `rows` in `src` when it is null.
+    unsafe fn append<T: Copy>(
+        src: *const T,
+        dst: *mut T,
+        n: usize,
+        kids: *const T,
+        rows: *const usize,
+        total: usize,
+    ) {
+        if src != dst.cast_const() {
+            std::ptr::copy_nonoverlapping(src, dst, n);
+        }
+        if !kids.is_null() {
+            return std::ptr::copy_nonoverlapping(kids, dst.add(n), total);
+        }
+        for q in 0..total {
+            *dst.add(n + q) = *src.add(*rows.add(q));
+        }
+    }
+    // SAFETY: main thread; `y` is kept; `cp`, `kp` point at `ncol` columns and overrides,
+    // `rp` at `total` rows below `n`, all alive for the call, with the types and lengths
+    // checked. A new column is protected while it is filled, from a column `y` still
+    // holds. One changed in place is private and has room for `all_n` elements.
+    unsafe {
+        rapi::protect(move || {
+            for j in 0..ncol {
+                let (c, kids) = (*cp.add(j), *kp.add(j));
+                let v = if c.in_place {
+                    rapi::tidyabm_set_length(c.col, all_n as isize);
+                    c.col
+                } else {
+                    rapi::tidyabm_alloc_room(c.ty, all_n as isize, (all_n + all_n / 4 + 8) as isize)
+                };
+                rapi::Rf_protect(v);
+                let dst = rapi::DATAPTR_OR_NULL(v).cast_mut();
+                match c.ty {
+                    rapi::REALSXP => {
+                        append::<f64>(c.src.cast(), dst.cast(), n, kids.cast(), rp, total);
+                    }
+                    STRSXP => {
+                        let (src, kids) = (c.src.cast::<SEXP>(), kids.cast::<SEXP>());
+                        if !c.in_place {
+                            for i in 0..n {
+                                rapi::SET_STRING_ELT(v, i as isize, *src.add(i));
+                            }
+                        }
+                        for q in 0..total {
+                            let s = if kids.is_null() {
+                                *src.add(*rp.add(q))
+                            } else {
+                                *kids.add(q)
+                            };
+                            rapi::SET_STRING_ELT(v, (n + q) as isize, s);
+                        }
+                    }
+                    _ => append::<i32>(c.src.cast(), dst.cast(), n, kids.cast(), rp, total),
+                }
+                if !c.in_place {
+                    rapi::SET_VECTOR_ELT(y, j as isize, v);
                 }
                 rapi::Rf_unprotect(1);
-                cl
-            })
-        }?)
-    };
-    let (rns, cls, clv) = (rn_sym.get(), cl_sym.get(), cl_vec.get());
-    // SAFETY: main thread; `cn` CHARSXPs, `rns`/`cls`/`clv`, and `gcols`/`kcols`
-    // SEXPs/slices live for the whole call; `y`, `nm`, `rn` are protected while
-    // built, and each new column vector is stored into `y` before the next allocation.
-    let frame = unsafe {
-        build(move || {
-            let y = rapi::Rf_protect(rapi::Rf_allocVector(VECSXP, ncol as isize));
-            for j in 0..ncol {
-                let a = &gcols[j];
-                let b = kcols[j].as_ref();
-                match a {
-                    Vals::Lgl(x) => {
-                        let v = rapi::Rf_allocVector(rapi::LGLSXP, all_n as isize);
-                        rapi::SET_VECTOR_ELT(y, j as isize, v);
-                        let dst = rapi::DATAPTR_OR_NULL(v) as *mut i32;
-                        std::ptr::copy_nonoverlapping(x.as_ptr(), dst, n);
-                        match b {
-                            Some(Vals::Lgl(kb)) => {
-                                std::ptr::copy_nonoverlapping(kb.as_ptr(), dst.add(n), total);
-                            }
-                            None => {
-                                for (q, &kr) in kid_rows.iter().enumerate() {
-                                    *dst.add(n + q) = x[kr];
-                                }
-                            }
-                            _ => unreachable!("ranks checked"),
-                        }
-                    }
-                    Vals::Int(x) => {
-                        let v = rapi::Rf_allocVector(INTSXP, all_n as isize);
-                        rapi::SET_VECTOR_ELT(y, j as isize, v);
-                        let dst = rapi::DATAPTR_OR_NULL(v) as *mut i32;
-                        std::ptr::copy_nonoverlapping(x.as_ptr(), dst, n);
-                        match b {
-                            Some(Vals::Int(kb)) => {
-                                std::ptr::copy_nonoverlapping(kb.as_ptr(), dst.add(n), total);
-                            }
-                            None => {
-                                for (q, &kr) in kid_rows.iter().enumerate() {
-                                    *dst.add(n + q) = x[kr];
-                                }
-                            }
-                            _ => unreachable!("ranks checked"),
-                        }
-                    }
-                    Vals::Dbl(x) => {
-                        let v = rapi::Rf_allocVector(rapi::REALSXP, all_n as isize);
-                        rapi::SET_VECTOR_ELT(y, j as isize, v);
-                        let dst = rapi::DATAPTR_OR_NULL(v) as *mut f64;
-                        std::ptr::copy_nonoverlapping(x.as_ptr(), dst, n);
-                        match b {
-                            Some(Vals::Dbl(kb)) => {
-                                std::ptr::copy_nonoverlapping(kb.as_ptr(), dst.add(n), total);
-                            }
-                            None => {
-                                for (q, &kr) in kid_rows.iter().enumerate() {
-                                    *dst.add(n + q) = x[kr];
-                                }
-                            }
-                            _ => unreachable!("ranks checked"),
-                        }
-                    }
-                    Vals::Str(x) => {
-                        let v = rapi::Rf_allocVector(STRSXP, all_n as isize);
-                        rapi::SET_VECTOR_ELT(y, j as isize, v);
-                        for (i, &s) in x.iter().enumerate() {
-                            rapi::SET_STRING_ELT(v, i as isize, s as SEXP);
-                        }
-                        match b {
-                            Some(Vals::Str(kb)) => {
-                                for (q, &s) in kb.iter().enumerate() {
-                                    rapi::SET_STRING_ELT(v, (n + q) as isize, s as SEXP);
-                                }
-                            }
-                            None => {
-                                for (q, &kr) in kid_rows.iter().enumerate() {
-                                    rapi::SET_STRING_ELT(v, (n + q) as isize, x[kr] as SEXP);
-                                }
-                            }
-                            _ => unreachable!("ranks checked"),
-                        }
-                    }
-                }
             }
-            let nm = rapi::Rf_protect(rapi::Rf_allocVector(STRSXP, ncol as isize));
-            for (j, &c) in cn.iter().enumerate() {
-                rapi::SET_STRING_ELT(nm, j as isize, c);
-            }
-            rapi::Rf_setAttrib(y, rapi::R_NamesSymbol, nm);
-            let rn = rapi::Rf_protect(rapi::Rf_allocVector(INTSXP, 2));
-            let rp = rapi::DATAPTR_OR_NULL(rn) as *mut i32;
-            *rp = NA_INT;
-            *rp.add(1) = -(all_n as i32);
-            rapi::Rf_setAttrib(y, rns, rn);
-            rapi::Rf_setAttrib(y, cls, clv);
-            rapi::Rf_unprotect(3);
-            y
+            set_compact_row_names(y, rns, all_n);
         })
     }?;
-    Ok(Some(frame))
+    if own {
+        register_rows(y, &cols);
+    }
+    for (j, v) in &b.costs {
+        write_rows_in_place(elt(y, *j), &b.prows, v, None, None)?;
+    }
+    Ok(out)
+}
+
+type BirthGroupCols<'a> = (Vec<SEXP>, Vec<Vals<'a>>, usize);
+
+fn read_next_id(st: SEXP) -> savvy::Result<Option<i32>> {
+    use tidyabm_core::sample::NA_INT;
+    let Some(ni) = find_str(st, b"next_id")? else {
+        return decline("no next_id");
+    };
+    match store::numbers_of::<i32>(elt(st, ni), INTSXP)? {
+        Some(v) if v.len() == 1 && v[0] != NA_INT => Ok(Some(v[0])),
+        _ => decline("a next_id that is not one integer"),
+    }
+}
+
+fn read_existing_ids(groups: SEXP, need: bool) -> savvy::Result<Option<Vec<i32>>> {
+    if !need {
+        return Ok(Some(Vec::new()));
+    }
+    let sizes = group_sizes(groups);
+    match stacked_col_named(groups, b".id", &sizes)? {
+        Some(Vals::Int(v)) => Ok(Some(v.to_vec())),
+        _ => decline("ids that are not integers"),
+    }
+}
+
+fn load_birth_group_cols<'a>(g: SEXP, n: usize) -> savvy::Result<Option<BirthGroupCols<'a>>> {
+    let cn: Vec<SEXP> = names_of(g)?.to_vec();
+    let cols: Vec<SEXP> = (0..len(g)).map(|j| elt(g, j)).collect();
+    if !st_all_bare(&cols)? {
+        return decline("a column with attributes");
+    }
+    let mut gcols: Vec<Vals> = Vec::with_capacity(cols.len());
+    for &c in &cols {
+        match expr::vals_of(c, false)? {
+            Some(v) if v.len() == n => gcols.push(v),
+            _ => return decline("a column that is not a bare atomic vector"),
+        }
+    }
+    let idj = cn
+        .iter()
+        .position(|&c| bytes(c) == b".id")
+        .ok_or_else(|| bad("no .id"))?;
+    if !matches!(gcols[idj], Vals::Int(_)) {
+        return decline("ids that are not integers");
+    }
+    Ok(Some((cn, gcols, idj)))
+}
+
+fn commit_birth_state(
+    st: SEXP,
+    gi: usize,
+    groups: SEXP,
+    births: &[Births<'_>],
+    next_id: i32,
+    new_edges: Option<H>,
+) -> savvy::Result<H> {
+    let mut gs: Option<H> = None;
+    for b in births {
+        let h = add_rows(elt(groups, b.k), b)?;
+        register_group_frame(h.get());
+        let cur = gs.as_ref().map_or(groups, |x| x.get());
+        let gs2 = replace_elt(cur, b.k, h.get())?;
+        private_insert_list(gs2.get());
+        gs = Some(gs2);
+    }
+    let gsv = gs.ok_or_else(|| bad("births without groups"))?;
+    let s1 = replace_elt(st, gi, gsv.get())?;
+    private_insert_list(s1.get());
+    // SAFETY: main thread; the scalar is kept before anything else allocates.
+    let nid = unsafe { build(move || rapi::Rf_ScalarInteger(next_id)) }?;
+    private_insert_atomic(nid.get());
+    let s1g = s1.get();
+    let ni2 = find_str(s1g, b"next_id")?.ok_or_else(|| bad("next_id"))?;
+    let s2 = replace_elt(s1g, ni2, nid.get())?;
+    private_insert_list(s2.get());
+    match new_edges {
+        None => Ok(s2),
+        Some(e) => {
+            let ei = find_str(s2.get(), b"edges")?.ok_or_else(|| bad("edges"))?;
+            replace_elt(s2.get(), ei, e.get())
+        }
+    }
 }
 
 /// `abm_birth(when =)` natively ([birth_by_condition()], no `attach_via`): per
@@ -586,29 +513,18 @@ pub(super) fn exec_birth(
     let gi = find_str(st, b"groups")?.ok_or_else(|| bad("no groups"))?;
     let groups = elt(st, gi);
     let gnames = names_of(groups)?;
-    let Some(ni) = find_str(st, b"next_id")? else {
-        return decline("no next_id");
-    };
-    let mut next_id = match store::numbers_of::<i32>(elt(st, ni), INTSXP)? {
-        Some(v) if v.len() == 1 && v[0] != NA_INT => v[0],
-        _ => return decline("a next_id that is not one integer"),
+    let Some(mut next_id) = read_next_id(st)? else {
+        return Ok(None);
     };
     let start_id = next_id;
     // each newborn's id and its parent's, in the order R makes them
     let mut born: Vec<(i32, i32)> = Vec::new();
     // the agents before the births, stacked (`attach_newborns()`'s `existing`)
-    let existing: Vec<i32> = if plan.attach.is_some() {
-        let sizes: Vec<usize> = (0..len(groups))
-            .map(|k| rows(elt(groups, k)).unwrap_or(0))
-            .collect();
-        match stacked_col_named(groups, b".id", &sizes)? {
-            Some(Vals::Int(v)) => v.to_vec(),
-            _ => return decline("ids that are not integers"),
-        }
-    } else {
-        Vec::new()
+    let Some(existing) = read_existing_ids(groups, plan.attach.is_some())? else {
+        return Ok(None);
     };
-    let mut new_groups: Vec<(usize, H)> = Vec::new();
+    // the groups change once no step below can decline
+    let mut births: Vec<Births<'_>> = Vec::new();
     let mut k0 = 0;
     while k0 < plan.groups.len() {
         // this group's programs: when, then times / cost / inherit
@@ -696,7 +612,7 @@ pub(super) fn exec_birth(
         let Some(parents) = condition(&wv[0], n) else {
             return decline("a condition that is not logical");
         };
-        let prows: Vec<usize> = (0..n).filter(|&i| parents[i]).collect();
+        let prows = true_rows(&parents);
         if prows.is_empty() {
             continue;
         }
@@ -744,26 +660,10 @@ pub(super) fn exec_birth(
             .flat_map(|(&r, &c)| std::iter::repeat(r).take(c))
             .collect();
         // the group's columns (bare atomic only: R appends them with `c()`)
-        let cn: Vec<SEXP> = names_of(g)?.to_vec();
-        let cols: Vec<SEXP> = (0..len(g)).map(|j| elt(g, j)).collect();
-        if !st_all_bare(&cols)? {
-            return decline("a column with attributes");
-        }
-        let mut gcols: Vec<Vals> = Vec::with_capacity(cols.len());
-        for &c in &cols {
-            match expr::vals_of(c, false)? {
-                Some(v) if v.len() == n => gcols.push(v),
-                _ => return decline("a column that is not a bare atomic vector"),
-            }
-        }
-        let mut kcols: Vec<Option<Vals<'static>>> = vec![None; cols.len()];
-        let idj = cn
-            .iter()
-            .position(|&c| bytes(c) == b".id")
-            .ok_or_else(|| bad("no .id"))?;
-        if !matches!(gcols[idj], Vals::Int(_)) {
-            return decline("ids that are not integers");
-        }
+        let Some((cn, mut gcols, idj)) = load_birth_group_cols(g, n)? else {
+            return Ok(None);
+        };
+        let mut kcols: Vec<Option<Vals<'static>>> = vec![None; gcols.len()];
         let Some(last) = next_id.checked_add(total as i32) else {
             return decline("ids past the integer range");
         };
@@ -777,6 +677,7 @@ pub(super) fn exec_birth(
         }
         next_id = last;
         // cost: over the parents, written to the parents and given to each offspring
+        let mut costs: Vec<(usize, Vals<'static>)> = Vec::new();
         if let Some(c) = part(2) {
             let Some(vals) = eval(c, Some(&prows), m)? else {
                 return Ok(None);
@@ -791,42 +692,21 @@ pub(super) fn exec_birth(
                 if rank(&v) < rank(&gcols[j]) || (rank(&v) == 3) != (rank(&gcols[j]) == 3) {
                     return decline("a cost of another type than its column");
                 }
-                let mut dst_col = if rank(&v) > rank(&gcols[j]) {
+                if rank(&v) > rank(&gcols[j]) {
                     match expr::with_host(|h| {
                         tidyabm_core::expr::cast(gcols[j].clone(), rank(&v), h)
                     }) {
-                        Ok(x) => expr::owned(x),
+                        Ok(x) => gcols[j] = expr::owned(x),
                         Err(d) => {
                             expr::note_decline(&d);
                             return Ok(None);
                         }
                     }
-                } else {
-                    expr::owned(gcols[j].clone())
-                };
-                match (&mut dst_col, &v) {
-                    (Vals::Lgl(dst), Vals::Lgl(src)) | (Vals::Int(dst), Vals::Int(src)) => {
-                        let d = dst.to_mut();
-                        for (q, &p) in prows.iter().enumerate() {
-                            d[p] = src[q];
-                        }
-                    }
-                    (Vals::Dbl(dst), Vals::Dbl(src)) => {
-                        let d = dst.to_mut();
-                        for (q, &p) in prows.iter().enumerate() {
-                            d[p] = src[q];
-                        }
-                    }
-                    (Vals::Str(dst), Vals::Str(src)) => {
-                        let d = dst.to_mut();
-                        for (q, &p) in prows.iter().enumerate() {
-                            d[p] = src[q];
-                        }
-                    }
-                    _ => return decline("a cost of another type than its column"),
                 }
-                gcols[j] = dst_col;
                 kcols[j] = Some(tidyabm_core::expr::take(&v, &per_kid));
+                // the last cost of a column stands
+                costs.retain(|c| c.0 != j);
+                costs.push((j, v));
             }
         }
         // inherit: over one row per offspring (the group as it was), to the offspring
@@ -841,10 +721,19 @@ pub(super) fn exec_birth(
                 kcols[j] = Some(v);
             }
         }
-        let Some(frame) = append_tbl_frame(&cn, &gcols, &kcols, &kid_rows, n, total)? else {
-            return decline("offspring columns of another type");
+        let b = Births {
+            k,
+            cn,
+            gcols,
+            kid_rows,
+            kcols,
+            costs,
+            prows: prows.iter().map(|&p| p as u32).collect(),
         };
-        new_groups.push((k, frame));
+        if !b.fits() {
+            return decline("offspring columns of another type");
+        }
+        births.push(b);
     }
     if next_id == start_id {
         return Ok(Some(keep(st)?));
@@ -858,37 +747,9 @@ pub(super) fn exec_birth(
         None => None,
     };
     // commit: the groups, then `state$next_id`
-    let mut gs: Option<H> = None;
-    for (k, h) in &new_groups {
-        register_group_frame(h.get());
-        let cur = gs.as_ref().map_or(groups, |x| x.get());
-        // SAFETY: reading a static of R's (unused name: `k` is in range).
-        let gs2 = with_elt(cur, *k, h.get(), unsafe { rapi::R_BlankString })?;
-        private_insert_list(gs2.get());
-        gs = Some(gs2);
-    }
-    let gsv = gs.ok_or_else(|| bad("births without groups"))?;
-    // SAFETY: as above.
-    let s1 = with_elt(st, gi, gsv.get(), unsafe { rapi::R_BlankString })?;
-    private_insert_list(s1.get());
-    // SAFETY: main thread; the scalar is kept before anything else allocates.
-    let nid = unsafe { build(move || rapi::Rf_ScalarInteger(next_id)) }?;
-    private_insert_atomic(nid.get());
-    let s1g = s1.get();
-    let ni2 = find_str(s1g, b"next_id")?.ok_or_else(|| bad("next_id"))?;
-    // SAFETY: as above (unused name: `ni2` is in range).
-    let s2 = with_elt(s1g, ni2, nid.get(), unsafe { rapi::R_BlankString })?;
-    private_insert_list(s2.get());
-    match new_edges {
-        None => Ok(Some(s2)),
-        Some(e) => {
-            let ei = find_str(s2.get(), b"edges")?.ok_or_else(|| bad("edges"))?;
-            // SAFETY: as above (unused name: `ei` is in range).
-            Ok(Some(with_elt(s2.get(), ei, e.get(), unsafe {
-                rapi::R_BlankString
-            })?))
-        }
-    }
+    Ok(Some(commit_birth_state(
+        st, gi, groups, &births, next_id, new_edges,
+    )?))
 }
 
 /// `attach_newborns()` natively (no `random_edge`): per newborn, its parent and
@@ -965,7 +826,7 @@ fn attach_draws(
                 if k > 0 && parent != NA_INT {
                     // unique, without the parent, the newborn and its cohort
                     let mut nb = parents.get(parent).map_or(Vec::new(), |p| nb_of[p].clone());
-                    let mut seen = std::collections::HashSet::new();
+                    let mut seen = FastSet::default();
                     nb.retain(|&v| {
                         seen.insert(v) && v != parent && v != id && newborn.get(v).is_none()
                     });
@@ -1054,12 +915,8 @@ fn attach_draws(
             rapi::SET_VECTOR_ELT(y, 0, rapi::VECTOR_ELT(hp, 0));
             rapi::SET_VECTOR_ELT(y, 1, rapi::VECTOR_ELT(hp, 1));
             rapi::SHALLOW_DUPLICATE_ATTRIB(y, edges);
-            let rn = rapi::Rf_protect(rapi::Rf_allocVector(INTSXP, 2));
-            let rp = rapi::DATAPTR_OR_NULL(rn) as *mut i32;
-            *rp = NA_INT;
-            *rp.add(1) = -(n as i32);
-            rapi::Rf_setAttrib(y, rns, rn);
-            rapi::Rf_unprotect(2);
+            set_compact_row_names(y, rns, n);
+            rapi::Rf_unprotect(1);
             y
         })
     }?;
@@ -1098,52 +955,24 @@ fn exec_birth_count(plan: &Plan, st: SEXP, count: usize) -> savvy::Result<Option
     if n == 0 {
         return decline("an empty group (R's error)");
     }
-    let Some(ni) = find_str(st, b"next_id")? else {
-        return decline("no next_id");
-    };
-    let next_id = match store::numbers_of::<i32>(elt(st, ni), INTSXP)? {
-        Some(v) if v.len() == 1 && v[0] != NA_INT => v[0],
-        _ => return decline("a next_id that is not one integer"),
+    let Some(next_id) = read_next_id(st)? else {
+        return Ok(None);
     };
     let Some(last) = next_id.checked_add(count as i32) else {
         return decline("ids past the integer range");
     };
-    let existing: Vec<i32> = if plan.attach.is_some() {
-        let sizes: Vec<usize> = (0..len(groups))
-            .map(|k| rows(elt(groups, k)).unwrap_or(0))
-            .collect();
-        match stacked_col_named(groups, b".id", &sizes)? {
-            Some(Vals::Int(v)) => v.to_vec(),
-            _ => return decline("ids that are not integers"),
-        }
-    } else {
-        Vec::new()
+    let Some(existing) = read_existing_ids(groups, plan.attach.is_some())? else {
+        return Ok(None);
     };
-    let cn: Vec<SEXP> = names_of(g)?.to_vec();
-    let cols: Vec<SEXP> = (0..len(g)).map(|j| elt(g, j)).collect();
-    if !st_all_bare(&cols)? {
-        return decline("a column with attributes");
-    }
-    let mut gcols: Vec<Vals> = Vec::with_capacity(cols.len());
-    for &c in &cols {
-        match expr::vals_of(c, false)? {
-            Some(v) if v.len() == n => gcols.push(v),
-            _ => return decline("a column that is not a bare atomic vector"),
-        }
-    }
-    let idj = cn
-        .iter()
-        .position(|&c| bytes(c) == b".id")
-        .ok_or_else(|| bad("no .id"))?;
-    if !matches!(gcols[idj], Vals::Int(_)) {
-        return decline("ids that are not integers");
-    }
+    let Some((cn, gcols, idj)) = load_birth_group_cols(g, n)? else {
+        return Ok(None);
+    };
     // g[sample.int(nrow(g), n, replace = TRUE), ]
     let picks = crate::rng::with_rng(|r| {
         tidyabm_core::sample::sample_int(r, n, count, true).map_err(|e| bad(&format!("birth: {e}")))
     })?;
     let trows: Vec<usize> = picks.iter().map(|&i| i as usize - 1).collect();
-    let mut kcols: Vec<Option<Vals<'static>>> = vec![None; cols.len()];
+    let mut kcols: Vec<Option<Vals<'static>>> = vec![None; gcols.len()];
     kcols[idj] = Some(Vals::Int(Cow::Owned((next_id..last).collect())));
     let g0 = plan.groups.iter().filter(|e| e.part == 2 || e.part == 3);
     for gp in g0 {
@@ -1169,9 +998,18 @@ fn exec_birth_count(plan: &Plan, st: SEXP, count: usize) -> savvy::Result<Option
             kcols[j] = Some(expr::owned(recycle(v, count)));
         }
     }
-    let Some(frame) = append_tbl_frame(&cn, &gcols, &kcols, &trows, n, count)? else {
-        return decline("offspring columns of another type");
+    let births = Births {
+        k: tg_idx,
+        cn,
+        gcols,
+        kid_rows: trows,
+        kcols,
+        costs: Vec::new(),
+        prows: Vec::new(),
     };
+    if !births.fits() {
+        return decline("offspring columns of another type");
+    }
     let born: Vec<(i32, i32)> = (next_id..last).map(|id| (id, NA_INT)).collect();
     let new_edges = match plan.attach {
         Some((mode, links)) => match attach_draws(st, mode, links, &born, &existing)? {
@@ -1180,24 +1018,12 @@ fn exec_birth_count(plan: &Plan, st: SEXP, count: usize) -> savvy::Result<Option
         },
         None => None,
     };
-    // SAFETY: reading a static of R's (unused names: the indices are in range).
-    let blank = unsafe { rapi::R_BlankString };
-    register_group_frame(frame.get());
-    let gs = with_elt(groups, tg_idx, frame.get(), blank)?;
-    private_insert_list(gs.get());
-    let s1 = with_elt(st, gi, gs.get(), blank)?;
-    private_insert_list(s1.get());
-    // SAFETY: main thread; the scalar is kept before anything else allocates.
-    let nid = unsafe { build(move || rapi::Rf_ScalarInteger(last)) }?;
-    private_insert_atomic(nid.get());
-    let ni2 = find_str(s1.get(), b"next_id")?.ok_or_else(|| bad("next_id"))?;
-    let s2 = with_elt(s1.get(), ni2, nid.get(), blank)?;
-    private_insert_list(s2.get());
-    match new_edges {
-        None => Ok(Some(s2)),
-        Some(e) => {
-            let ei = find_str(s2.get(), b"edges")?.ok_or_else(|| bad("edges"))?;
-            Ok(Some(with_elt(s2.get(), ei, e.get(), blank)?))
-        }
-    }
+    Ok(Some(commit_birth_state(
+        st,
+        gi,
+        groups,
+        &[births],
+        last,
+        new_edges,
+    )?))
 }

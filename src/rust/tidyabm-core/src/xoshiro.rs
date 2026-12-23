@@ -64,6 +64,14 @@ impl Xoshiro {
         ((self.next_u64() >> 11) as f64 + 0.5) * (1.0 / 9_007_199_254_740_992.0)
     }
 
+    /// [`Xoshiro::unif`] into every element of `out`.
+    #[inline(never)]
+    pub fn fill_unif(&mut self, out: &mut [f64]) {
+        let mut g = *self; // a local copy stays in registers
+        out.iter_mut().for_each(|o| *o = g.unif());
+        *self = g;
+    }
+
     /// A uniform integer in `0..n` (`n >= 1`), unbiased (Lemire's multiply-shift with
     /// rejection).
     #[inline]
@@ -78,18 +86,72 @@ impl Xoshiro {
         (m >> 64) as u64
     }
 
-    /// A standard normal (Marsaglia's polar method; the second value is dropped).
+    /// A standard normal (the ziggurat method, [`Zig`]).
+    #[inline]
     pub fn norm(&mut self) -> f64 {
+        self.norm_from(&ZIG)
+    }
+
+    #[inline]
+    fn norm_from(&mut self, z: &Zig) -> f64 {
         loop {
-            let u = 2.0 * self.unif() - 1.0;
-            let v = 2.0 * self.unif() - 1.0;
-            let s = u * u + v * v;
-            if s < 1.0 && s > 0.0 {
-                return u * (-2.0 * s.ln() / s).sqrt();
+            // (the layer from the low bits, the place in it from the 53 high ones)
+            let w = self.next_u64();
+            let i = (w & 127) as usize;
+            let u = ((w >> 11) as f64 + 0.5) * (2.0 / 9_007_199_254_740_992.0) - 1.0;
+            if u.abs() < z.ratio[i] {
+                return u * z.x[i];
+            }
+            if i == 0 {
+                loop {
+                    let x = -self.unif().ln() / ZIG_R;
+                    if -2.0 * self.unif().ln() >= x * x {
+                        return if u < 0.0 { -ZIG_R - x } else { ZIG_R + x };
+                    }
+                }
+            }
+            let x = u * z.x[i];
+            let f = |e: f64| (-0.5 * (e * e - x * x)).exp();
+            let (f0, f1) = (f(z.x[i]), f(z.x[i + 1]));
+            if f1 + self.unif() * (f0 - f1) < 1.0 {
+                return x;
             }
         }
     }
+
+    /// Standard normals into `out`.
+    pub fn fill_norm(&mut self, out: &mut [f64]) {
+        let z = &*ZIG;
+        out.iter_mut().for_each(|o| *o = self.norm_from(z));
+    }
 }
+
+/// The normal density in 128 layers of equal area (Marsaglia and Tsang, "The ziggurat
+/// method for generating random variables", 2000; in doubles and with separate bits for
+/// the layer, Doornik, "An improved ziggurat method", 2005). Written from the papers.
+struct Zig {
+    x: [f64; 129],
+    ratio: [f64; 128],
+}
+
+/// where the tail starts, and the area of a layer
+const ZIG_R: f64 = 3.442_619_855_899;
+const ZIG_V: f64 = 9.912_563_035_262_17e-3;
+
+static ZIG: std::sync::LazyLock<Zig> = std::sync::LazyLock::new(|| {
+    let mut x = [0.0; 129];
+    let mut f = (-0.5 * ZIG_R * ZIG_R).exp();
+    x[0] = ZIG_V / f;
+    x[1] = ZIG_R;
+    for i in 2..128 {
+        x[i] = (-2.0 * (ZIG_V / x[i - 1] + f).ln()).sqrt();
+        f = (-0.5 * x[i] * x[i]).exp();
+    }
+    Zig {
+        x,
+        ratio: std::array::from_fn(|i| x[i + 1] / x[i]),
+    }
+});
 
 /// Four independent xoshiro256++ states stored word by word, so one step of all four
 /// is a straight-line loop LLVM can interleave or vectorise. Output `4 * i + l` of a

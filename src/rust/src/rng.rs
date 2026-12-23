@@ -30,7 +30,7 @@ fn fast_fill(g: &mut Xoshiro, out: &mut [f64], d: Draw) -> bool {
             }
         }
         Draw::Unif => out.iter_mut().for_each(|o| *o = g.unif()),
-        Draw::Norm => out.iter_mut().for_each(|o| *o = g.norm()),
+        Draw::Norm => g.fill_norm(out),
         Draw::Exp => out.iter_mut().for_each(|o| *o = -g.unif().ln()),
         Draw::Index(dn) => out.iter_mut().for_each(|o| *o = g.index(dn as u64) as f64),
         // `?runif`, `?rnorm`, `?rlnorm`: callers have checked the parameters
@@ -38,7 +38,8 @@ fn fast_fill(g: &mut Xoshiro, out: &mut [f64], d: Draw) -> bool {
             .iter_mut()
             .for_each(|o| *o = if a == b { a } else { a + (b - a) * g.unif() }),
         Draw::Rmath2(f, a, b) if is(f as usize, rnorm as usize) => {
-            out.iter_mut().for_each(|o| *o = a + b * g.norm())
+            g.fill_norm(out);
+            out.iter_mut().for_each(|o| *o = a + b * *o)
         }
         Draw::Rmath2(f, a, b) if is(f as usize, rlnorm as usize) => {
             out.iter_mut().for_each(|o| *o = (a + b * g.norm()).exp())
@@ -116,6 +117,13 @@ pub fn with_rng<T>(body: impl FnOnce(&mut RRng) -> savvy::Result<T>) -> savvy::R
     out.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
+/// [`with_rng`] on R's own generator, inside a fast run too: what a model's R function
+/// draws there.
+pub fn with_r_rng<T>(body: impl FnOnce(&mut RRng) -> savvy::Result<T>) -> savvy::Result<T> {
+    let _fast = FastScope(FAST.with(Cell::take));
+    with_rng(body)
+}
+
 pub type Rmath2 = unsafe extern "C" fn(f64, f64) -> f64;
 type Rmath1 = unsafe extern "C" fn(f64) -> f64;
 
@@ -177,10 +185,21 @@ impl RRng {
         self.fast.is_some()
     }
 
-    /// One uniform draw in `(0, 1)` from the fast generator; caller must check `is_fast()`.
+    /// Uniform draws in `(0, 1)` one after the other from the fast generator (the same
+    /// draws however they are split over calls); caller must check `is_fast()`.
+    pub fn fill_unif_seq(&mut self, out: &mut [f64]) {
+        self.fast
+            .as_mut()
+            .expect("fast generator active")
+            .fill_unif(out);
+    }
+
+    /// Fill `out` with uniform draws in `(0, 1)` from the fast generator; caller must check `is_fast()`.
     #[inline]
-    pub fn next_unif_fast(&mut self) -> f64 {
-        self.fast.as_mut().expect("fast generator active").unif()
+    pub fn fill_unif_fast(&mut self, out: &mut [f64]) {
+        let g = self.fast.as_mut().expect("fast generator active");
+        let ok = fast_fill(g, out, Draw::Unif);
+        debug_assert!(ok);
     }
 
     /// Fill `out` with random bits from the fast generator; `false` (nothing drawn)
@@ -241,6 +260,24 @@ impl RRng {
         a: &[f64],
         b: &[f64],
     ) -> savvy::Result<()> {
+        let is = |h: Rmath2| f as usize == h as usize;
+        if let Some(g) = self
+            .fast
+            .as_mut()
+            .filter(|_| is(rapi::Rf_rnorm) || is(rapi::Rf_runif))
+        {
+            // (callers have checked the parameters)
+            let norm = is(rapi::Rf_rnorm);
+            for (i, o) in out.iter_mut().enumerate() {
+                let (a, b) = (a[i % a.len()], b[i % b.len()]);
+                *o = if norm {
+                    a + b * g.norm()
+                } else {
+                    a + (b - a) * g.unif()
+                };
+            }
+            return Ok(());
+        }
         self.load_r()?;
         let (p, n) = (out.as_mut_ptr(), out.len());
         let (pa, la, pb, lb) = (a.as_ptr(), a.len(), b.as_ptr(), b.len());

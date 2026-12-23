@@ -132,3 +132,24 @@ test_that("opposite_group leaves an agent with an NA split value out", {
     expect_equal(r$agents$x[r$agents$tick == 1], c(2L, 1L, 0L, 0L))
   }
 })
+
+test_that("the pair table of a random match, laid out on first use, agrees with the partners", {
+  m <- abm_setup(agents = abm_agents(n = 101, w = ~rep(0:3, length.out = n), x = ~seq_len(n) * 10,
+                                     p = 0L, px = 0, g = 0L, r = "", met = 0L), seed = 4)
+  go <- abm_go(
+    abm_match(pair = "random", role = list(giver = w > 0, taker = w < 3)),
+    # these read only each agent's partner row ...
+    abm_rules(px ~ partner_x, r ~ .role),
+    # ... these the table itself
+    abm_rules(p ~ .partner, g ~ .group_id),
+    abm_tell(met ~ 1L, to = .partner))
+  a <- abm_run(m, go, ticks = 1, seed = 4, record = "final", progress = FALSE)$agents
+  a <- a[a$g > 0, ]
+  expect_gt(nrow(a), 80)
+  expect_equal(a$px, a$p * 10)
+  expect_equal(a$p[match(a$p, a$.id)], a$.id)
+  expect_equal(a$g[match(a$p, a$.id)], a$g)
+  expect_true(all(ifelse(a$r == "giver", a$w > 0, a$w < 3)))
+  expect_setequal(a$r, c("giver", "taker"))
+  expect_true(all(a$met == 1L))
+})

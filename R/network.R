@@ -1,5 +1,13 @@
 # Networks ---------------------------------------------------------------
 
+# what each non-lattice type reads
+network_args <- list(regular = "degree", random = "degree", poisson = "degree",
+                     scale_free = "degree", ring = "degree",
+                     complete = character(), manual = "edges",
+                     empty = character())
+
+.last_ring <- new.env(parent = emptyenv())
+
 new_abm_network <- function(type, degree, edges, dims = NULL, diagonals = NULL,
                             torus = NULL, on = NULL) {
   structure(list(type = type, degree = degree, edges = edges, dims = dims,
@@ -79,7 +87,7 @@ abm_network <- function(type = c("regular", "random", "poisson", "scale_free", "
                                  "complete", "grid", "line", "manual", "empty"),
                         degree = NULL, edges = NULL, dims = NULL,
                         diagonals = NULL, torus = NULL, on = NULL) {
-  type <- rlang::arg_match(type)
+  if (!is_choice(type, c(names(network_args), "grid", "line"))) type <- rlang::arg_match(type)
 
   # the lattice types are the spatial grammar's entry point; everything about
   # them lives in spatial-network.R
@@ -110,12 +118,9 @@ abm_network <- function(type = c("regular", "random", "poisson", "scale_free", "
               class = "tidyABM_bad_arg")
   }
 
-  relevant <- list(regular = "degree", random = "degree", poisson = "degree",
-                   scale_free = "degree", ring = "degree",
-                   complete = character(), manual = "edges",
-                   empty = character())
+  relevant <- network_args
   supplied <- c(if (!is.null(degree)) "degree", if (!is.null(edges)) "edges")
-  irrelevant <- setdiff(supplied, relevant[[type]])
+  irrelevant <- supplied[!supplied %in% relevant[[type]]]
   if (length(irrelevant)) {
     abm_abort(
       c('{.arg {irrelevant}} {?is/are} not used when {.code type = "{type}"}.',
@@ -216,9 +221,10 @@ materialise_network <- function(spec, n, groups = NULL, call = rlang::caller_env
   }
   if (spec$type == "complete") {
     if (n < 2L) return(tibble::tibble(from = integer(), to = integer()))
-    pairs <- utils::combn(n, 2L)
-    return(tibble::tibble(from = as.integer(pairs[1, ]),
-                          to   = as.integer(pairs[2, ])))
+    # the pairs in the order of `utils::combn(n, 2)`
+    left <- (n - 1L):1L
+    return(tibble::tibble(from = rep(seq_len(n - 1L), left),
+                          to   = sequence(left, 2:n)))
   }
   if (spec$type == "manual") {
     if (any(spec$edges$from > n | spec$edges$to > n)) {
@@ -262,13 +268,19 @@ materialise_network <- function(spec, n, groups = NULL, call = rlang::caller_env
         class = "tidyABM_bad_degree", call = call
       )
     }
-    a <- rep(seq_len(n), each = half)
-    step <- rep(seq_len(half), times = n)
-    b <- ((a + step - 1L) %% n) + 1L
-    return(dplyr::distinct(tibble::tibble(
-      from = as.integer(pmin(a, b)),
-      to   = as.integer(pmax(a, b))
-    )))
+    # nothing is drawn, so the last ring is kept (one, as it can be large)
+    if (identical(c(n, half), .last_ring$key)) return(.last_ring$edges)
+    from <- rep(seq_len(n), each = half)
+    to <- from + seq_len(half)
+    # only the last agents reach past the end, to the first ones: those pairs start there
+    wrap <- which(to > n)
+    past <- to[wrap] - as.integer(n)
+    to[wrap] <- from[wrap]
+    from[wrap] <- past
+    # 2 * half < n guarantees every unordered pair is unique
+    .last_ring$key <- c(n, half)
+    .last_ring$edges <- new_tbl(list(from = from, to = to), length(from))
+    return(.last_ring$edges)
   }
 
   # type == "random"

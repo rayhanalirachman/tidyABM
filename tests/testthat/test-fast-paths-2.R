@@ -764,3 +764,555 @@ test_that("the narrowing check is kept per environment and function globals", {
   # the first answer is still the answer for its own environment
   expect_true(standard_fns_in(c("sum", "["), e1, sig = list(e1, list())))
 })
+
+test_that("a grid's any()/all() of a comparison goes straight into its column", {
+  for (torus in c(TRUE, FALSE)) for (diag in c(TRUE, FALSE)) {
+    m <- abm_setup(agents = abm_agents(n = 63, s = ~sample(1:3, n, TRUE), a = FALSE),
+                   network = abm_network(type = "grid", dims = c(9, 7), diagonals = diag,
+                                         torus = torus), seed = 5)
+    for (rule in list(a ~ any(s == 2L), a ~ any(s != 2L), a ~ all(s == 2L), a ~ all(s != 2L))) {
+      go <- abm_go(abm_neighbours(!!!list(rule)), abm_rules(s ~ if_else(a, s %% 3L + 1L, s)))
+      expect_engines_agree(m, go, ticks = 4, seed = 1, what = paste(torus, diag, deparse(rule)))
+    }
+  }
+})
+
+test_that("moves along the axes agree at the edges, among others and beside NA", {
+  for (torus in c(TRUE, FALSE)) for (dir in c("uphill", "downhill")) for (avoid in c(TRUE, FALSE)) {
+    m <- abm_setup(
+      agents = list(ground = abm_agents(food = ~sample(c(1:3, NA), n, TRUE)),
+                    bugs = abm_agents(n = 40, see = ~sample(1:4, n, TRUE),
+                                      at = ~sample(108L, n, TRUE))),
+      space = abm_space(type = "grid", dims = c(12, 9), on = "ground", diagonals = FALSE,
+                        torus = torus), seed = 3)
+    to <- if (dir == "uphill") quote(uphill(food)) else quote(downhill(food))
+    go <- eval(bquote(abm_go(abm_move(who = "bugs", to = .(to), range = see, axes_only = TRUE,
+                                      avoid_occupied = .(avoid)))))
+    expect_engines_agree(m, go, ticks = 4, seed = 1, what = paste(torus, dir, avoid))
+  }
+})
+
+test_that("sums over the pairs within a distance agree, however many there are", {
+  m <- abm_setup(agents = abm_agents(n = 90, v = ~rnorm(n), u = ~runif(n),
+                                     a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0, i = 0, k = 0L,
+                                     at = list(x = ~runif(n, 0, 20), y = ~runif(n, 0, 20))),
+                 space = abm_space(type = "continuous", dims = c(20, 20), torus = TRUE), seed = 2)
+  go <- abm_go(
+    abm_neighbours(k ~ n(), a ~ sum(v), b ~ sum(u), c ~ sum(v * u), d ~ sum(v - own_v),
+                   e ~ sum(u * .dist), f ~ sum(.x - own_.x), g ~ sum(.y), h ~ sum(v^2),
+                   i ~ mean(u), within = .dist <= 3 & .id != own_.id, .default = 0),
+    abm_move(to = offset(u, v)))
+  r <- withr::with_options(list(tidyABM.engine = "r"), abm_run(m, go, ticks = 3, seed = 1))
+  for (th in 1:2) {
+    x <- withr::with_options(list(tidyABM.engine = "auto", tidyABM.threads = th),
+                             abm_run(m, go, ticks = 3, seed = 1))
+    # R adds up in long doubles
+    expect_equal(x$agents, r$agents, tolerance = 1e-12)
+  }
+})
+
+test_that("a network where all have as many neighbours pairs each with one of its own", {
+  withr::local_options(tidyABM.rng = "fast", tidyABM.engine = "auto")
+  m <- abm_setup(agents = abm_agents(n = 50, p = 0L), network = abm_network("ring", degree = 4), seed = 1)
+  r <- abm_run(m, abm_go(abm_match(pair = "network", abm_rules(p ~ .partner))), ticks = 60, seed = 1)
+  step <- with(r$agents[r$agents$tick > 0, ], (p - .id) %% 50)
+  expect_setequal(step, c(1, 2, 48, 49))
+  expect_gt(stats::chisq.test(table(step))$p.value, 1e-4)
+})
+
+test_that("setup sees what changed since the last call: helpers, globals, attached names", {
+  frozen <- function(m) rlang::quo_get_env(m$recipe$agents)
+  go <- abm_go(abm_rules(y ~ x))
+  f <- function(n) rep(1, n)
+  k <- 1
+  build <- function(unused) abm_setup(agents = abm_agents(n = 3, x = ~f(n) * k), globals = list(q = 1))
+  one <- build()
+  f <- function(n) rep(5, n)
+  k <- 2
+  two <- build()
+  expect_equal(one$groups$agents$x, rep(1, 3))
+  expect_equal(two$groups$agents$x, rep(10, 3))
+  # each world is built again from the values it was set up with
+  again <- function(m) abm_run(m, go, ticks = 0, reps = 2, seed = 1)$agents$x
+  expect_equal(again(one), rep(1, 6))
+  expect_equal(again(two), rep(10, 6))
+
+  # a name found in an attached package, then hidden by one attached in front, then not
+  # (from the global environment, as a script: a test's own sits above the namespace)
+  dnorm_of <- function() abm_setup(agents = abm_agents(n = 2, x = ~dnorm(rep(0, n))))
+  environment(dnorm_of) <- new.env(parent = globalenv())
+  expect_equal(again(dnorm_of()), rep(stats::dnorm(0), 4))
+  suppressMessages(attach(list(dnorm = function(x) x + 7), name = "tidyABM_test"))
+  hidden <- tryCatch(dnorm_of(), finally = detach("tidyABM_test", character.only = TRUE))
+  expect_equal(again(hidden), rep(7, 4))
+  expect_equal(again(dnorm_of()), rep(stats::dnorm(0), 4))
+
+  # an argument never supplied, or one that fails, is left out and the rest is kept
+  g <- function(n, gone, bad = stop("no")) {
+    abm_setup(agents = abm_agents(n = n, x = ~if (n < 0) c(gone, bad) else 4))
+  }
+  environment(g) <- new.env(parent = globalenv())
+  # (the failing promise is tried twice, which R warns about)
+  m <- suppressWarnings(g(2))
+  expect_named(as.list(frozen(m)), c("abm_agents", "n"), ignore.order = TRUE)
+  expect_equal(again(m), rep(4, 4))
+})
+
+test_that("the space, lattice and ring kept from the last call are not another call's", {
+  grid <- function(w, torus) {
+    abm_setup(agents = abm_agents(v = 1), space = abm_space(type = "grid", dims = c(w, 3), torus = torus))
+  }
+  for (torus in c(TRUE, FALSE, TRUE)) for (w in c(4, 5, 4)) {
+    m <- grid(w, torus)
+    expect_identical(m$groups, grid(w, torus)$groups)
+    expect_equal(nrow(m$groups$agents), w * 3)
+    expect_equal(m$space$torus, rep(torus, 2))
+    expect_equal(nrow(m$edges), length(unlist(m$lattice$nb)) / 2)
+  }
+  expect_error(abm_space(type = "grid", dims = c(4, 3), torus = NA), class = "tidyABM_bad_arg")
+  ring <- function(n, degree) abm_setup(abm_agents(n = n), abm_network("ring", degree = degree))$edges
+  for (n in c(9, 10, 9)) for (d in c(2, 4, 2)) {
+    e <- ring(n, d)
+    expect_equal(nrow(e), n * d / 2)
+    expect_identical(ring(n, d), e)
+    expect_true(all(e$from < e$to & e$to <= n))
+  }
+})
+
+test_that("grid sums and extremes agree at every edge, beside NA, and for several rules at once", {
+  for (torus in c(TRUE, FALSE)) for (diag in c(TRUE, FALSE)) for (na in c(FALSE, TRUE)) {
+    m <- abm_setup(agents = abm_agents(n = 63, k = ~sample(1:5, n, TRUE), v = ~round(rnorm(n), 2),
+                                       w = ~runif(n), s = 0L, a = 0, b = 0),
+                   network = abm_network(type = "grid", dims = c(9, 7), diagonals = diag,
+                                         torus = torus), seed = 5)
+    go <- if (na) {
+      abm_go(abm_neighbours(s ~ sum(k)), abm_neighbours(a ~ max(v), b ~ min(w)),
+             abm_rules(v ~ if_else(.id == 9L, NA_real_, v), k ~ if_else(.id == 1L, NA_integer_, k)))
+    } else {
+      abm_go(abm_neighbours(s ~ sum(k)), abm_neighbours(a ~ max(v), b ~ min(w)),
+             abm_rules(v ~ a - v, w ~ w * 0.5 + b, k ~ s %% 5L + 1L))
+    }
+    expect_engines_agree(m, go, ticks = 4, seed = 1, what = paste(torus, diag, na))
+  }
+})
+
+test_that("neighbour rules that read each other's targets see the old columns", {
+  m <- abm_setup(agents = abm_agents(n = 63, a = ~sample(1:5, n, TRUE), b = ~sample(1:5, n, TRUE),
+                                     x = ~runif(n), y = ~runif(n)),
+                 network = abm_network(type = "grid", dims = c(9, 7), torus = TRUE), seed = 5)
+  go <- abm_go(abm_rules(a ~ a %% 7L, b ~ b %% 7L, x ~ x / 2, y ~ y / 2),
+               abm_neighbours(a ~ sum(b), b ~ sum(a)),
+               abm_neighbours(x ~ max(y), y ~ max(x)))
+  expect_engines_agree(m, go, ticks = 4, seed = 1)
+})
+
+test_that("pairs within a distance agree on either side of the seam and in few cells", {
+  for (torus in c(TRUE, FALSE)) for (r in c(3, 6)) {
+    m <- abm_setup(agents = abm_agents(n = 80, v = ~rnorm(n), k = 0L, a = 0, b = 0,
+                                       at = list(x = ~runif(n, 0, 20), y = ~runif(n, 0, 20)^1.2 / 2)),
+                   space = abm_space(type = "continuous", dims = c(20, 20), torus = torus), seed = 2)
+    go <- eval(bquote(abm_go(abm_neighbours(k ~ n(), a ~ sum(own_v - v), b ~ sum(v * .dist),
+                                            within = .dist <= .(r) & .id != own_.id, .default = 0),
+                             abm_rules(v ~ v / 2 + a / 100))))
+    x <- lapply(c("r", "auto"), function(e) withr::with_options(
+      list(tidyABM.engine = e), abm_run(m, go, ticks = 3, seed = 1)$agents))
+    expect_equal(x[[2]], x[[1]], tolerance = 1e-12, info = paste(torus, r))
+  }
+})
+
+# Groups changed in place -----------------------------------------------------
+
+test_that("births and deaths in place equal the R engine and leave nothing else changed", {
+  world <- function(na, nb) abm_setup(
+    agents = list(
+      g = abm_agents(up = ~sample(c(TRUE, FALSE), n, TRUE)),
+      a = abm_agents(n = na, e = ~sample(c(1:6, NA), n, TRUE) + 0, k = ~sample(3L, n, TRUE),
+                     s = ~sample(c("u", NA, "w"), n, TRUE)),
+      b = abm_agents(n = nb, e = ~sample(6, n, TRUE) + 0, k = 1L)),
+    space = abm_space(type = "grid", dims = c(4, 4), on = "g", torus = FALSE), seed = 3)
+  mixed <- abm_go(
+    abm_move(to = "random_neighbour", who = "a", when = is.na(e) | e > 2),
+    abm_move(to = "random_neighbour", who = "b"),
+    # columns that begin as another column of the same frame
+    abm_rules(k2 ~ k, id2 ~ .id, s2 ~ s, when = .group == "a"),
+    abm_match(pair = "opposite_group", sides = .group, .by = .cell,
+              eligible = .group %in% c("a", "b"),
+              abm_rules(e ~ e + 2, when = .group == "b" & !is.na(.partner)),
+              abm_death(when = .group == "a" & !is.na(.partner))),
+    abm_death(when = .group == "b" & e < 3),
+    # `k` is widened from integer to double
+    abm_birth(when = .group == "a" & runif(n()) < 0.6, cost = list(e ~ e / 2, k ~ k + 0.5)),
+    abm_birth(when = .group == "b" & runif(n()) < 0.4, cost = e ~ e / 2),
+    abm_rules(k ~ k + 1, when = .group == "a" & .id %% 2 == 0),
+    abm_death(when = .group == "a" & runif(n()) < 0.3))
+  # nobody of `a` is left, then newborns come into the empty group
+  empty <- abm_go(abm_death(when = .group == "a"),
+                  abm_birth(n = 2, group = "b", inherit = list(e ~ 1, k ~ 1L)),
+                  abm_birth(n = 3, group = "a", inherit = list(e ~ 2, k ~ 2L, s ~ "u")))
+  for (size in list(c(60, 30), c(1, 1))) {
+    w <- world(size[1], size[2])
+    before <- serialize(w$groups, NULL)
+    for (go in list(mixed, empty)) for (rec in c("all", "final")) {
+      expect_engines_agree(w, go, ticks = 6, seed = 5, record = rec, what = paste(size[1], rec))
+      # the world is as it was, so another run from it gives the same
+      expect_identical(serialize(w$groups, NULL), before)
+    }
+  }
+})
+
+test_that("deaths in place drop the dead's edges as the R engine does", {
+  m <- abm_setup(agents = abm_agents(n = 30, x = ~runif(n)),
+                 network = abm_network("ring", degree = 4), seed = 5)
+  for (die in list(quote(runif(n()) < 0.2), quote(.id > 25L), quote(x > 2), quote(x > -1))) {
+    go <- eval(bquote(abm_go(abm_death(when = .(die)), abm_rules(x ~ x / 2))))
+    expect_engines_agree(m, go, ticks = 3, seed = 1, what = deparse(die))
+  }
+})
+
+test_that("two groups are matched by key alike, whatever the keys", {
+  keys <- list(dense = quote(sample(8L, n, TRUE)), sparse = quote(sample(8L, n, TRUE) * 9000L),
+               negative = quote(sample(-3:3, n, TRUE)), gaps = quote(sample(c(1:5, NA), n, TRUE)),
+               none = quote(rep(NA_integer_, n)), far = quote(sample(4L, n, TRUE) * 100000L))
+  go <- abm_go(
+    abm_match(pair = "opposite_group", sides = .group, .by = key,
+              eligible = .group == "a" | (.group == "b" & ok),
+              abm_rules(x ~ .partner, got ~ TRUE, when = !is.na(.partner))),
+    abm_rules(x ~ x + 0L))
+  for (nm in names(keys)) for (n in list(c(40, 25), c(25, 100), c(1, 1))) {
+    m <- eval(bquote(abm_setup(agents = list(
+      b = abm_agents(n = .(n[1]), key = ~.(keys[[nm]]), ok = ~runif(n) < 0.7, x = 0L, got = FALSE),
+      a = abm_agents(n = .(n[2]), key = ~.(keys[[nm]]), x = 0L, got = FALSE)), seed = 2)))
+    expect_engines_agree(m, go, ticks = 3, seed = 1, what = paste(nm, n[1], n[2]))
+  }
+  # the larger group's keys are its row numbers
+  m <- abm_setup(agents = list(
+    b = abm_agents(n = 90, key = ~seq_len(n), ok = ~runif(n) < 0.7, x = 0L, got = FALSE),
+    a = abm_agents(n = 50, key = ~sample(100L, n, TRUE), x = 0L, got = FALSE)), seed = 2)
+  expect_engines_agree(m, go, ticks = 3, seed = 1, what = "row numbers")
+})
+
+test_that("rules with when under a standing match agree, some agents unmatched", {
+  for (n in c(1, 67, 200)) {
+    m <- abm_setup(agents = abm_agents(n = n, x = ~sample(c(-2, 0, 1, 3, NA), n, TRUE), y = 1, z = 0,
+                                       k = ~sample(c(TRUE, FALSE, NA), n, TRUE)), seed = 2)
+    go <- abm_go(
+      abm_match(pair = "random", eligible = y < 3),
+      abm_rules(x ~ x + 1, y ~ y + partner_x, when = partner_x > 0),
+      abm_rules(y ~ y / 2, when = k),
+      abm_rules(z ~ sum(x), when = k))
+    expect_engines_agree(m, go, ticks = 4, seed = 1, what = paste(n, "agents"))
+  }
+})
+
+test_that("reductions in one pass, writes in place and rare updates agree with the R engine", {
+  world <- function(n, na) abm_setup(
+    agents = abm_agents(n = n, x = ~rnorm(n), y = ~runif(n), k = ~sample(5L, n, TRUE),
+                        a = ~runif(n) < 0.7, z = 0,
+                        miss = ~if (na) seq_len(n) %% 97L == 3L else rep(FALSE, n)),
+    globals = list(g = 2, on = FALSE, s = 0, m = 0, i = 0L, q = 0, any = FALSE, none = NA, all = NA, one = 0), seed = 4)
+  go <- abm_go(
+    abm_rules(x ~ if_else(miss, NA, x), k ~ if_else(miss, NA, k), a ~ if_else(miss, NA, a)),
+    # a later rule reads an earlier one's sum; a single value is summed once, not per row
+    abm_global(s ~ if (on) s else g - sum(y), on ~ TRUE, m ~ sum(x * y) / sum(y), i ~ sum(k),
+               q ~ max(s, 0) + sum(x[x > 0 & a]) + sum(y[y > 2]) + mean(k, na.rm = TRUE),
+               any ~ any(y > m), none ~ any(x > 99), all ~ all(x > -99, na.rm = TRUE) & !all(x[a] > 0), one ~ sum(g) + sum(y, na.rm = TRUE)),
+    # values of the first pass read again after the sum
+    abm_rules(z ~ g * a * exp(-y / g) / (y * sum(y * exp(-y / g)))),
+    # nobody, or one row, takes the update; the condition is a target too
+    abm_rules(x ~ if_else(y > 2, x * y, x), y ~ if_else(k == 9L, 0, y), a ~ a | y > 0.999),
+    abm_rules(x ~ if_else(.id == 1L & !is.na(x), pmax(0, x - z), x),
+              z ~ if_else(a, pmin(z, y, 0.5) - g * y, 0), y ~ y / 2 + pmin(0.1, y)),
+    abm_rules(y ~ y / sum(y), when = y > 0.3))
+  for (n in c(1, 40, 70, 2500)) for (na in c(FALSE, TRUE)) {
+    expect_engines_agree(world(n, na), go, ticks = 4, seed = 1, what = paste(n, na))
+  }
+  # several groups: a sum is over the groups that have the column
+  m <- abm_setup(agents = list(f = abm_agents(n = 80, w = ~runif(n)), h = abm_agents(n = 90, v = ~runif(n))),
+                 globals = list(p = 0, q = 0), seed = 2)
+  expect_engines_agree(m, abm_go(abm_global(p ~ sum(w * 2), q ~ sum(v) + p)), ticks = 2, seed = 1)
+})
+
+test_that("rules only R can evaluate, called straight from the loop, agree with the R engine", {
+  # `class(x)` keeps a function off the compiler
+  same <- function(x) { class(x); x }
+  calls <- 0
+  here <- 10
+  book <- function(p, who) list(paid = p[who], who = who)
+  later <- function(x) { class(x); function() sum(x) }
+  counted <- function(x) { calls <<- calls + 1; class(x); x + calls }
+  bump <- function(x) { class(x); x[1] <- x[1] + 1; x }
+  dressed <- function(x) { class(x); structure(x, unit = "kg") }
+  named <- function(x) { class(x); stats::setNames(x, seq_along(x)) }
+  spy <- function(x) { class(x); length(ls(parent.frame())) > 0 }
+  y <- 99 # (the column `y` hides it, and the global `m` the function)
+  m <- function(x) { class(x); x + 1 }
+  steps <- list(
+    lists = list(abm_global(m ~ list(book(x, which(k)))), abm_rules(z ~ same(sum(m[[1]]$paid)) + x)),
+    element = list(abm_global(m ~ list(same(list(pick = x, n = n())))), abm_rules(z ~ same(m[[1]]$n) + sum(m[[1]]$pick[2:1]))),
+    chain = list(abm_global(g ~ same(g) + 1, h ~ same(g) * here, l ~ list(same(l[[1]])))),
+    whole = list(abm_global(g ~ same(n()) + .tick, h ~ sum(same(.id)))),
+    text = list(abm_rules(s ~ same(paste0(s, .tick))), abm_global(h ~ length(unique(same(.group))))),
+    scope = list(abm_rules(z ~ same(x) + here + n(), k ~ same(.id) %in% c(1, 3))),
+    draws = list(abm_rules(z ~ same(runif(n())) + rnorm(1)), abm_rules(x ~ x + runif(n()))),
+    block = list(abm_rules(z ~ { q <- same(x); q[is.na(q)] <- 0; sapply(q, function(i, j = y) i + here + j) })),
+    hidden = list(abm_global(g ~ m(2)), abm_rules(z ~ same(y))),
+    lazy = list(abm_global(f ~ list(later(x))), abm_rules(x ~ x + 1), abm_global(g ~ f[[1]]())),
+    state = list(abm_rules(z ~ counted(x)), abm_global(g ~ counted(g))),
+    change = list(abm_global(l ~ list(bump(l[[1]]))), abm_rules(z ~ bump(x)), abm_rules(x ~ x * 2)),
+    alias = list(abm_rules(z ~ same(x)), abm_rules(x ~ x + 1), abm_global(l ~ list(same(x))), abm_rules(x ~ x * 2)),
+    dressed = list(abm_rules(z ~ dressed(x)), abm_rules(z ~ z * 2), abm_global(g ~ dressed(g)), abm_global(g ~ g + 1)),
+    named = list(abm_rules(z ~ named(x)), abm_global(g ~ named(g))),
+    matrix = list(abm_rules(w ~ same(cbind(x, x))), abm_rules(z ~ w[, 1])),
+    column = list(abm_rules(w ~ lapply(same(x), function(i) i)), abm_rules(z ~ lengths(w))),
+    spy = list(abm_rules(z ~ spy(x) + 0), abm_global(g ~ spy(x))),
+    warns = list(abm_rules(z ~ same(as.integer(s)))),
+    mixed = list(abm_rules(z ~ x + 1, x ~ same(x) * 2, y ~ y + 1)),
+    match = list(abm_match(pair = "random"), abm_rules(z ~ same(x)), abm_rules(x ~ same(z) + 1, .scope = "population")),
+    when = list(abm_rules(z ~ same(x) + n() + here, s ~ same("b"), when = k & x > 0.3), abm_rules(k ~ same(1L), when = is.na(x))),
+    when_all = list(abm_rules(z ~ dressed(x), y ~ same(as.integer(.id)), when = y > 0), abm_rules(w ~ lapply(x, same), when = g > 1)),
+    when_state = list(abm_rules(z ~ counted(x), when = k)),
+    when_size = list(abm_rules(z ~ same(c(x, x)), when = k)),
+    within = list(abm_global(l ~ list(within(list(a = same(g)), a <- a + h)$a), g ~ sum(l[[1]]))),
+    # compiled, then declined at every tick: values the evaluator does not take
+    declines = list(abm_global(l ~ list(matrix(1:4, 2) * g)), abm_global(g ~ sum(l[[1]]), h ~ mean(l[[1]] > 2)), abm_rules(z ~ l[[1]][1] + x)),
+    wrong_size = list(abm_rules(z ~ same(1:7))),
+    wrong_global = list(abm_global(g ~ same(1:7))),
+    fails = list(abm_rules(x ~ x + 1), abm_rules(z ~ { stop("no ", .tick) })),
+    fails_deep = list(abm_global(g ~ same(g) + 1, h ~ match.arg(s, "none"))),
+    missing = list(abm_rules(z ~ same(nowhere))))
+  capture <- function(engine, m, go) {
+    calls <<- 0
+    w <- character()
+    r <- tryCatch(withCallingHandlers(run_in(engine, m, go, ticks = 7, seed = 1),
+      warning = function(c) { w <<- c(w, conditionMessage(c)); invokeRestart("muffleWarning") }),
+      error = function(e) list(class(e), conditionMessage(e)))
+    list(r = r, w = w, calls = calls)
+  }
+  for (n in c(1, 40)) for (two in c(FALSE, TRUE)) {
+    a <- abm_agents(n = n, x = ~if_else(runif(n) < 0.1, NA, runif(n)), y = 1, z = 0, k = ~runif(n) < 0.5, s = "a")
+    world <- abm_setup(agents = if (two) list(a = a, b = abm_agents(n = 5, v = 1)) else a, seed = 3,
+                       globals = list(m = list(1), g = 1, h = 0, l = list(c(1, 2)), f = list(NULL)))
+    for (nm in names(steps)) {
+      what <- paste(nm, n, two)
+      go <- do.call(abm_go, steps[[nm]])
+      got <- capture("rust", world, go)
+      expect_identical(got, capture("r", world, go), label = what)
+    }
+  }
+  # without the R engine's steps
+  local({
+    testthat::local_mocked_bindings(run_step = function(...) stop("an R step"), .package = "tidyABM")
+    for (nm in c("lists", "element", "chain", "whole", "scope", "draws", "block", "lazy", "alias", "named", "matrix")) {
+      expect_no_error(run_in("rust", world, do.call(abm_go, steps[[nm]]), ticks = 2, seed = 1))
+    }
+    expect_error(run_in("rust", world, do.call(abm_go, steps$spy), ticks = 2, seed = 1), "an R step")
+  })
+  # the same formula after its function is defined anew
+  go <- abm_go(abm_rules(z ~ same(x)))
+  run_in("rust", world, go, ticks = 2, seed = 1)
+  same <- function(x) { class(x); get("y", parent.frame()) + 1 }
+  expect_identical(capture("rust", world, go), capture("r", world, go))
+})
+
+test_that("a global that changes type between ticks is logged as the R engine logs it", {
+  m <- abm_setup(agents = abm_agents(n = 5, x = ~runif(n)), seed = 1,
+                 globals = list(count = 0, flag = NA, back = 1L, word = NA, box = 1, i = 0L))
+  go <- abm_go(abm_global(i ~ i + 1L, count ~ sum(x > 0.5), flag ~ if (i > 2L) NA_integer_ else x[1] > 0.5,
+                          back ~ if (i == 2L) 0.1 else 2L))
+  expect_engines_agree(m, go, ticks = 4, seed = 1)
+  expect_engines_agree(m, go, ticks = 1, seed = 1)
+  expect_engines_agree(m, abm_go(abm_global(word ~ "a")), ticks = 3, seed = 1)
+  # a list after a number: `bind_rows()`'s error
+  go <- abm_go(abm_global(i ~ i + 1L, box ~ if (i > 1L) list(x) else 2))
+  for (e in c("r", "rust")) expect_error(run_in(e, m, go, ticks = 3, seed = 1), class = "vctrs_error_ptype2")
+})
+
+test_that("groups kept from tick to tick, in runs or not, agree with the R engine", {
+  world <- function(n, key) eval(bquote(abm_setup(
+    agents = abm_agents(n = .(n), key = ~.(key), of = ~sample(c(1:3, NA), n, TRUE), x = ~rnorm(n),
+                        ok = ~runif(n) < 0.6, s = 0, m = 0, k = 0L, z = 0),
+    seed = 3)))
+  go <- abm_go(
+    abm_rules(s ~ sum(x), m ~ mean(x[ok]), k ~ n(), z ~ x / sum(pmax(x, 0) + 1), .by = key),
+    abm_rules(s ~ s + sum(x), z ~ max(pmin(x, z)), .by = of),
+    # the key changes, and once within the step
+    abm_rules(key ~ if_else(ok & .id %% 3L == 0L, key + 1L, key)),
+    abm_rules(key ~ max(key), x ~ x - sum(x) / 7, .by = key))
+  keys <- list(runs = quote(sort(sample(9L, n, TRUE))), cyclic = quote(rep_len(1:7, n)),
+               one = quote(rep(2L, n)), gaps = quote(sort(sample(c(NA, 5L, 9000L), n, TRUE), na.last = TRUE)),
+               half = quote(sample(c(0, -0, 1.5, NA), n, TRUE)))
+  go2 <- abm_go(abm_rules(x ~ x + sum(s) / n(), .by = of), abm_rules(s ~ sum(x), .by = key))
+  for (nm in names(keys)) for (n in c(1, 90)) {
+    m <- world(n, keys[[nm]])
+    if (nm != "half") expect_engines_agree(m, go, ticks = 4, seed = 1, what = paste(nm, n))
+    expect_engines_agree(m, go2, ticks = 4, seed = 1, what = paste("another go,", nm, n))
+  }
+})
+
+test_that("%in% with many values, cor() and values of the formula environment agree", {
+  few <- 3:5; cut <- 0.5
+  go <- abm_go(
+    abm_rules(a ~ k %in% sample(k, 20), b ~ x %in% x[u > cut], d ~ k %in% few, e ~ k %in% far),
+    abm_global(r ~ cor(x, u), q ~ cor(k, u), w ~ sum(x[a]) * cut),
+    abm_rules(x ~ round(x + u - cut, 1), k ~ if_else(e, k + 1L, k)))
+  for (n in c(30, 203)) {
+    m <- abm_setup(agents = abm_agents(n = n, k = ~sample(c(1:40, NA), n, TRUE), x = ~round(rnorm(n), 1),
+                                       u = ~runif(n), far = ~sample(c(1L, 9e8L), n, TRUE),
+                                       a = FALSE, b = FALSE, d = FALSE, e = FALSE),
+                   globals = list(r = 0, q = 0, w = 0), seed = 2)
+    expect_engines_agree(m, go, ticks = 4, seed = 1, what = paste(n, "agents"))
+  }
+})
+
+test_that("tells across groups, some empty, and joins of ids agree with the R engine", {
+  go <- abm_go(
+    abm_tell(got ~ x, to = pal, when = x > 0.2, .resolve = "sum"),
+    abm_neighbours(near ~ n(), sum_x ~ sum(x), within = pal == own_.id),
+    abm_rules(x ~ x + got / 10 + near / 100, pal ~ if_else(x > 0.9, .id, pal)))
+  for (n in list(c(40, 0, 30), c(1, 1, 1), c(0, 50, 20))) {
+    m <- eval(bquote(abm_setup(agents = list(
+      a = abm_agents(n = .(n[1]), x = ~runif(n), pal = ~sample(c(1:3, NA), n, TRUE), got = 0, near = 0L, sum_x = 0),
+      b = abm_agents(n = .(n[2]), x = ~runif(n), pal = ~sample(3L, n, TRUE), got = 0, near = 0L, sum_x = 0),
+      c = abm_agents(n = .(n[3]), x = ~runif(n), pal = ~sample(3L, n, TRUE), got = 0, near = 0L, sum_x = 0)), seed = 2)))
+    expect_engines_agree(m, go, ticks = 4, seed = 1, what = paste(n, collapse = " "))
+  }
+})
+
+test_that("case_when() over its own column and any() that stops early agree with the R engine", {
+  go <- abm_go(
+    abm_rules(x ~ case_when(x > 1 ~ 0, k & y > 0.5 ~ y, TRUE ~ x)),
+    abm_rules(s ~ case_when(s == 2L ~ 3L, s == 1L & k ~ 2L, .default = s), y ~ case_when(k ~ y / 2)),
+    # the default is the column, which a value or a later rule reads too
+    abm_rules(x ~ case_when(k ~ -x, TRUE ~ x), y ~ case_when(y > 2 ~ 1, TRUE ~ y), z ~ y + x),
+    abm_rules(z ~ case_when(z > 1 ~ 1, TRUE ~ z), when = s == 3L),
+    abm_global(hit ~ any(s == 3L), all ~ all(y < 0.9) | any(x > 5), mix ~ any(s == 1L) & sum(y > 0.5) > 3L))
+  for (n in c(1, 70, 2500)) for (na in c(FALSE, TRUE)) {
+    m <- abm_setup(agents = abm_agents(
+      n = n, x = ~if (na) if_else(runif(n) < 0.1, NA, rnorm(n)) else rnorm(n), y = ~runif(n), z = 0,
+      s = ~sample(if (na) c(1:3, NA) else 1:3, n, TRUE), k = ~sample(if (na) c(TRUE, FALSE, NA) else c(TRUE, FALSE), n, TRUE)),
+      globals = list(hit = NA, all = NA, mix = NA), seed = 3)
+    expect_engines_agree(m, go, ticks = 3, seed = 1, what = paste(n, na))
+  }
+})
+
+test_that("arithmetic joined two by two keeps order, zeros and missing values", {
+  m <- abm_setup(agents = abm_agents(
+    n = 90, a = ~sample(c(0, -0.0, 1.5, NA, NaN, Inf), n, TRUE), b = ~sample(c(0, 2, NaN, NA, -3), n, TRUE),
+    i = ~sample(c(0:3, NA), n, TRUE), p = 0, q = 0, r = 0, u = 0, v = 0, w = 0),
+    globals = list(g = 3), seed = 3)
+  go <- abm_go(
+    abm_rules(p ~ (a + b) - a, q ~ a - (b + i), r ~ (a * b) / g, u ~ g / (a - b), v ~ (a / g) * b, w ~ b + (g * a)),
+    abm_rules(p ~ 1 / (0 * a), q ~ 1 / (-0.0 * a), r ~ (a * b + a) - (a * b), u ~ (g - a) * (b - g) + i),
+    abm_rules(v ~ if_else(a > 0, a * g + b, v), w ~ sum((a * g + b)[!is.na(a) & !is.na(b)]) + a * g))
+  expect_engines_agree(m, go, ticks = 2, seed = 1)
+})
+
+test_that("values taken from the formulas' environment agree, a failing one raises its error", {
+  m <- abm_setup(agents = abm_agents(n = 70, x = ~runif(n), black = ~.id %% 2 == 0), seed = 3)
+  half <- function(side, by) abm_rules(x ~ if_else(black == side & runif(n()) < 0.5, x + by, x))
+  for (rng in c("r", "fast")) withr::with_options(list(tidyABM.rng = rng), {
+    one <- abm_run(m, abm_go(half(TRUE, 1), half(FALSE, -2)), ticks = 3, seed = 1, progress = FALSE)
+    two <- abm_run(m, abm_go(half(TRUE, 1), half(FALSE, 5)), ticks = 3, seed = 1, progress = FALSE)
+    x <- function(r) r$agents$x[r$agents$tick == 3]
+    expect_true(any(x(one) < 0) && all(x(two) >= 0))
+  })
+  expect_engines_agree(m, abm_go(half(TRUE, 1), half(FALSE, -2)), ticks = 3, seed = 1)
+  for (engine in c("r", "auto")) withr::with_options(list(tidyABM.engine = engine), {
+    expect_error(abm_run(m, abm_go(half(TRUE, stop("no such value"))), ticks = 1, progress = FALSE), "no such value")
+  })
+})
+
+test_that("neighbours within a distance are listed alike, crowded or sparse", {
+  for (n in c(1, 30, 300)) for (r in c(0.5, 12)) for (torus in c(TRUE, FALSE)) {
+    m <- eval(bquote(abm_setup(
+      agents = abm_agents(n = .(n), u = ~sample(c(1, 0.3, NA), n, TRUE, c(9, 9, 1)), v = ~rnorm(n), k = 0L, a = 0,
+                          b = 0, c = 0, d = 0, e = 0, at = list(x = ~runif(n, 0, 40), y = ~runif(n, 0, 40))),
+      space = abm_space(type = "continuous", dims = c(40, 40), torus = .(torus)), globals = list(r = .(r)), seed = 2)))
+    rules <- alist(k ~ n(), a ~ sum(.x - own_.x), b ~ sum(u * .dist), c ~ sum(v - own_v), d ~ mean(.y * v), e ~ sum(v))
+    for (w in list(quote(.dist <= r & .id != own_.id), quote(.dist <= r))) {
+      go <- eval(as.call(c(quote(abm_go), as.call(c(quote(abm_neighbours), rules, list(within = w, .default = 0))))))
+      expect_engines_agree(m, go, ticks = 1, seed = 1, what = paste(n, r, torus, deparse(w)))
+    }
+  }
+})
+
+test_that("the functions a model loops in give what R gives", {
+  # the native version of `f` (NULL: declined) against `f`; the arguments stay as they were
+  agree <- function(f, args, native = TRUE) {
+    environment(f) <- globalenv()
+    before <- serialize(args, NULL)
+    w <- fn_native(f)
+    expect_false(is.null(w))
+    set.seed(3)
+    want <- tryCatch(do.call(f, args), error = function(e) "error", warning = function(w) "warning")
+    seed <- .GlobalEnv$.Random.seed
+    set.seed(3)
+    got <- body(w)[[2]][[3]][[1]](args)
+    what <- paste(deparse(body(f)), collapse = " ")
+    if (native) {
+      expect_identical(got[[1]], want, info = what)
+      expect_identical(.GlobalEnv$.Random.seed, seed, info = what)
+    } else {
+      expect_null(got, info = what)
+    }
+    expect_identical(serialize(args, NULL), before)
+  }
+  set.seed(1)
+  for (n in c(0, 1, 9, 300)) {
+    x <- round(rnorm(n), 1)
+    g <- sample(rep_len(1:4, n))
+    agree(function(x, g) list(order(x), order(g, -x), order(-g), duplicated(g)), list(x, g))
+    agree(function(x, g) {
+      o <- list()
+      for (e in split(x, g)) o[[length(o) + 1]] <- e
+      list(o, match(g, 2:3), g %in% c(1, 4), x[g == 2L], x[x > 0], sum(x > 0.5))
+    }, list(x, g), native = n > 0)
+    agree(function(x, g) hist(x, seq(-9, 9), plot = FALSE)$counts, list(x, g), native = n > 0)
+    # a second name for a vector keeps its values
+    agree(function(x, g) {
+      for (k in 1:2) y <- x
+      z <- (y + 1) * 2 - x
+      y <- y * 3
+      put <- function() y <<- y - 1
+      put()
+      list(x, y, z)
+    }, list(x, g))
+  }
+  # an `NA` in the keys, the position or the condition: R does it
+  agree(function(x) order(x), list(c(2, NA, 1)), native = FALSE)
+  agree(function(x, i) for (k in 1:9) x[1] <- x[i], list(c(1, 2), NA_integer_), native = FALSE)
+  agree(function(x) for (k in 1:9) if (x[k] > 0) x[k] <- 0, list(c(1:8, NA) + 0), native = FALSE)
+  agree(function(x) hist(x, 0:9, plot = FALSE)$counts, list(c(TRUE, FALSE)), native = FALSE)
+  agree(function(m) { for (k in 1) m <- m[m[, 1] > 99, ]; m }, list(matrix(1:6 + 0, 2)), native = FALSE)
+  agree(function(m, i) { for (k in 1) m <- m[, i]; m }, list(matrix(1:6 + 0, 2), -Inf), native = FALSE)
+  agree(function(x) outer(x, x), list(c(-1, 0, 2)))
+  agree(function(x) { for (k in 1:2) y <- x; dim(y) <- c(2, 3); list(x, y, y[2, ], y[, 3]) }, list(1:6 + 0))
+  # loops long enough to run as flat code; the types change in the middle
+  agree(function(x, m, n) {
+    a <- 0L; f <- FALSE; j <- 5L; s <- 0; out <- integer(12)
+    for (i in 1:12) {
+      if (i %in% c(3L, 7L)) next
+      if (i > 8L && !f) a <- a + 0.5 else a <- a + 1L
+      if (x[i] > 0 || f) { x[i] <- min(x[i], 0.5) * n; s <- s + x[i] }
+      for (j in 1:3) m[j, 2] <- m[j, 1] + if (j == 2L) s else -s
+      out[i] <- if (i < 10L) i else 0.5
+      if (i == 11L) f <- TRUE
+    }
+    while (TRUE) { s <- s + 1; if (s > 30) break }
+    for (i in 1:9) for (j in which(x > 99)) s <- 0
+    list(x, m, a, f, i, j, s, out)
+  }, list(seq(-1, 1, length.out = 12), matrix(1:6 + 0, 3), 2))
+  # past the largest integer R warns and gives `NA`
+  agree(function(a) { for (i in 1:40) a <- a * 2L; a }, list(1L), native = FALSE)
+})
+
+test_that("a model's own function with the name of one of R's is run natively", {
+  world <- abm_setup(agents = abm_agents(n = 20, x = ~runif(n)), seed = 1)
+  choose <- function(x, n) {
+    out <- x
+    for (i in seq_along(x)) out[i] <- x[sample.int(length(x), 1)] / n
+    out
+  }
+  go <- abm_go(abm_rules(x ~ choose(x, 2)))
+  expect_engines_agree(world, go, ticks = 5, seed = 2)
+})

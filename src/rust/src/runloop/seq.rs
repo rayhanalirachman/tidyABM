@@ -16,7 +16,7 @@ struct SeqRelStore {
     rel_i: usize,
     edges_i: usize,
     nrows: usize,
-    map: std::collections::HashMap<(i32, i32), usize>,
+    map: FastMap<(i32, i32), usize>,
     cols: Vec<SeqCol>,
 }
 
@@ -29,6 +29,11 @@ enum SeqTarget {
     Partner(usize),
     Global(usize),
     Own(usize),
+}
+
+/// One value as a vector, where it stands.
+fn one<T: Clone>(x: &T) -> std::borrow::Cow<'_, [T]> {
+    std::slice::from_ref(x).into()
 }
 
 /// A match, cell or relation column a sequential rule reads, per agent.
@@ -59,58 +64,34 @@ struct SeqGroup<'s> {
     wslot: Vec<Option<usize>>,
 }
 
-/// Column `name` of group `j` in the store (loaded on first use): `Ok(Some)` its
-/// index, `Ok(None)` when the group lacks it, `Err(())` (decline) when it is not
-/// a bare vector of a type the evaluator takes.
-fn seq_col(
-    groups: SEXP,
-    store: &mut [Vec<SeqCol>],
-    j: usize,
+/// Column `name` of data frame `frame` in `cols` (loaded on first use): `Ok(Some)` its
+/// index, `Ok(None)` when absent, `Err(())` (decline) when not a bare vector of a
+/// supported type.
+fn load_frame_col(
+    frame: SEXP,
+    cols: &mut Vec<SeqCol>,
     name: &[u8],
 ) -> savvy::Result<Result<Option<usize>, ()>> {
-    if let Some(k) = store[j].iter().position(|c| bytes(c.name) == name) {
+    if let Some(k) = cols.iter().position(|c| bytes(c.name) == name) {
         return Ok(Ok(Some(k)));
     }
-    let g = elt(groups, j);
-    let names = names_of(g)?;
+    let names = names_of(frame)?;
     let Some(ci) = names.iter().position(|&c| same_bytes(c, name)) else {
         return Ok(Ok(None));
     };
-    let col = elt(g, ci);
+    let col = elt(frame, ci);
     if !st_all_bare(&[col])? {
         return Ok(Err(()));
     }
     let Some(v) = expr::vals_of(col, false)? else {
         return Ok(Err(()));
     };
-    store[j].push(SeqCol {
+    cols.push(SeqCol {
         name: names[ci],
         vals: expr::owned(v),
         dirty: false,
     });
-    Ok(Ok(Some(store[j].len() - 1)))
-}
-
-/// Element `i` of `v`, borrowed.
-fn seq_at<'a>(v: &'a Vals<'static>, i: usize) -> Vals<'a> {
-    use std::borrow::Cow;
-    match v {
-        Vals::Lgl(x) => Vals::Lgl(Cow::Borrowed(&x[i..=i])),
-        Vals::Int(x) => Vals::Int(Cow::Borrowed(&x[i..=i])),
-        Vals::Dbl(x) => Vals::Dbl(Cow::Borrowed(&x[i..=i])),
-        Vals::Str(x) => Vals::Str(Cow::Borrowed(&x[i..=i])),
-    }
-}
-
-/// The whole of `v`, borrowed (no copy).
-fn seq_view<'a>(v: &'a Vals<'_>) -> Vals<'a> {
-    use std::borrow::Cow;
-    match v {
-        Vals::Lgl(x) => Vals::Lgl(Cow::Borrowed(&x[..])),
-        Vals::Int(x) => Vals::Int(Cow::Borrowed(&x[..])),
-        Vals::Dbl(x) => Vals::Dbl(Cow::Borrowed(&x[..])),
-        Vals::Str(x) => Vals::Str(Cow::Borrowed(&x[..])),
-    }
+    Ok(Ok(Some(cols.len() - 1)))
 }
 
 /// `kept` (rows, ascending) stably sorted on `x[row]` by counting, when the keys
@@ -152,28 +133,6 @@ enum Scalar {
     Str(usize),
 }
 
-/// [write_at()]'s value (one) for a column of `col`'s type: itself when of that
-/// type, cast when vctrs' common type of the two is the column's own; `None`
-/// (decline) when the write would change the column's type.
-fn seq_cast(col: &Vals, v: &Vals) -> Option<Scalar> {
-    use tidyabm_core::sample::NA_INT;
-    // SAFETY: reading statics of R's.
-    let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
-    Some(match (col, v) {
-        (Vals::Dbl(_), Vals::Dbl(x)) => Scalar::Dbl(x[0]),
-        (Vals::Dbl(_), Vals::Int(x) | Vals::Lgl(x)) => Scalar::Dbl(if x[0] == NA_INT {
-            na_real
-        } else {
-            f64::from(x[0])
-        }),
-        (Vals::Int(_), Vals::Int(x) | Vals::Lgl(x)) => Scalar::Int(x[0]),
-        (Vals::Lgl(_), Vals::Lgl(x)) => Scalar::Lgl(x[0]),
-        (Vals::Str(_), Vals::Str(x)) => Scalar::Str(x[0]),
-        (Vals::Str(_), Vals::Lgl(x)) if x[0] == NA_INT => Scalar::Str(na_str),
-        _ => return None,
-    })
-}
-
 /// A rule's value for one agent: one value from [`expr::Evaluator::eval1`], else
 /// the general evaluator's vector (of length one).
 enum One<'a> {
@@ -190,12 +149,17 @@ impl One<'_> {
     }
 }
 
-/// [`seq_cast`] of either kind of value, a scalar without the heap.
+/// [write_at()]'s value (one) for a column of `col`'s type: itself when of that
+/// type, cast when vctrs' common type of the two is the column's own; `None`
+/// (decline) when the write would change the column's type.
 fn seq_cast1(col: &Vals, v: &One) -> Option<Scalar> {
     use tidyabm_core::sample::NA_INT;
     let s = match v {
-        One::V(v) => return seq_cast(col, v),
         One::S(s) => *s,
+        One::V(Vals::Str(x)) => {
+            return matches!(col, Vals::Str(_)).then_some(Scalar::Str(x[0]));
+        }
+        One::V(v) => ce::sc_of(v)?,
     };
     // SAFETY: reading statics of R's.
     let (na_real, na_str) = unsafe { (rapi::R_NaReal, rapi::R_NaString as usize) };
@@ -245,7 +209,6 @@ pub(super) fn exec_seq(
     cur_match: Option<&NativeMatch>,
 ) -> savvy::Result<Option<H>> {
     use std::borrow::Cow;
-    use std::collections::HashMap;
     use tidyabm_core::sample::NA_INT;
     let seq_plan = plan.seq.as_ref().ok_or_else(|| bad("no seq"))?;
     let has_order = seq_plan.order;
@@ -322,7 +285,7 @@ pub(super) fn exec_seq(
         None if uses_match => return decline("match columns without a standing match"),
         None => {}
         Some(mv) => {
-            if mv.id.is_empty() {
+            if mv.empty {
                 return Ok(Some(keep(st)?));
             }
             order_ids.retain(|&id| mv.index.get(id).is_some());
@@ -338,7 +301,7 @@ pub(super) fn exec_seq(
         return decline("a formula-environment value that cannot be read");
     };
     if seq_plan.has_when {
-        let mut keep_ids: std::collections::HashSet<i32> = std::collections::HashSet::new();
+        let mut keep_ids: FastSet<i32> = FastSet::default();
         for &(j, q) in &when_qs {
             if sizes[j] == 0 {
                 continue;
@@ -417,7 +380,8 @@ pub(super) fn exec_seq(
             if ef.len() != nrows || et.len() != nrows {
                 return decline("malformed relation edges");
             }
-            let mut map: HashMap<(i32, i32), usize> = HashMap::with_capacity(nrows);
+            let mut map: FastMap<(i32, i32), usize> =
+                FastMap::with_capacity_and_hasher(nrows, Default::default());
             for r in 0..nrows {
                 map.entry((ef[r], et[r])).or_insert(r);
             }
@@ -435,34 +399,9 @@ pub(super) fn exec_seq(
                         rs_i: usize,
                         col_nm: SEXP|
      -> savvy::Result<Result<Option<usize>, ()>> {
-        let cname = bytes(col_nm);
-        if let Some(ci) = rstore[rs_i]
-            .cols
-            .iter()
-            .position(|c| bytes(c.name) == cname)
-        {
-            return Ok(Ok(Some(ci)));
-        }
         let (_, rels_sexp) = rel_root.ok_or_else(|| bad("no rel root"))?;
-        let rel_obj = elt(rels_sexp, rstore[rs_i].rel_i);
-        let edges = elt(rel_obj, rstore[rs_i].edges_i);
-        let enames = names_of(edges)?;
-        let Some(ej) = enames.iter().position(|&c| same_bytes(c, cname)) else {
-            return Ok(Ok(None));
-        };
-        let col = elt(edges, ej);
-        if !st_all_bare(&[col])? {
-            return Ok(Err(()));
-        }
-        let Some(v) = expr::vals_of(col, false)? else {
-            return Ok(Err(()));
-        };
-        rstore[rs_i].cols.push(SeqCol {
-            name: enames[ej],
-            vals: expr::owned(v),
-            dirty: false,
-        });
-        Ok(Ok(Some(rstore[rs_i].cols.len() - 1)))
+        let edges = elt(elt(rels_sexp, rstore[rs_i].rel_i), rstore[rs_i].edges_i);
+        load_frame_col(edges, &mut rstore[rs_i].cols, bytes(col_nm))
     };
     // the stores: columns, globals, partner columns, start-of-step wired cell columns
     let mut store: Vec<Vec<SeqCol>> = (0..ng).map(|_| Vec::new()).collect();
@@ -478,7 +417,7 @@ pub(super) fn exec_seq(
         let gp = &plan.groups[q];
         let mut cols = Vec::with_capacity(gp.cols.len());
         for &c in &gp.cols {
-            match seq_col(groups, &mut store, j, bytes(c))? {
+            match load_frame_col(elt(groups, j), &mut store[j], bytes(c))? {
                 Ok(Some(k)) => cols.push(k),
                 _ => return decline("a column the step reads that cannot be read natively"),
             }
@@ -540,8 +479,8 @@ pub(super) fn exec_seq(
                 return Ok(Some(p));
             }
             let mut at = Vec::with_capacity(ng);
-            for j2 in 0..ng {
-                match seq_col(groups, store, j2, x)? {
+            for (j2, col_store) in store.iter_mut().enumerate().take(ng) {
+                match load_frame_col(elt(groups, j2), col_store, x)? {
                     Ok(k) => at.push(k),
                     Err(()) => return Ok(None),
                 }
@@ -578,7 +517,9 @@ pub(super) fn exec_seq(
                             None => return decline("a partner column of another kind"),
                         }
                     } else if let Some(x) = b.strip_prefix(b"cell_") {
-                        let Ok(Some(cell_ci)) = seq_col(groups, &mut store, j, b".cell")? else {
+                        let Ok(Some(cell_ci)) =
+                            load_frame_col(elt(groups, j), &mut store[j], b".cell")?
+                        else {
                             return decline("a group without .cell for cell_ column");
                         };
                         if wired_meta.is_none() {
@@ -668,7 +609,7 @@ pub(super) fn exec_seq(
                     None => return decline("a global the step cannot write natively"),
                 }
             } else {
-                match seq_col(groups, &mut store, j, b)? {
+                match load_frame_col(elt(groups, j), &mut store[j], b)? {
                     Ok(Some(k)) => SeqTarget::Own(k),
                     _ => return decline("a column the step writes that is new or of another kind"),
                 }
@@ -712,8 +653,8 @@ pub(super) fn exec_seq(
         key_ins.extend(more);
     }
     let at_id = IdIndex::new(&all_ids);
-    // SAFETY: reading a static of R's.
-    let na_str = unsafe { rapi::R_NaString } as usize;
+    // SAFETY: reading statics of R's.
+    let (na_str, na_real) = unsafe { (rapi::R_NaString as usize, rapi::R_NaReal) };
     let mut body = |rng: Option<&mut crate::rng::RRng>| -> savvy::Result<Result<(), Decline>> {
         let mut ev = expr::Evaluator::new(rng);
         // the agents' rows in the order they go, when `.order` gave them
@@ -833,13 +774,13 @@ pub(super) fn exec_seq(
                                 ins.push(if let Some(s) = over[j] {
                                     s.to_vals()
                                 } else if let Some(Some(v)) = sover.get(j) {
-                                    seq_view(v)
+                                    ce::lend(v, None)
                                 } else if j < nc {
-                                    seq_at(&store[g][sg.cols[j]].vals, i)
+                                    ce::lend(&store[g][sg.cols[j]].vals, Some(i..i + 1))
                                 } else if j < nc + nglob {
-                                    seq_view(&gstore[sg.globs[j - nc]].1)
+                                    ce::lend(&gstore[sg.globs[j - nc]].1, None)
                                 } else {
-                                    seq_view(&sg.scope[j - nc - nglob])
+                                    ce::lend(&sg.scope[j - nc - nglob], None)
                                 });
                             }
                             let v = match ev.eval(prog, k, &ins, 1)? {
@@ -907,8 +848,7 @@ pub(super) fn exec_seq(
             let g = group_of[pos];
             let i = pos - starts[g];
             let Some(sg) = &seqs[g] else { continue };
-            let (mut pid, mut role, mut gid, mut cost) =
-                (NA_INT, na_str, NA_INT, unsafe { rapi::R_NaReal });
+            let (mut pid, mut role, mut gid, mut cost) = (NA_INT, na_str, NA_INT, na_real);
             if let Some(ref mv) = mt {
                 let r = mv
                     .index
@@ -943,27 +883,27 @@ pub(super) fn exec_seq(
                 if built {
                     ins.reserve(n_in);
                     for &ci in &sg.cols {
-                        ins.push(seq_at(&store[g][ci].vals, i));
+                        ins.push(ce::lend(&store[g][ci].vals, Some(i..i + 1)));
                     }
                     for &x in &sg.globs {
-                        ins.push(seq_view(&gstore[x].1));
+                        ins.push(ce::lend(&gstore[x].1, None));
                     }
                     for s in &sg.scope {
-                        ins.push(seq_view(s));
+                        ins.push(ce::lend(s, None));
                     }
                 }
                 for m in &sg.mcols {
                     ins.push(match *m {
-                        SeqMatchIn::Partner => Vals::Int(Cow::Owned(vec![pid])),
-                        SeqMatchIn::Role => Vals::Str(Cow::Owned(vec![role])),
-                        SeqMatchIn::GroupId => Vals::Int(Cow::Owned(vec![gid])),
-                        SeqMatchIn::Cost => Vals::Dbl(Cow::Owned(vec![cost])),
+                        SeqMatchIn::Partner => Vals::Int(one(&pid)),
+                        SeqMatchIn::Role => Vals::Str(one(&role)),
+                        SeqMatchIn::GroupId => Vals::Int(one(&gid)),
+                        SeqMatchIn::Cost => Vals::Dbl(one(&cost)),
                         SeqMatchIn::Col(p) => match ploc.and_then(|(pg, pj)| {
-                            pcols[p].1[pg].map(|ci| seq_at(&store[pg][ci].vals, pj))
+                            pcols[p].1[pg].map(|ci| ce::lend(&store[pg][ci].vals, Some(pj..pj + 1)))
                         }) {
                             Some(v) => v,
                             // no partner, or one whose group lacks the column
-                            None => Vals::Lgl(Cow::Owned(vec![NA_INT])),
+                            None => Vals::Lgl(one(&NA_INT)),
                         },
                         SeqMatchIn::Cell(wci, cell_ci) => {
                             let c = match &store[g][cell_ci].vals {
@@ -984,15 +924,12 @@ pub(super) fn exec_seq(
                                 None
                             };
                             match wrow {
-                                Some(wr) => seq_at(&wired_snap[wci].1, wr),
+                                Some(wr) => ce::lend(&wired_snap[wci].1, Some(wr..wr + 1)),
                                 None => match &wired_snap[wci].1 {
-                                    Vals::Dbl(_) => {
-                                        // SAFETY: reading a static of R's.
-                                        Vals::Dbl(Cow::Owned(vec![unsafe { rapi::R_NaReal }]))
-                                    }
-                                    Vals::Int(_) => Vals::Int(Cow::Owned(vec![NA_INT])),
-                                    Vals::Lgl(_) => Vals::Lgl(Cow::Owned(vec![NA_INT])),
-                                    Vals::Str(_) => Vals::Str(Cow::Owned(vec![na_str])),
+                                    Vals::Dbl(_) => Vals::Dbl(one(&na_real)),
+                                    Vals::Int(_) => Vals::Int(one(&NA_INT)),
+                                    Vals::Lgl(_) => Vals::Lgl(one(&NA_INT)),
+                                    Vals::Str(_) => Vals::Str(one(&na_str)),
                                 },
                             }
                         }
@@ -1003,7 +940,7 @@ pub(super) fn exec_seq(
                                 } else {
                                     (id, pid)
                                 });
-                            Vals::Lgl(Cow::Owned(vec![i32::from(found)]))
+                            Vals::Lgl(one(if found { &1 } else { &0 }))
                         }
                         SeqMatchIn::RelCol(rs_i, ci_opt, back) => {
                             let key = if back { (pid, id) } else { (id, pid) };
@@ -1012,8 +949,10 @@ pub(super) fn exec_seq(
                                 .flatten()
                                 .zip(ci_opt)
                             {
-                                Some((erow, ci)) => seq_at(&rstore[rs_i].cols[ci].vals, erow),
-                                None => Vals::Lgl(Cow::Owned(vec![NA_INT])),
+                                Some((erow, ci)) => {
+                                    ce::lend(&rstore[rs_i].cols[ci].vals, Some(erow..erow + 1))
+                                }
+                                None => Vals::Lgl(one(&NA_INT)),
                             }
                         }
                     });
@@ -1047,13 +986,13 @@ pub(super) fn exec_seq(
                             if !built {
                                 ins.reserve(n_in);
                                 for &ci in &sg.cols {
-                                    ins.push(seq_at(&store[g][ci].vals, i));
+                                    ins.push(ce::lend(&store[g][ci].vals, Some(i..i + 1)));
                                 }
                                 for &x in &sg.globs {
-                                    ins.push(seq_view(&gstore[x].1));
+                                    ins.push(ce::lend(&gstore[x].1, None));
                                 }
                                 for s in &sg.scope {
-                                    ins.push(seq_view(s));
+                                    ins.push(ce::lend(s, None));
                                 }
                                 built = true;
                             }
@@ -1185,8 +1124,6 @@ pub(super) fn exec_seq(
         return Ok(None);
     }
     // write back: the columns written, the globals, then any dirty relation columns
-    // SAFETY: reading a static of R's.
-    let blank = unsafe { rapi::R_BlankString };
     let mut st_cur: Option<H> = None;
     if store.iter().flatten().any(|c| c.dirty) {
         let mut cur: Option<H> = None;
@@ -1201,11 +1138,11 @@ pub(super) fn exec_seq(
             }
             if let Some(g2) = g2 {
                 let gs = cur.as_ref().map_or(groups, |h| h.get());
-                cur = Some(with_elt(gs, j, g2.get(), blank)?);
+                cur = Some(replace_elt(gs, j, g2.get())?);
             }
         }
         if let Some(gs) = cur {
-            st_cur = Some(with_elt(st, gi, gs.get(), blank)?);
+            st_cur = Some(replace_elt(st, gi, gs.get())?);
         }
     }
     if gwritten.iter().any(|&w| w) {
@@ -1221,7 +1158,7 @@ pub(super) fn exec_seq(
         }
         if let Some(g) = gcur {
             let base = st_cur.as_ref().map_or(st, |h| h.get());
-            st_cur = Some(with_elt(base, li, g.get(), blank)?);
+            st_cur = Some(replace_elt(base, li, g.get())?);
         }
     }
     if let Some((ri, rels_sexp)) = rel_root {
@@ -1242,13 +1179,13 @@ pub(super) fn exec_seq(
                     e2 = Some(set_named(base, c.name, elt(hold.inner(), 0))?);
                 }
                 if let Some(e2) = e2 {
-                    let rel2 = with_elt(rel_obj, rs.edges_i, e2.get(), blank)?;
-                    rcur = Some(with_elt(cur_rels, rs.rel_i, rel2.get(), blank)?);
+                    let rel2 = replace_elt(rel_obj, rs.edges_i, e2.get())?;
+                    rcur = Some(replace_elt(cur_rels, rs.rel_i, rel2.get())?);
                 }
             }
             if let Some(rcur) = rcur {
                 let base = st_cur.as_ref().map_or(st, |h| h.get());
-                st_cur = Some(with_elt(base, ri, rcur.get(), blank)?);
+                st_cur = Some(replace_elt(base, ri, rcur.get())?);
             }
         }
     }

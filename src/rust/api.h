@@ -1,4 +1,8 @@
+SEXP savvy_init_chr__ffi(DllInfo* c_arg__dll);
 SEXP savvy_rs_bernoulli__ffi(SEXP c_arg__n, SEXP c_arg__p);
+SEXP savvy_rs_chr_new__ffi(SEXP c_arg__at, SEXP c_arg__words);
+SEXP savvy_rs_chr_parts__ffi(SEXP c_arg__x);
+SEXP savvy_rs_chr_stack__ffi(SEXP c_arg__xs);
 SEXP savvy_rs_copy_doubles__ffi(SEXP c_arg__x);
 SEXP savvy_rs_draw__ffi(SEXP c_arg__kind, SEXP c_arg__n, SEXP c_arg__a, SEXP c_arg__b);
 SEXP savvy_rs_group_sum__ffi(SEXP c_arg__x, SEXP c_arg__g, SEXP c_arg__ngroups, SEXP c_arg__na_rm);
@@ -26,6 +30,10 @@ SEXP savvy_AgentStore_set_col__ffi(SEXP self__, SEXP c_arg__group, SEXP c_arg__n
 SEXP savvy_AgentStore_snapshot__ffi(SEXP self__, SEXP c_arg__tick, SEXP c_arg__keep);
 SEXP savvy_AgentStore_stats__ffi(SEXP self__);
 SEXP savvy_AgentStore_ticks__ffi(SEXP self__);
+
+// methods and associated functions for HelperProgram
+SEXP savvy_HelperProgram_new__ffi(SEXP c_arg__fns, SEXP c_arg__globals);
+SEXP savvy_HelperProgram_run__ffi(SEXP self__, SEXP c_arg__args, SEXP c_arg__globals);
 
 // methods and associated functions for RunLoop
 SEXP savvy_RunLoop_new__ffi(SEXP c_arg__kinds, SEXP c_arg__prep, SEXP c_arg__seg, SEXP c_arg__tick, SEXP c_arg__rng, SEXP c_arg__ctx, SEXP c_arg__mprep, SEXP c_arg__until);

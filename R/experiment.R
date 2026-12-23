@@ -523,15 +523,31 @@ run_parallel <- function(n, one_run, cores, bar = NULL) {
   size <- if (is.null(bar)) n else cores
   last <- 0L
   if (!psock) {
-    # the first run stays here: its time, and the size of what it returns, say
-    # whether workers pay (measured: about 10 ms to fork, 2.5 ns a byte to send back)
+    # the first run warms caches and plans; if fast and many runs remain, time the
+    # second run too so one-time compilation cost does not trigger needless forking
     began <- proc.time()[["elapsed"]]
     done[[1]] <- raise_run(caught(1L))
     took <- proc.time()[["elapsed"]] - began
-    send <- 2.5e-9 * as.numeric(utils::object.size(done[[1]]$population))
-    if ((n - 1) * (took * (1 - 1 / min(cores, n)) - send) < 0.01) cores <- 1L
-    if (!is.null(bar)) cli::cli_progress_update(id = bar)
     last <- 1L
+    if (!is.null(bar)) cli::cli_progress_update(id = bar)
+    if (n >= 4L && took < 0.05) {
+      began <- proc.time()[["elapsed"]]
+      done[[2]] <- raise_run(caught(2L))
+      took <- proc.time()[["elapsed"]] - began
+      last <- 2L
+      if (!is.null(bar)) cli::cli_progress_update(id = bar)
+    }
+    send <- 2.5e-9 * as.numeric(utils::object.size(done[[last]]$population))
+    if ((n - last) * (took * (1 - 1 / min(cores, n)) - send) < 0.01) cores <- 1L
+  }
+  if (cores == 1L && !psock) {
+    while (last < n) {
+      ids <- last + seq_len(min(size, n - last))
+      last <- last + length(ids)
+      for (id in ids) done[[id]] <- raise_run(caught(id))
+      if (!is.null(bar)) cli::cli_progress_update(inc = length(ids), id = bar)
+    }
+    return(done)
   }
   while (last < n) {
     ids <- last + seq_len(min(size, n - last))
@@ -601,14 +617,26 @@ pack_strings <- function(x) {
   chr <- vapply(x, function(v) is.character(v) && is.null(attributes(v)), NA)
   cols <- unclass(x)
   cols[chr] <- lapply(cols[chr], function(v) {
-    u <- unique(v)
-    structure(list(u, match(v, u)), class = "abm_packed")
+    at <- rs_chr_parts(v)
+    if (is.null(at)) {
+      u <- unique(v)
+      at <- list(match(v, u), u)
+    }
+    structure(at, class = "abm_packed")
   })
   structure(list(cols = cols, n = nrow(x)), class = "abm_packed")
 }
 
 unpack_strings <- function(x) {
-  new_tbl(lapply(x$cols, function(v) if (inherits(v, "abm_packed")) v[[1]][v[[2]]] else v), x$n)
+  new_tbl(lapply(x$cols, function(v) if (inherits(v, "abm_packed")) rs_chr_new(v[[1]], v[[2]]) else v), x$n)
+}
+
+#' Bare vectors of one type end to end
+#'
+#' Text columns of recorded runs stay places in their distinct strings.
+#' @noRd
+stack_bare <- function(xs) {
+  (if (is.character(xs[[1]])) rs_chr_stack(xs)) %||% vctrs::list_unchop(xs)
 }
 
 #' A worker's report, raised in this session; the run's result otherwise

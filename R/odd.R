@@ -833,25 +833,21 @@ odd_md_process <- function(d, depth = 0L) {
 odd_md_entities <- function(e) {
   out <- c("## 2. Entities, state variables and scales", "",
            "### Entities and state variables", "")
+  add_table <- function(header, col_hdr, empty_msg, t) {
+    out <<- c(out, header, "",
+              if (length(t$variables)) c(paste0("| ", col_hdr, " | type |"), "| --- | --- |",
+                                         sprintf("| `%s` | %s |", t$variables, t$classes), "")
+              else c(empty_msg, ""))
+  }
   for (t in e$agent_types) {
-    out <- c(out, sprintf("**%s** -- %d agent%s.", t$name, t$n,
-                          if (t$n == 1L) "" else "s"), "")
-    if (length(t$variables)) {
-      out <- c(out, "| state variable | type |", "| --- | --- |",
-               sprintf("| `%s` | %s |", t$variables, t$classes), "")
-    } else {
-      out <- c(out, "This entity has no state variables of its own.", "")
-    }
+    add_table(sprintf("**%s** -- %d agent%s.", t$name, t$n, if (t$n == 1L) "" else "s"),
+              "state variable", "This entity has no state variables of its own.", t)
   }
   for (t in e$relations) {
-    out <- c(out, sprintf("**%s** -- a relation between agents, %d pair%s.", t$name, t$n,
-                          if (t$n == 1L) "" else "s"), "")
-    if (length(t$variables)) {
-      out <- c(out, "| state variable (per pair) | type |", "| --- | --- |",
-               sprintf("| `%s` | %s |", t$variables, t$classes), "")
-    } else {
-      out <- c(out, "The pair either exists or does not; it carries no values.", "")
-    }
+    add_table(sprintf("**%s** -- a relation between agents, %d pair%s.", t$name, t$n,
+                      if (t$n == 1L) "" else "s"),
+              "state variable (per pair)",
+              "The pair either exists or does not; it carries no values.", t)
   }
   out <- c(out, "### Global variables", "")
   out <- c(out, if (length(e$globals)) {
@@ -907,41 +903,33 @@ odd_md_concepts <- function(dc) {
       c(paste0("No rule reads a `partner_` column, so no agent's expression ",
                "depends on the state of the agent it is matched with."), "")
   )
+  pluck <- function(xs, nm, ty = "") vapply(xs, `[[`, ty, nm)
   i <- dc$interaction
   interaction <- c(
     "### Interaction", "", if (length(i$matching)) {
       c("Direct interaction is mediated by matching:",
         sprintf("- process %s: `%s` pairing, %s, in groups of %d%s",
-                vapply(i$matching, function(d) d$index, character(1)),
-                vapply(i$matching, function(d) d$pair, character(1)),
-                vapply(i$matching, function(d) if (d$mutual) "mutual" else "directional",
-                       character(1)),
-                vapply(i$matching, function(d) d$size, integer(1)),
+                pluck(i$matching, "index"), pluck(i$matching, "pair"),
+                ifelse(pluck(i$matching, "mutual", NA), "mutual", "directional"),
+                pluck(i$matching, "size", 0L),
                 vapply(i$matching, function(d)
-                  if (is.null(d$roles)) "" else paste0(", roles ", odd_list(d$roles)),
-                  character(1))))
+                  if (is.null(d$roles)) "" else paste0(", roles ", odd_list(d$roles)), "")))
     },
     if (length(i$neighbourhood))
       c("", "Indirect interaction, through a neighbourhood aggregate:",
-        sprintf("- process %s reads %s",
-                vapply(i$neighbourhood, function(d) d$index, character(1)),
-                vapply(i$neighbourhood, function(d) d$neighbourhood, character(1)))),
+        sprintf("- process %s reads %s", pluck(i$neighbourhood, "index"),
+                pluck(i$neighbourhood, "neighbourhood"))),
     if (length(i$messaging))
       c("", "One agent writing into another's row:",
-        sprintf("- process %s writes into %s",
-                vapply(i$messaging, function(d) d$index, character(1)),
-                vapply(i$messaging, function(d) d$recipients, character(1)))),
+        sprintf("- process %s writes into %s", pluck(i$messaging, "index"),
+                pluck(i$messaging, "recipients"))),
     if (length(i$topology))
       c("", "The interaction structure itself changes during the run:",
-        sprintf("- process %s (`%s`)",
-                vapply(i$topology, function(d) d$index, character(1)),
-                vapply(i$topology, function(d) d$type, character(1)))),
+        sprintf("- process %s (`%s`)", pluck(i$topology, "index"), pluck(i$topology, "type"))),
     if (length(i$relations))
       c("", "State held on pairs of agents changes during the run:",
-        sprintf("- process %s (`%s` on `%s`)",
-                vapply(i$relations, function(d) d$index, character(1)),
-                vapply(i$relations, function(d) d$type, character(1)),
-                vapply(i$relations, function(d) d$via, character(1)))),
+        sprintf("- process %s (`%s` on `%s`)", pluck(i$relations, "index"),
+                pluck(i$relations, "type"), pluck(i$relations, "via"))),
     "", paste0("What the interaction represents: ", odd_hole, "."), ""
   )
   st <- dc$stochasticity
@@ -949,10 +937,7 @@ odd_md_concepts <- function(dc) {
     "### Stochasticity", "",
     if (length(st)) {
       c("The model draws in the following places:",
-        sprintf("- %s -- %s (%s)",
-                vapply(st, function(z) z$where, character(1)),
-                vapply(st, function(z) z$detail, character(1)),
-                vapply(st, function(z) z$source, character(1))))
+        sprintf("- %s -- %s (%s)", pluck(st, "where"), pluck(st, "detail"), pluck(st, "source")))
     } else {
       "No pairing, ordering, movement or expression in the model names a draw."
     },

@@ -41,7 +41,7 @@ new_abm_space <- function(type, dims, diagonals = NULL, torus = TRUE,
 #' abm_space(type = "continuous", dims = c(100, 100), torus = c(TRUE, FALSE))
 abm_space <- function(type = c("grid", "continuous"), dims, diagonals = NULL,
                       torus = TRUE, on = NULL, patches = NULL) {
-  type <- rlang::arg_match(type)
+  if (!is_choice(type, c("grid", "continuous"))) type <- rlang::arg_match(type)
   if (missing(dims) || is.null(dims) || !is.numeric(dims) ||
       !length(dims) %in% 1:2 || anyNA(dims) || !all(is.finite(dims)) ||
       any(dims <= 0)) {
@@ -51,6 +51,9 @@ abm_space <- function(type = c("grid", "continuous"), dims, diagonals = NULL,
       class = "tidyABM_bad_dims"
     )
   }
+  # the same space as last time, already checked
+  args <- list(type, dims, diagonals, torus, on, patches)
+  if (identical(args, .space_cache$last$args)) return(.space_cache$last$out)
   if (type == "grid") {
     if (!is.null(patches)) {
       abm_abort('{.arg patches} is only used when {.code type = "continuous"}.',
@@ -123,12 +126,14 @@ abm_space <- function(type = c("grid", "continuous"), dims, diagonals = NULL,
                 if (is.null(patches)) "" else paste(patches, collapse = "x"),
                 if (is.null(diagonals)) "" else diagonals,
                 paste(torus, collapse = ","), on %||% "", sep = "|")
-  hit <- .space_cache[[skey]]
-  if (!is.null(hit)) return(hit)
-  out <- new_abm_space(type, dims, diagonals = diagonals, torus = torus,
-                       on = on, patches = patches)
-  if (length(.space_cache) >= 64L) rm(list = ls(.space_cache), envir = .space_cache)
-  assign(skey, out, envir = .space_cache)
+  out <- .space_cache[[skey]]
+  if (is.null(out)) {
+    out <- new_abm_space(type, dims, diagonals = diagonals, torus = torus,
+                         on = on, patches = patches)
+    if (length(.space_cache) >= 64L) rm(list = ls(.space_cache), envir = .space_cache)
+    assign(skey, out, envir = .space_cache)
+  }
+  .space_cache$last <- list(args = args, out = out)
   out
 }
 
@@ -368,6 +373,29 @@ band_bound_key <- function(expr) {
     }
     if (op %in% c(">=", ">") && !is.null(col <- abs_col(rhs))) {
       return(list(band_col = col, radius_expr = lhs, strict = op == ">", rest = parts[-i]))
+    }
+  }
+  NULL
+}
+
+#' Extract a one-sided comparison of a column with the agent's own from `within`
+#'
+#' Returns `list(side_col, side_op, rest)`, the operator (1 `<`, 2 `<=`, 3 `>`,
+#' 4 `>=`) as in `<col> <op> own_<col>`, or `NULL`.
+#' @noRd
+side_key <- function(expr) {
+  ops <- c("<", "<=", ">", ">=")
+  parts <- and_conjuncts(expr)
+  for (i in seq_along(parts)) {
+    p <- parts[[i]]
+    if (!is.call(p) || length(p) != 3L || !is.symbol(p[[1]]) ||
+        !is.symbol(p[[2]]) || !is.symbol(p[[3]])) next
+    op <- match(as.character(p[[1]]), ops)
+    if (is.na(op)) next
+    a <- as.character(p[[2]]); b <- as.character(p[[3]])
+    if (b == paste0("own_", a)) return(list(side_col = a, side_op = op, rest = parts[-i]))
+    if (a == paste0("own_", b)) {
+      return(list(side_col = b, side_op = c(3L, 4L, 1L, 2L)[[op]], rest = parts[-i]))
     }
   }
   NULL

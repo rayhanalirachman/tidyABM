@@ -1103,6 +1103,7 @@ test_that("group 1 (sort, order, rev, head, tail, diff, prod, var, quantile, ...
                          y ~ p > quantile(p, c(.1, .5, .9))[2] + quantile(p)[5]),
     quantile_by = abm_rules(y ~ quantile(x, probs = 0.5, na.rm = TRUE), .by = p),
     quantile_unnamed = abm_global(g ~ quantile(p, 0.5, names = FALSE)),
+    quantile_names = abm_global(g ~ quantile(p, 0.5), t ~ median(x) + quantile(p, 0.1)), # R drops them
     log_base = abm_rules(x ~ log(p, 2) + log(p, base = 10) + log(base = 3, p) + log(b, exp(1))))
   for (nm in names(native)) expect_native_agree(m, abm_go(native[[nm]]), nm)
   # R's own errors, warnings and names, and what the native path does not take
@@ -1123,7 +1124,6 @@ test_that("group 1 (sort, order, rev, head, tail, diff, prod, var, quantile, ...
   r_path <- list(
     diff_overflow = abm_global(g ~ sum(diff(k), na.rm = TRUE)),
     max_empty = abm_global(g ~ max(y[is.na(y)], na.rm = TRUE)),
-    quantile_names = abm_global(g ~ quantile(p, 0.5)), # a named global in R
     quantile_type = abm_rules(x ~ quantile(p, 0.5, type = 6)),
     log_negative = abm_rules(x ~ log(x, 2)),
     strings = abm_global(g ~ length(sort(s)), t ~ length(order(s))),
@@ -1146,7 +1146,7 @@ test_that("group 1 (sort, order, rev, head, tail, diff, prod, var, quantile, ...
     ref <- run_error("r", m, go)
     for (e in c("rust", "auto")) expect_identical(run_error(e, m, go), ref, label = paste("sorted mark", e))
   }
-  for (e in list(quote(sort(x, method = "radix")), quote(order(p, x)), quote(head(x, 3, 4)),
+  for (e in list(quote(sort(x, method = "radix")), quote(head(x, 3, 4)),
                  quote(quantile(x, type = 6)), quote(prod(x, y)), quote(log(x, b = 2)),
                  quote(max(x, na = TRUE)), quote(sort(x, decreasing = d)),
                  quote(sort(x, na.last = TRUE)))) {

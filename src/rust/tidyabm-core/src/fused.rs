@@ -5,10 +5,13 @@
 //! is left to the tree evaluator, which is told so by [`Fallback`].
 
 use crate::calls::Fun;
-use crate::expr::{libm_into, libm_warns, pminmax_takes, Bin, Host, Konst, Libm, Node, Un, Vals};
-use crate::sample::NA_INT;
+use crate::expr::{
+    ext1, libm_in_place, libm_warns, Bin, Host, Konst, Libm, Node, Red, Sc, Un, Vals,
+};
+use crate::sample::{DrawTest, Gated, NA_INT};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::sync::OnceLock;
 
 /// Rows per chunk: eight registers of doubles fit the L1 cache.
 pub const CHUNK: usize = 1024;
@@ -48,7 +51,7 @@ impl Ty {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Src {
     /// a register (a virtual one while compiling)
     Reg(usize),
@@ -57,6 +60,8 @@ enum Src {
     Site(usize),
     /// a result buffer of an earlier rule
     Out(usize),
+    /// a row value an earlier phase kept
+    Spill(usize),
     KI(i32),
     KD(f64),
     KS(usize),
@@ -70,7 +75,18 @@ struct Opd {
     sc: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+impl Opd {
+    fn same(&self, o: &Opd) -> bool {
+        self.ty == o.ty
+            && match (self.src, o.src) {
+                // 0 and -0 are two constants
+                (Src::KD(a), Src::KD(b)) => a.to_bits() == b.to_bits(),
+                (a, b) => a == b,
+            }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum K {
     NegD,
     NegI,
@@ -81,6 +97,8 @@ enum K {
     IntArith(Bin),
     DivI,
     DblArith(Bin),
+    /// two of them: `(a . b) . c`, or `c . (a . b)` when not `true`
+    DblArith2(Bin, Bin, bool),
     CmpI(Bin),
     CmpD(Bin),
     CmpS(Bin),
@@ -102,7 +120,16 @@ enum K {
     Sel(usize),
     /// `case_when` over the bank with this many conditions and a default or not
     Case(usize, usize, bool),
+    /// base `if` among single values over the bank (declines an `NA` condition)
+    If(usize),
+    /// `min()`/`max()` of single values: want `max`, `na.rm`, whether doubles
+    Ext(bool, bool, bool),
+    /// a reduction of the first operand (at the rows of the second): `na.rm`, and the
+    /// first operand's type; one value, known once a phase has seen every row
+    Red(RedKind, bool, Ty),
     Store,
+    /// keep a row value for a later phase
+    Spill,
 }
 
 #[derive(Clone, Debug)]
@@ -129,10 +156,21 @@ enum OutSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct InSig(Ty, bool);
 
+/// A pass over all rows that ends in the reductions `reds`.
+#[derive(Debug)]
+struct Phase {
+    pro: Vec<Op>,
+    body: Vec<Op>,
+    reds: Vec<Op>,
+}
+
 /// A compiled set of rules over inputs of the types it was compiled for.
 #[derive(Debug)]
 pub struct FusedProg {
     sig: Vec<InSig>,
+    /// the passes before the last, each giving reductions the ones after it read
+    pre: Vec<Phase>,
+    nspills: [usize; 3],
     /// operations computing one value, run once
     pro: Vec<Op>,
     /// operations over each chunk
@@ -147,6 +185,29 @@ pub struct FusedProg {
     infallible: bool,
     cond: Option<CondSpec>,
     gate: Option<GateSpec>,
+    red: Option<RedSpec>,
+    in_place: OnceLock<InPlace>,
+    into_outs: OnceLock<Vec<(Op, bool)>>,
+}
+
+/// How the last pass writes its results into the columns ([`FusedProg::eval_into_cols`]).
+#[derive(Debug)]
+struct InPlace {
+    target_ins: Vec<Option<usize>>,
+    masked: bool,
+    /// for each operation: whether it runs at all
+    runs: Vec<bool>,
+    /// for each operation: the result it writes straight into its column
+    direct: Vec<Option<usize>>,
+    /// for each operation: the condition without which its value is not used
+    guard: Vec<Option<usize>>,
+    /// for each operation: the condition it computes
+    gives: Vec<Option<usize>>,
+    conds: Vec<Opd>,
+    /// for each result: the register it is in at the end of a chunk, if one
+    reg: Vec<Option<usize>>,
+    /// for each result `if_else(c, new, <its column>)`: `c`
+    out_guard: Vec<Option<usize>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -159,11 +220,123 @@ struct CondSpec {
 #[derive(Clone, Copy, Debug)]
 struct GateSpec {
     cond: Opd,
+    auto_true: Option<Opd>,
     thresh: Opd,
+    thresh_exp: bool,
     op: Bin,
     runif_left: bool,
     new: Opd,
     target: usize,
+}
+
+impl GateSpec {
+    /// [`Gated::decide`] on one chunk.
+    fn decide<'g>(
+        &self,
+        run: &Run<'_, '_>,
+        c0: usize,
+        len: usize,
+        draw: &mut impl FnMut(&mut [f64]),
+        gated: &'g mut Gated,
+    ) -> Option<(&'g [i32], &'g [u32])> {
+        let Vw::V(g) = run.v::<i32>(self.cond, c0, len) else {
+            return None;
+        };
+        let auto = self.auto_true.map(|a| match run.v::<i32>(a, c0, len) {
+            Vw::V(a) => Cow::Borrowed(a),
+            Vw::S(a) => Cow::Owned(vec![a; len]),
+        });
+        let (lt, gt) = (
+            matches!(self.op, Bin::Lt | Bin::Le),
+            matches!(self.op, Bin::Gt | Bin::Ge),
+        );
+        let test = DrawTest {
+            lt: if self.runif_left { lt } else { gt },
+            eq: matches!(self.op, Bin::Le | Bin::Ge),
+            gt: if self.runif_left { gt } else { lt },
+            exp: self.thresh_exp,
+        };
+        let thresh = run.v::<f64>(self.thresh, c0, len);
+        let thresh = match &thresh {
+            Vw::V(x) => x,
+            Vw::S(x) => std::slice::from_ref(x),
+        };
+        Some(gated.decide(g, auto.as_deref(), thresh, test, draw))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RedKind {
+    Sum,
+    Mean,
+    Any,
+    All,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RedSpec {
+    kind: RedKind,
+    na_rm: bool,
+    val: Opd,
+    mask: Option<Opd>,
+}
+
+/// What a reduction has seen so far.
+#[derive(Clone, Copy, Default)]
+struct Acc {
+    dbl: f64,
+    int: i64,
+    cnt: usize,
+    has_na: bool,
+    hit: bool,
+}
+
+/// Destination slice for direct in-place chunked writes (`eval_into_cols`).
+pub enum OutSlice<'a> {
+    Dbl(&'a mut [f64]),
+    Int(&'a mut [i32]),
+    Lgl(&'a mut [i32]),
+}
+
+impl OutSlice<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            OutSlice::Dbl(s) => s.len(),
+            OutSlice::Int(s) | OutSlice::Lgl(s) => s.len(),
+        }
+    }
+
+    #[inline]
+    fn ty(&self) -> Ty {
+        match self {
+            OutSlice::Dbl(_) => Ty::Dbl,
+            OutSlice::Int(_) => Ty::Int,
+            OutSlice::Lgl(_) => Ty::Lgl,
+        }
+    }
+
+    fn chunk(&mut self, c0: usize, len: usize) -> OutSlice<'_> {
+        match self {
+            OutSlice::Dbl(s) => OutSlice::Dbl(&mut s[c0..c0 + len]),
+            OutSlice::Int(s) => OutSlice::Int(&mut s[c0..c0 + len]),
+            OutSlice::Lgl(s) => OutSlice::Lgl(&mut s[c0..c0 + len]),
+        }
+    }
+
+    fn view(&self, c0: usize, len: usize) -> InChunk<'_> {
+        match self {
+            OutSlice::Dbl(s) => InChunk::Dbl(&s[c0..c0 + len]),
+            OutSlice::Int(s) | OutSlice::Lgl(s) => InChunk::Int(&s[c0..c0 + len]),
+        }
+    }
+}
+
+/// Read-only per-chunk override for an input column that aliases one of `dsts`.
+#[derive(Clone, Copy)]
+enum InChunk<'a> {
+    Dbl(&'a [f64]),
+    Int(&'a [i32]),
 }
 
 /// The rows a conditional update changes, and their new values.
@@ -201,10 +374,32 @@ struct Regs {
     s: Vec<Vec<usize>>,
 }
 
-/// Registers kept between runs.
+impl Regs {
+    fn ensure_chunks(&mut self, n: [usize; 3]) {
+        fn grow<T: Default + Clone>(v: &mut Vec<Vec<T>>, k: usize) {
+            while v.len() < k {
+                v.push(vec![T::default(); CHUNK]);
+            }
+        }
+        grow(&mut self.i, n[0]);
+        grow(&mut self.d, n[1]);
+        grow(&mut self.s, n[2]);
+    }
+}
+
+/// Registers and reusable buffers kept between runs.
 #[derive(Default)]
 pub struct FusedScratch {
     regs: Regs,
+    /// Per-chunk `runif` site buffers for zero-allocation fast-RNG chunk evaluation.
+    site_chunks: Vec<Vec<f64>>,
+    /// Per-chunk output staging buffers for multi-target in-place writes.
+    out_chunks: Regs,
+    /// Reusable full-length output buffers for chunked segment reductions (`eval_into_scratch`).
+    out_bufs: Regs,
+    gated: Option<Box<Gated>>,
+    /// Full-length row values kept from one phase to a later one.
+    spills: Regs,
 }
 
 #[derive(Clone, Copy)]
@@ -227,6 +422,7 @@ trait Lane: Copy + 'static {
     fn of<'v>(v: &'v Vals<'_>) -> &'v [Self];
     fn k(s: Src) -> Self;
     fn site(s: &[f64]) -> &[Self];
+    fn dst(d: OutSlice<'_>) -> &mut [Self];
     fn same(a: Self, b: Self) -> bool;
     /// `a` if `c`, else `b`, without a branch (a random condition mispredicts one in two).
     fn pick(c: bool, a: Self, b: Self) -> Self;
@@ -253,6 +449,12 @@ impl Lane for i32 {
     }
     fn site(_: &[f64]) -> &[i32] {
         unreachable!("sites are doubles")
+    }
+    fn dst(d: OutSlice<'_>) -> &mut [i32] {
+        match d {
+            OutSlice::Int(s) | OutSlice::Lgl(s) => s,
+            OutSlice::Dbl(_) => unreachable!("column types are checked against the results"),
+        }
     }
     fn same(a: i32, b: i32) -> bool {
         a == b
@@ -285,6 +487,12 @@ impl Lane for f64 {
     fn site(s: &[f64]) -> &[f64] {
         s
     }
+    fn dst(d: OutSlice<'_>) -> &mut [f64] {
+        match d {
+            OutSlice::Dbl(s) => s,
+            _ => unreachable!("column types are checked against the results"),
+        }
+    }
     fn same(a: f64, b: f64) -> bool {
         a.to_bits() == b.to_bits()
     }
@@ -316,6 +524,9 @@ impl Lane for usize {
     fn site(_: &[f64]) -> &[usize] {
         unreachable!("sites are doubles")
     }
+    fn dst(_: OutSlice<'_>) -> &mut [usize] {
+        unreachable!("strings are not written in place")
+    }
     fn same(a: usize, b: usize) -> bool {
         a == b
     }
@@ -327,7 +538,7 @@ impl Lane for usize {
 
 // Registers always hold CHUNK elements, so the loops below write a fixed-length slice
 // and vectorise.
-#[inline(always)]
+#[inline(never)]
 fn m1<A: Copy, O: Copy>(a: Vw<'_, A>, len: usize, o: &mut [O], mut f: impl FnMut(A) -> O) {
     let o = &mut o[..len];
     match a {
@@ -340,7 +551,7 @@ fn m1<A: Copy, O: Copy>(a: Vw<'_, A>, len: usize, o: &mut [O], mut f: impl FnMut
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn m2<A: Copy, B: Copy, O: Copy>(
     a: Vw<'_, A>,
     b: Vw<'_, B>,
@@ -369,6 +580,56 @@ fn m2<A: Copy, B: Copy, O: Copy>(
     }
 }
 
+/// `f(a, b, c)` per row, `a` and `b` not both one value.
+#[inline(never)]
+fn m3(
+    a: Vw<'_, f64>,
+    b: Vw<'_, f64>,
+    c: Vw<'_, f64>,
+    len: usize,
+    o: &mut [f64],
+    f: impl Fn(f64, f64, f64) -> f64,
+) {
+    let o = &mut o[..len];
+    match (a, b, c) {
+        (Vw::V(a), Vw::V(b), Vw::V(c)) => {
+            for (((d, &a), &b), &c) in o.iter_mut().zip(a).zip(b).zip(c) {
+                *d = f(a, b, c);
+            }
+        }
+        (Vw::V(a), Vw::V(b), Vw::S(c)) => {
+            for ((d, &a), &b) in o.iter_mut().zip(a).zip(b) {
+                *d = f(a, b, c);
+            }
+        }
+        (Vw::V(a), Vw::S(b), Vw::V(c)) => {
+            for ((d, &a), &c) in o.iter_mut().zip(a).zip(c) {
+                *d = f(a, b, c);
+            }
+        }
+        (Vw::V(a), Vw::S(b), Vw::S(c)) => {
+            for (d, &a) in o.iter_mut().zip(a) {
+                *d = f(a, b, c);
+            }
+        }
+        (Vw::S(a), Vw::V(b), Vw::V(c)) => {
+            for ((d, &b), &c) in o.iter_mut().zip(b).zip(c) {
+                *d = f(a, b, c);
+            }
+        }
+        (Vw::S(a), Vw::V(b), Vw::S(c)) => {
+            for (d, &b) in o.iter_mut().zip(b) {
+                *d = f(a, b, c);
+            }
+        }
+        (Vw::S(a), Vw::S(b), _) => {
+            for (i, d) in o.iter_mut().enumerate() {
+                *d = f(a, b, at(c, i));
+            }
+        }
+    }
+}
+
 /// `f(...f(f(a1, a2), a3)...)` per row, one argument after the other.
 #[inline(always)]
 fn fold<'a, T: Lane>(
@@ -378,10 +639,19 @@ fn fold<'a, T: Lane>(
     f: impl Fn(T, T) -> T,
 ) {
     let o = &mut o[..len];
-    match args.next() {
-        Some(Vw::V(s)) => o.copy_from_slice(s),
-        Some(Vw::S(x)) => o.fill(x),
-        None => unreachable!("pmin()/pmax() of nothing is not compiled"),
+    let two = match (args.next(), args.next()) {
+        (Some(p), Some(q)) => (p, q),
+        _ => unreachable!("pmin()/pmax() of one or none is not compiled"),
+    };
+    match two {
+        (Vw::S(p), Vw::S(q)) => o.fill(f(p, q)),
+        (Vw::S(p), Vw::V(t)) => o.iter_mut().zip(t).for_each(|(r, &q)| *r = f(p, q)),
+        (Vw::V(s), Vw::S(q)) => o.iter_mut().zip(s).for_each(|(r, &p)| *r = f(p, q)),
+        (Vw::V(s), Vw::V(t)) => {
+            for ((r, &p), &q) in o.iter_mut().zip(s).zip(t) {
+                *r = f(p, q);
+            }
+        }
     }
     for a in args {
         match a {
@@ -391,35 +661,81 @@ fn fold<'a, T: Lane>(
     }
 }
 
+/// Whether a condition (`TRUE`, `FALSE`, `NA`) is `NA` somewhere.
+fn has_na(c: &[i32]) -> bool {
+    c.iter().fold(0, |any, &c| any | c) < 0
+}
+
 /// `if_else()`'s pick per row.
-#[inline(always)]
 fn sel2<T: Lane>(c: Vw<'_, i32>, t: Vw<'_, T>, f: Vw<'_, T>, na: T, len: usize, o: &mut [T]) {
-    let sel = |ci: i32, tv: T, fv: T| T::pick(ci == NA_INT, na, T::pick(ci != 0, tv, fv));
+    let pick = |ci: i32, tv: T, fv: T| T::pick(ci != 0, tv, fv);
     let o = &mut o[..len];
-    match (c, t, f) {
-        (Vw::V(c), Vw::V(t), Vw::V(f)) => {
+    match c {
+        Vw::V(c) if !has_na(c) => sel_by(c, t, f, o, pick),
+        Vw::V(c) => sel_by(c, t, f, o, |ci, tv, fv| {
+            T::pick(ci == NA_INT, na, pick(ci, tv, fv))
+        }),
+        // a scalar condition: all three are one value (checked by the compiler)
+        Vw::S(c) => o.fill(T::pick(c == NA_INT, na, pick(c, at(t, 0), at(f, 0)))),
+    }
+}
+
+#[inline(never)]
+fn sel_by<T: Lane>(
+    c: &[i32],
+    t: Vw<'_, T>,
+    f: Vw<'_, T>,
+    o: &mut [T],
+    sel: impl Fn(i32, T, T) -> T,
+) {
+    match (t, f) {
+        (Vw::V(t), Vw::V(f)) => {
             for (((d, &c), &t), &f) in o.iter_mut().zip(c).zip(t).zip(f) {
                 *d = sel(c, t, f);
             }
         }
-        (Vw::V(c), Vw::V(t), Vw::S(f)) => {
+        (Vw::V(t), Vw::S(f)) => {
             for ((d, &c), &t) in o.iter_mut().zip(c).zip(t) {
                 *d = sel(c, t, f);
             }
         }
-        (Vw::V(c), Vw::S(t), Vw::V(f)) => {
+        (Vw::S(t), Vw::V(f)) => {
             for ((d, &c), &f) in o.iter_mut().zip(c).zip(f) {
                 *d = sel(c, t, f);
             }
         }
-        (Vw::V(c), Vw::S(t), Vw::S(f)) => {
+        (Vw::S(t), Vw::S(f)) => {
             for (d, &c) in o.iter_mut().zip(c) {
                 *d = sel(c, t, f);
             }
         }
-        // a scalar condition: all three are one value (checked by the compiler)
-        (Vw::S(c), Vw::S(t), Vw::S(f)) => o.fill(sel(c, t, f)),
-        _ => unreachable!("a scalar condition selects among scalars"),
+    }
+}
+
+/// [`sel2`] where the value for `FALSE` is the one in place.
+fn sel_into<T: Lane>(c: &[i32], t: Vw<'_, T>, na: T, o: &mut [T]) {
+    #[inline(never)]
+    fn by<T: Lane>(c: &[i32], t: Vw<'_, T>, o: &mut [T], sel: impl Fn(i32, T, T) -> T) {
+        match t {
+            Vw::V(t) => {
+                for ((d, &c), &t) in o.iter_mut().zip(c).zip(t) {
+                    *d = sel(c, t, *d);
+                }
+            }
+            Vw::S(t) => {
+                for (d, &c) in o.iter_mut().zip(c) {
+                    *d = sel(c, t, *d);
+                }
+            }
+        }
+    }
+    let pick = |ci: i32, tv: T, fv: T| T::pick(ci != 0, tv, fv);
+    if has_na(c) {
+        by(c, t, o, |ci, tv, fv| {
+            T::pick(ci == NA_INT, na, pick(ci, tv, fv))
+        });
+    } else {
+        by(c, t, o, pick);
     }
 }
 
@@ -428,46 +744,22 @@ macro_rules! cmp_dispatch {
         let isna = $isna;
         match $op {
             Bin::Lt => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) {
-                    NA_INT
-                } else {
-                    (p < q) as i32
-                }
+                i32::pick(isna(p) | isna(q), NA_INT, i32::from(p < q))
             }),
             Bin::Gt => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) {
-                    NA_INT
-                } else {
-                    (p > q) as i32
-                }
+                i32::pick(isna(p) | isna(q), NA_INT, i32::from(p > q))
             }),
             Bin::Le => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) {
-                    NA_INT
-                } else {
-                    (p <= q) as i32
-                }
+                i32::pick(isna(p) | isna(q), NA_INT, i32::from(p <= q))
             }),
             Bin::Ge => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) {
-                    NA_INT
-                } else {
-                    (p >= q) as i32
-                }
+                i32::pick(isna(p) | isna(q), NA_INT, i32::from(p >= q))
             }),
             Bin::Eq => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) {
-                    NA_INT
-                } else {
-                    (p == q) as i32
-                }
+                i32::pick(isna(p) | isna(q), NA_INT, i32::from(p == q))
             }),
             _ => m2($a, $b, $len, $o, |p, q| {
-                if isna(p) || isna(q) {
-                    NA_INT
-                } else {
-                    (p != q) as i32
-                }
+                i32::pick(isna(p) | isna(q), NA_INT, i32::from(p != q))
             }),
         }
     }};
@@ -488,6 +780,8 @@ struct Cx {
     nouts: [usize; 3],
     na_real: f64,
     na_str: usize,
+    /// whether reductions (and base `if`, `min()`, `max()` of single values) compile
+    reds: bool,
 }
 
 /// The common type of branch values `if_else()`/`case_when()` select among. A bare
@@ -515,7 +809,16 @@ impl Cx {
         r
     }
 
+    /// The value of operation `k` on `s`, worked out once however often it is asked for.
     fn emit(&mut self, k: K, s: Vec<Opd>, ty: Ty, sc: bool) -> Opd {
+        let same = |a: &[Opd]| a.len() == s.len() && a.iter().zip(&s).all(|(a, b)| a.same(b));
+        if let Some(o) = self.ops.iter().find(|o| o.k == k && same(&o.s)) {
+            return Opd {
+                src: Src::Reg(o.d),
+                ty,
+                sc,
+            };
+        }
         let d = self.reg(ty);
         self.ops.push(Op { k, s, d, sc });
         Opd {
@@ -583,8 +886,111 @@ impl Cx {
         Some(self.emit(k, vec![a, b], Ty::Lgl, a.sc && b.sc))
     }
 
+    /// The operands and type of a reduction of row values.
+    fn red(&mut self, node: &Node) -> Option<RedSpec> {
+        let (kind, na_rm, inner) = match node {
+            Node::Reduce(Red::Sum, x) => (RedKind::Sum, false, x.as_ref()),
+            Node::Reduce(Red::Mean, x) => (RedKind::Mean, false, x.as_ref()),
+            Node::ReduceNaRm(Red::Sum, x) => (RedKind::Sum, true, x.as_ref()),
+            Node::ReduceNaRm(Red::Mean, x) => (RedKind::Mean, true, x.as_ref()),
+            Node::AnyAll(any, narm, x) => (
+                if *any { RedKind::Any } else { RedKind::All },
+                *narm,
+                x.as_ref(),
+            ),
+            _ => return None,
+        };
+        let (val, mask) = match inner {
+            Node::Index(v, m) => {
+                let vo = self.node(v)?;
+                let mo = self.node(m)?;
+                if mo.ty != Ty::Lgl || mo.sc {
+                    return None;
+                }
+                (vo, Some(mo))
+            }
+            other => (self.node(other)?, None),
+        };
+        // one value is reduced as one value, not once per row
+        if val.sc || val.ty == Ty::Str {
+            return None;
+        }
+        // Check platform precision / exactness constraints:
+        // - Any/All require logical input.
+        // - Mean on double needs two-pass residual correction, so keep Mean for Int/Lgl.
+        // - Sum on double is exact in f64 on aarch64/windows (where long double == double);
+        //   on x86_64 Unix, defer double sum to the C long-double helper.
+        match kind {
+            RedKind::Any | RedKind::All => {
+                if val.ty != Ty::Lgl {
+                    return None;
+                }
+            }
+            RedKind::Mean => {
+                if !val.ty.int_like() {
+                    return None;
+                }
+            }
+            RedKind::Sum =>
+            {
+                #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+                if val.ty == Ty::Dbl {
+                    return None;
+                }
+            }
+        }
+        Some(RedSpec {
+            kind,
+            na_rm,
+            val,
+            mask,
+        })
+    }
+
     fn node(&mut self, node: &Node) -> Option<Opd> {
         match node {
+            Node::Reduce(..) | Node::ReduceNaRm(..) | Node::AnyAll(..) if self.reds => {
+                let r = self.red(node)?;
+                let ty = match (r.kind, r.val.ty) {
+                    (RedKind::Any | RedKind::All, _) => Ty::Lgl,
+                    (RedKind::Sum, Ty::Int | Ty::Lgl) => Ty::Int,
+                    _ => Ty::Dbl,
+                };
+                let s = std::iter::once(r.val).chain(r.mask).collect();
+                Some(self.emit(K::Red(r.kind, r.na_rm, r.val.ty), s, ty, true))
+            }
+            // both branches are computed: they are single values, and neither draws nor
+            // binds a local
+            Node::If(c, t, Some(f))
+                if self.reds
+                    && !node.any_node(&mut |x| matches!(x, Node::Runif | Node::Let(..))) =>
+            {
+                let c = self.node(c)?;
+                let t = self.node(t)?;
+                let f = self.node(f)?;
+                if !(c.sc && t.sc && f.sc && c.ty.int_like() && t.ty == f.ty) {
+                    return None;
+                }
+                Some(self.emit(K::If(t.ty.bank()), vec![c, t, f], t.ty, true))
+            }
+            Node::Extreme(max, na_rm, args) if self.reds && (1..=8).contains(&args.len()) => {
+                let mut s = Vec::with_capacity(args.len());
+                for a in args {
+                    s.push(self.node(a)?);
+                }
+                if s.iter().any(|a| !a.sc || a.ty == Ty::Str) {
+                    return None;
+                }
+                let dbl = s.iter().any(|a| a.ty == Ty::Dbl);
+                if dbl {
+                    s = s
+                        .into_iter()
+                        .map(|a| self.as_dbl(a))
+                        .collect::<Option<_>>()?;
+                }
+                let ty = if dbl { Ty::Dbl } else { Ty::Int };
+                Some(self.emit(K::Ext(*max, *na_rm, dbl), s, ty, true))
+            }
             Node::Cse(slot, last, inner) => {
                 if *slot >= self.cse.len() {
                     self.cse.resize(*slot + 1, None);
@@ -803,7 +1209,12 @@ impl Cx {
         Some(self.emit(K::Sel(to.bank()), vec![c, t, f], to, c.sc && t.sc && f.sc))
     }
 
-    fn case_when(&mut self, conds: Vec<Opd>, vals: Vec<Opd>, def: Option<Opd>) -> Option<Opd> {
+    fn case_when(
+        &mut self,
+        mut conds: Vec<Opd>,
+        mut vals: Vec<Opd>,
+        mut def: Option<Opd>,
+    ) -> Option<Opd> {
         if conds.is_empty() || conds.iter().any(|c| c.ty != Ty::Lgl) {
             return None;
         }
@@ -812,6 +1223,11 @@ impl Cx {
         // needs a scalar default too
         if (c_sc && !v_sc) || (c_sc && def.is_some_and(|d| !d.sc)) {
             return None;
+        }
+        // a last `TRUE ~ value` is the default
+        if def.is_none() && conds.len() > 1 && matches!(conds.last()?.src, Src::KI(1)) {
+            conds.pop();
+            def = vals.pop();
         }
         let mut all = vals.clone();
         all.extend(def);
@@ -860,7 +1276,7 @@ fn allocate(pro: &mut [Op], body: &mut [Op], nv: [usize; 3], keep: &mut [Opd]) -
                 last[s.ty.bank()][r] = i;
             }
         }
-        if op.k_writes_reg() {
+        if op.k_writes_reg() && !op.sc {
             def[result_bank(op)][op.d] = i;
         }
     }
@@ -871,7 +1287,7 @@ fn allocate(pro: &mut [Op], body: &mut [Op], nv: [usize; 3], keep: &mut [Opd]) -
     }
     let mut free: [Vec<usize>; 3] = [vec![], vec![], vec![]];
     for (i, op) in body.iter().enumerate() {
-        if op.k_writes_reg() {
+        if op.k_writes_reg() && !op.sc {
             let b = result_bank(op);
             let p = free[b].pop().unwrap_or_else(|| {
                 total[b] += 1;
@@ -889,7 +1305,7 @@ fn allocate(pro: &mut [Op], body: &mut [Op], nv: [usize; 3], keep: &mut [Opd]) -
                 }
             }
         }
-        if op.k_writes_reg() {
+        if op.k_writes_reg() && !op.sc {
             let (b, d) = (result_bank(op), op.d);
             // a result nobody reads
             if last[b][d] <= def[b][d] {
@@ -912,9 +1328,122 @@ fn allocate(pro: &mut [Op], body: &mut [Op], nv: [usize; 3], keep: &mut [Opd]) -
     total
 }
 
+/// An arithmetic operation whose value only another one in `body` reads becomes part of
+/// that one (each register is still written once).
+fn join_arith(body: &mut Vec<Op>, reds: &[Op], kept: &[Opd]) {
+    let mut j = 0;
+    while j < body.len() {
+        let hit = [0, 1].into_iter().find_map(|side| {
+            let (K::DblArith(k2), Src::Reg(r), false) =
+                (body[j].k, body[j].s.get(side)?.src, body[j].sc)
+            else {
+                return None;
+            };
+            let is_r = |o: &&Opd| o.ty == Ty::Dbl && matches!(o.src, Src::Reg(q) if q == r);
+            let i = body[..j]
+                .iter()
+                .position(|o| o.k_writes_reg() && result_bank(o) == 1 && o.d == r)?;
+            let K::DblArith(k1) = body[i].k else {
+                return None;
+            };
+            let read = body.iter().chain(reds).flat_map(|o| &o.s).chain(kept);
+            (read.filter(is_r).count() == 1).then_some((i, side, K::DblArith2(k1, k2, side == 0)))
+        });
+        let Some((i, side, k)) = hit else {
+            j += 1;
+            continue;
+        };
+        let c = body[j].s[1 - side];
+        body[j].k = k;
+        body[j].s = vec![body[i].s[0], body[i].s[1], c];
+        body.remove(i);
+    }
+}
+
+/// The operations in passes: those reading a reduction come after the pass over all rows
+/// that computes it; row values a later pass reads are kept (`K::Spill`).
+fn phases(ops: Vec<Op>, nv: [usize; 3]) -> (Vec<Phase>, [usize; 3]) {
+    let mut nspills = [0; 3];
+    // the first pass each register and each operation can be in
+    let mut reg = nv.map(|k| vec![0usize; k]);
+    let mut out: [Vec<usize>; 3] = Default::default();
+    let mut at = Vec::with_capacity(ops.len());
+    for op in &ops {
+        let l = op.s.iter().map(|o| match o.src {
+            Src::Reg(r) => reg[o.ty.bank()][r],
+            Src::Out(i) => out[o.ty.bank()][i],
+            _ => 0,
+        });
+        let l = l.max().unwrap_or(0);
+        let b = result_bank(op);
+        match op.k {
+            K::Red(..) => reg[b][op.d] = l + 1,
+            K::Store => {
+                out[b].resize(out[b].len().max(op.d + 1), 0);
+                out[b][op.d] = l;
+            }
+            _ => reg[b][op.d] = l,
+        }
+        at.push(l);
+    }
+    // each in the pass of its first reader
+    let mut need = nv.map(|k| vec![usize::MAX; k]);
+    for (op, l) in ops.iter().zip(&mut at).rev() {
+        if !matches!(op.k, K::Red(..) | K::Store) {
+            let first = need[result_bank(op)][op.d];
+            if first != usize::MAX {
+                *l = first;
+            }
+            reg[result_bank(op)][op.d] = *l;
+        }
+        for o in &op.s {
+            if let Src::Reg(r) = o.src {
+                let q = &mut need[o.ty.bank()][r];
+                *q = (*q).min(*l);
+            }
+        }
+    }
+    let np = at.iter().max().map_or(0, |l| l + 1);
+    let mut ph: Vec<Phase> = (0..np)
+        .map(|_| Phase {
+            pro: Vec::new(),
+            body: Vec::new(),
+            reds: Vec::new(),
+        })
+        .collect();
+    let mut kept = nv.map(|k| vec![None; k]);
+    for (mut op, l) in ops.into_iter().zip(at) {
+        for o in &mut op.s {
+            let (Src::Reg(r), false) = (o.src, o.sc) else {
+                continue;
+            };
+            let b = o.ty.bank();
+            if reg[b][r] < l {
+                let k = *kept[b][r].get_or_insert_with(|| {
+                    ph[reg[b][r]].body.push(Op {
+                        k: K::Spill,
+                        s: vec![*o],
+                        d: nspills[b],
+                        sc: false,
+                    });
+                    nspills[b] += 1;
+                    nspills[b] - 1
+                });
+                o.src = Src::Spill(k);
+            }
+        }
+        match op.k {
+            K::Red(..) => ph[l].reds.push(op),
+            _ if op.sc => ph[l].pro.push(op),
+            _ => ph[l].body.push(op),
+        }
+    }
+    (ph, nspills)
+}
+
 impl Op {
     fn k_writes_reg(&self) -> bool {
-        !matches!(self.k, K::Store)
+        !matches!(self.k, K::Store | K::Spill)
     }
 }
 
@@ -924,6 +1453,7 @@ fn result_bank(op: &Op) -> usize {
         K::NegD
         | K::DivI
         | K::DblArith(_)
+        | K::DblArith2(..)
         | K::I2D
         | K::Libm(_)
         | K::AbsD
@@ -931,7 +1461,11 @@ fn result_bank(op: &Op) -> usize {
         | K::Pow2D
         | K::Pow2I
         | K::PMinMaxD(_) => 1,
-        K::Sel(b) | K::Case(b, ..) => b,
+        K::Sel(b) | K::Case(b, ..) | K::If(b) => b,
+        K::Ext(_, _, dbl) => usize::from(dbl),
+        K::Red(RedKind::Sum, _, ty) => ty.bank(),
+        K::Red(RedKind::Mean, ..) => 1,
+        K::Red(..) => 0,
         K::NegI
         | K::NotL
         | K::AndL
@@ -947,7 +1481,7 @@ fn result_bank(op: &Op) -> usize {
         | K::D2I
         | K::AbsI
         | K::PMinMaxI(_) => 0,
-        K::Store => op.s[0].ty.bank(),
+        K::Store | K::Spill => op.s[0].ty.bank(),
     }
 }
 
@@ -995,20 +1529,78 @@ impl FusedProg {
             nouts: [0; 3],
             na_real: h.na_real(),
             na_str: h.na_str(),
+            reds: false,
         }
     }
 
     fn finish(
-        cx: Cx,
+        mut cx: Cx,
         mut outs: Vec<OutSpec>,
         cond: Option<CondSpec>,
         gate: Option<GateSpec>,
+        red: Option<RedSpec>,
         h: &dyn Host,
     ) -> Self {
-        let (mut pro, mut body): (Vec<Op>, Vec<Op>) = cx.ops.into_iter().partition(|o| o.sc);
+        let (mut ph, nspills) = phases(std::mem::take(&mut cx.ops), cx.nv);
+        for p in &mut ph {
+            // several double sums are added up side by side, so a masked one becomes the
+            // sum of its values and zeros
+            let side = |o: &&mut Op| matches!(o.k, K::Red(RedKind::Sum, false, Ty::Dbl));
+            if p.reds.iter_mut().filter(side).count() > 1 {
+                for o in p.reds.iter_mut().filter(side).filter(|o| o.s.len() == 2) {
+                    let zero = Opd {
+                        src: Src::KD(0.0),
+                        ty: Ty::Dbl,
+                        sc: true,
+                    };
+                    let d = cx.nv[1];
+                    cx.nv[1] += 1;
+                    p.body.push(Op {
+                        k: K::Sel(1),
+                        s: vec![o.s[1], o.s[0], zero],
+                        d,
+                        sc: false,
+                    });
+                    o.s = vec![Opd {
+                        src: Src::Reg(d),
+                        ty: Ty::Dbl,
+                        sc: false,
+                    }];
+                }
+            }
+        }
+        let mut kept: Vec<Opd> = cond.iter().flat_map(|c| [c.cond, c.new]).collect();
+        kept.extend(gate.iter().flat_map(|g| [g.thresh, g.new]));
+        kept.extend(red.iter().map(|r| r.val));
+        for p in &mut ph {
+            join_arith(&mut p.body, &p.reds, &kept);
+        }
+        let sizes: Vec<[usize; 3]> = (ph.iter())
+            .map(|p| [p.pro.len(), p.body.len(), p.reds.len()])
+            .collect();
+        let (mut pro, mut body) = (Vec::new(), Vec::new());
+        for p in ph {
+            pro.extend(p.pro);
+            body.extend(p.body);
+            body.extend(p.reds);
+        }
         let mut keep: Vec<Opd> = cond.iter().flat_map(|c| [c.cond, c.new]).collect();
         let n_cond = keep.len();
-        keep.extend(gate.iter().flat_map(|g| [g.cond, g.thresh, g.new]));
+        if let Some(g) = gate {
+            keep.push(g.cond);
+            keep.push(g.thresh);
+            keep.push(g.new);
+            if let Some(a) = g.auto_true {
+                keep.push(a);
+            }
+        }
+        let n_gate = keep.len();
+        if let Some(r) = red {
+            keep.push(r.val);
+            if let Some(m) = r.mask {
+                keep.push(m);
+            }
+        }
         let n_head = keep.len();
         keep.extend(outs.iter().filter_map(|o| match o {
             OutSpec::One(v) => Some(*v),
@@ -1023,10 +1615,18 @@ impl FusedProg {
         let gate = gate.map(|g| GateSpec {
             cond: keep[n_cond],
             thresh: keep[n_cond + 1],
+            new: keep[n_cond + 2],
+            auto_true: g.auto_true.map(|_| keep[n_cond + 3]),
+            thresh_exp: g.thresh_exp,
             op: g.op,
             runif_left: g.runif_left,
-            new: keep[n_cond + 2],
             target: g.target,
+        });
+        let red = red.map(|r| RedSpec {
+            kind: r.kind,
+            na_rm: r.na_rm,
+            val: keep[n_gate],
+            mask: r.mask.map(|_| keep[n_gate + 1]),
         });
         let mut renamed = keep.into_iter().skip(n_head);
         for o in &mut outs {
@@ -1036,7 +1636,10 @@ impl FusedProg {
         }
         let na_str = h.na_str();
         let op_infallible = |op: &Op| match op.k {
-            K::IntArith(_) | K::D2I | K::Libm(_) => false,
+            K::IntArith(_) | K::D2I => false,
+            K::If(_) | K::Ext(..) => false,
+            K::Red(kind, _, ty) => kind != RedKind::Sum || ty == Ty::Dbl,
+            K::Libm(f) => !crate::expr::libm_can_warn(f),
             K::CmpS(_) => {
                 // infallible when one operand is a known ASCII non-NA string constant
                 op.s.iter()
@@ -1045,8 +1648,20 @@ impl FusedProg {
             _ => true,
         };
         let infallible = pro.iter().all(op_infallible) && body.iter().all(op_infallible);
+        // the last pass has no reductions unless nothing follows them
+        let mut pre = Vec::new();
+        for [p, b, r] in sizes {
+            if r > 0 {
+                let rest = (pro.split_off(p), body.split_off(b + r));
+                let reds = body.split_off(b);
+                pre.push(Phase { pro, body, reds });
+                (pro, body) = rest;
+            }
+        }
         FusedProg {
             sig: cx.sig,
+            pre,
+            nspills,
             pro,
             body,
             nregs,
@@ -1059,6 +1674,9 @@ impl FusedProg {
             infallible,
             cond,
             gate,
+            red,
+            in_place: OnceLock::new(),
+            into_outs: OnceLock::new(),
         }
     }
 
@@ -1071,6 +1689,7 @@ impl FusedProg {
         h: &dyn Host,
     ) -> Option<Self> {
         let mut cx = Self::cx(ins, h);
+        cx.reds = true;
         let mut outs = Vec::with_capacity(rules.len());
         for (r, rule) in rules.iter().enumerate() {
             cx.locals.clear();
@@ -1106,7 +1725,7 @@ impl FusedProg {
                 };
             }
         }
-        Some(Self::finish(cx, outs, None, None, h))
+        Some(Self::finish(cx, outs, None, None, None, h))
     }
 
     /// Compile `if_else(c, new, <input target>)` as a conditional update of the
@@ -1140,55 +1759,123 @@ impl FusedProg {
             new,
             target,
         };
-        Some(Self::finish(cx, Vec::new(), Some(spec), None, h))
+        Some(Self::finish(cx, Vec::new(), Some(spec), None, None, h))
     }
 
-    /// Compile `if_else(gate & (runif(n()) <op> p), new, <input target>)` so that under
-    /// the fast generator, `runif` is drawn only for rows where `gate` is not `FALSE`.
+    /// Compile `if_else(gate & (runif(n()) <op> p), new, <input target>)` or
+    /// `if_else(gate & (auto_true | (runif(n()) <op> p)), new, <input target>)`
+    /// (including `Node::Block` with `Let` bindings, e.g. Ising Metropolis) so that
+    /// under the fast generator, `runif` (and a trailing `exp(...)` on `p`) runs only
+    /// for rows where `gate` is not `FALSE` and `auto_true` is not `TRUE`.
     pub fn compile_cond_gated(
         rule: &Node,
         target: usize,
         ins: &[Vals<'_>],
         h: &dyn Host,
     ) -> Option<Self> {
-        let Node::IfElse(c, t, f) = rule else {
-            return None;
-        };
-        if !matches!(&**f, Node::Input(k) if *k == target) {
-            return None;
-        }
-        let (gate_node, op, runif_left, thresh_node) = extract_runif_gate(c)?;
         let mut cx = Self::cx(ins, h);
         let old = *cx.cur.get(target)?;
         if old.sc {
             return None;
         }
+        let (init_lets, tail) = match rule {
+            Node::Block(stmts) => {
+                let (last, init) = stmts.split_last()?;
+                (init, last)
+            }
+            other => (&[][..], other),
+        };
+        // Inline `Let` bindings that contain `Node::Runif` into `tail`; compile pure
+        // `Let` bindings (like `Ediff <- 2 * spin * nbr`) once into `cx.locals`.
+        let mut runif_lets: Vec<(usize, Node)> = Vec::new();
+        for stmt in init_lets {
+            let Node::Let(slot, rhs) = stmt else {
+                return None;
+            };
+            let rhs_sub = subst_locals(rhs, &runif_lets);
+            if node_has_runif(&rhs_sub) {
+                runif_lets.push((*slot, rhs_sub));
+            } else {
+                let v = cx.node(&rhs_sub)?;
+                if cx.locals.len() <= *slot {
+                    cx.locals.resize(*slot + 1, None);
+                }
+                cx.locals[*slot] = Some(v);
+            }
+        }
+        let tail_sub = if runif_lets.is_empty() {
+            tail.clone()
+        } else {
+            subst_locals(tail, &runif_lets)
+        };
+        let Node::IfElse(c, t, f) = tail_sub else {
+            return None;
+        };
+        if !matches!(*f, Node::Input(k) if k == target) {
+            return None;
+        }
+        let (gate_node, auto_node, op, runif_left, thresh_node) = extract_runif_gate(&c)?;
         let cond = cx.node(&gate_node)?;
-        let thresh = cx.node(&thresh_node)?;
+        let auto_true = match auto_node {
+            Some(ref an) => {
+                let a = cx.node(an)?;
+                if a.ty != Ty::Lgl {
+                    return None;
+                }
+                Some(a)
+            }
+            None => None,
+        };
+        let (thresh_exp, thresh_inner) = match thresh_node {
+            Node::Libm(Libm::Exp, inner) => (true, *inner),
+            other => (false, other),
+        };
+        let thresh = cx.node(&thresh_inner)?;
         let thresh = cx.as_dbl(thresh)?;
-        let t = cx.node(t)?;
+        let t = cx.node(&t)?;
         if cx.sites != 0 || cond.ty != Ty::Lgl || cond.sc || merge(&[t, old])? != old.ty {
             return None;
         }
         let new = cx.cast_to(t, old.ty)?;
         let spec = GateSpec {
             cond,
+            auto_true,
             thresh,
+            thresh_exp,
             op,
             runif_left,
             new,
             target,
         };
-        Some(Self::finish(cx, Vec::new(), None, Some(spec), h))
+        Some(Self::finish(cx, Vec::new(), None, Some(spec), None, h))
     }
 
-    /// Whether this program has a single double buffer output and cannot decline
-    /// mid-evaluation, so it can write directly into a private R `REALSXP` column.
-    pub fn can_write_dbl_in_place(&self) -> bool {
+    /// Compile a single scalar reduction (`sum`/`mean`/`any`/`all`, optionally with
+    /// logical subsetting `x[cond]`) for zero-allocation chunked evaluation.
+    pub fn compile_reduce(node: &Node, ins: &[Vals<'_>], h: &dyn Host) -> Option<Self> {
+        let mut cx = Self::cx(ins, h);
+        let spec = cx.red(node)?;
+        if cx.sites != 0 {
+            return None;
+        }
+        Some(Self::finish(cx, Vec::new(), None, None, Some(spec), h))
+    }
+
+    /// Whether every rule output is non-string (`Dbl`/`Int`/`Lgl`), infallible, and
+    /// independent of earlier `Src::Out` buffers (so all targets can be written in place
+    /// chunk by chunk via [`FusedProg::eval_into_cols`]).
+    pub fn can_write_cols_in_place(&self) -> bool {
         self.infallible
-            && self.outs.len() == 1
-            && matches!(self.outs[0], OutSpec::Buf(Ty::Dbl, 0))
-            && matches!(self.body.last(), Some(Op { k: K::Store, .. }))
+            && !self.outs.is_empty()
+            && self.outs.iter().all(|o| match o {
+                OutSpec::Buf(ty, _) => *ty != Ty::Str,
+                OutSpec::One(opd) => opd.ty != Ty::Str,
+                OutSpec::Pass(k) => self.sig.get(*k).is_some_and(|s| s.0 != Ty::Str),
+            })
+            && !self
+                .body
+                .iter()
+                .any(|op| op.s.iter().any(|o| matches!(o.src, Src::Out(_))))
     }
 
     /// Does `ins` have the signature this program was compiled for?
@@ -1203,7 +1890,8 @@ impl FusedProg {
     /// Does the program read input `k`?
     pub fn reads(&self, k: usize) -> bool {
         let of = |o: &Opd| matches!(o.src, Src::In(j) if j == k);
-        let mut ops = self.pro.iter().chain(&self.body);
+        let pre = (self.pre.iter()).flat_map(|p| p.pro.iter().chain(&p.body).chain(&p.reds));
+        let mut ops = pre.chain(&self.pro).chain(&self.body);
         ops.any(|o| o.s.iter().any(of))
             || self.outs.iter().any(|o| match o {
                 OutSpec::Pass(j) => *j == k,
@@ -1219,14 +1907,15 @@ impl FusedProg {
 
     /// Elementwise operations per row; a lone one gains nothing from fusing.
     pub fn row_ops(&self) -> usize {
-        self.body
-            .iter()
-            .filter(|o| !matches!(o.k, K::Store))
-            .count()
-    }
-
-    pub fn is_cond(&self) -> bool {
-        self.cond.is_some()
+        (self.pre.iter())
+            .flat_map(|p| p.body.iter().chain(&p.reds))
+            .chain(&self.body)
+            .map(|o| match o.k {
+                K::Store | K::Spill => 0,
+                K::DblArith2(..) => 2,
+                _ => 1,
+            })
+            .sum()
     }
 }
 
@@ -1236,12 +1925,20 @@ impl FusedProg {
 
 struct Run<'a, 'v> {
     ins: &'a [Vals<'v>],
-    /// Optional per-chunk override for one double input (`target_in`) when writing
-    /// directly into the same column buffer without aliasing `&[f64]` and `&mut [f64]`.
-    target_in: Option<(usize, &'a [f64])>,
+    /// Optional per-chunk overrides for multiple input columns aliasing `dsts` in `eval_into_cols`.
+    target_ins: &'a [(usize, InChunk<'a>)],
     sites: &'a [Vec<f64>],
+    /// When `Some`, `Src::Site(k)` reads `&site_chunks[k][..len]` (chunk-local fast RNG).
+    site_chunks: Option<&'a [Vec<f64>]>,
+    /// When `true`, `K::Store` writes `outs[d][..len]`, not the chunk's own rows.
+    store_chunk: bool,
     regs: Regs,
     outs: Regs,
+    spills: Regs,
+    /// where the next operation writes, if not into its register
+    direct: Option<OutSlice<'a>>,
+    /// the next operation writes into its result buffer, from this row on
+    into_out: Option<usize>,
     h: &'a dyn Host,
     na_real: f64,
     na_str: usize,
@@ -1255,9 +1952,25 @@ impl<'a, 'v> Run<'a, 'v> {
         match o.src {
             Src::KI(_) | Src::KD(_) | Src::KS(_) => Vw::S(T::k(o.src)),
             Src::In(k) => {
-                if let Some((tk, ts)) = self.target_in {
-                    if tk == k {
-                        return Vw::V(T::site(ts));
+                if !self.target_ins.is_empty() {
+                    for &(tk, ic) in self.target_ins {
+                        if tk == k {
+                            return match ic {
+                                InChunk::Dbl(s) => Vw::V(T::site(s)),
+                                InChunk::Int(s) => {
+                                    // SAFETY: `InChunk::Int` is only paired with `Ty::Int`/`Ty::Lgl`
+                                    // slots, for which `T` is `i32`.
+                                    debug_assert_eq!(
+                                        std::any::TypeId::of::<T>(),
+                                        std::any::TypeId::of::<i32>()
+                                    );
+                                    let sl = unsafe {
+                                        std::slice::from_raw_parts(s.as_ptr() as *const T, s.len())
+                                    };
+                                    Vw::V(sl)
+                                }
+                            };
+                        }
                     }
                 }
                 let s = T::of(&self.ins[k]);
@@ -1267,7 +1980,10 @@ impl<'a, 'v> Run<'a, 'v> {
                     Vw::V(&s[c0..c0 + len])
                 }
             }
-            Src::Site(k) => Vw::V(&T::site(&self.sites[k])[c0..c0 + len]),
+            Src::Site(k) => match self.site_chunks {
+                Some(sc) => Vw::V(&T::site(&sc[k])[..len]),
+                None => Vw::V(&T::site(&self.sites[k])[c0..c0 + len]),
+            },
             Src::Reg(r) => {
                 let s = &T::regs(&self.regs)[r];
                 if o.sc {
@@ -1277,13 +1993,31 @@ impl<'a, 'v> Run<'a, 'v> {
                 }
             }
             Src::Out(i) => Vw::V(&T::regs(&self.outs)[i][c0..c0 + len]),
+            Src::Spill(i) => Vw::V(&T::regs(&self.spills)[i][c0..c0 + len]),
         }
     }
 
-    fn with_dst<T: Lane>(&mut self, d: usize, f: impl FnOnce(&Self, &mut Vec<T>)) {
+    fn with_dst<T: Lane>(&mut self, d: usize, f: impl FnOnce(&Self, &mut [T])) {
+        if let Some(o) = self.direct.take() {
+            return f(self, T::dst(o));
+        }
+        if let Some(c0) = self.into_out.take() {
+            let mut o = std::mem::take(&mut T::regs_mut(&mut self.outs)[d]);
+            f(self, &mut o[c0..]);
+            T::regs_mut(&mut self.outs)[d] = o;
+            return;
+        }
         let mut o = std::mem::take(&mut T::regs_mut(&mut self.regs)[d]);
         f(self, &mut o);
         T::regs_mut(&mut self.regs)[d] = o;
+    }
+
+    /// `if_else()` whose value for `FALSE` is what its column holds.
+    fn sel_own<T: Lane>(&mut self, s: &[Opd], na: T, c0: usize, len: usize) {
+        let o = self.direct.take();
+        if let (Vw::V(c), Some(o)) = (self.v::<i32>(s[0], c0, len), o) {
+            sel_into(c, self.v::<T>(s[1], c0, len), na, T::dst(o));
+        }
     }
 
     fn is_ascii(&self, s: usize) -> bool {
@@ -1330,14 +2064,10 @@ impl<'a, 'v> Run<'a, 'v> {
                     st.v::<i32>(s[1], c0, len),
                     len,
                     o,
+                    // less one, unsigned: `TRUE` < `NA` < `FALSE`
                     |p, q| {
-                        if p == 0 || q == 0 {
-                            0
-                        } else if p == NA_INT || q == NA_INT {
-                            NA_INT
-                        } else {
-                            1
-                        }
+                        let (p, q) = (p.wrapping_sub(1) as u32, q.wrapping_sub(1) as u32);
+                        (p.max(q) as i32).wrapping_add(1)
                     },
                 )
             }),
@@ -1348,13 +2078,8 @@ impl<'a, 'v> Run<'a, 'v> {
                     len,
                     o,
                     |p, q| {
-                        if p == 1 || q == 1 {
-                            1
-                        } else if p == NA_INT || q == NA_INT {
-                            NA_INT
-                        } else {
-                            0
-                        }
+                        let (p, q) = (p.wrapping_sub(1) as u32, q.wrapping_sub(1) as u32);
+                        (p.min(q) as i32).wrapping_add(1)
                     },
                 )
             }),
@@ -1409,6 +2134,29 @@ impl<'a, 'v> Run<'a, 'v> {
                     _ => m2(a, b, len, o, |p, q| p / q),
                 }
             }),
+            K::DblArith2(k1, k2, first) => self.with_dst::<f64>(op.d, |st, o| {
+                let [a, b, c] = [0, 1, 2].map(|i| st.v::<f64>(s[i], c0, len));
+                macro_rules! with {
+                    ($f:expr) => {
+                        match (k2, first) {
+                            (Bin::Add, true) => m3(a, b, c, len, o, |a, b, c| $f(a, b) + c),
+                            (Bin::Add, _) => m3(a, b, c, len, o, |a, b, c| c + $f(a, b)),
+                            (Bin::Sub, true) => m3(a, b, c, len, o, |a, b, c| $f(a, b) - c),
+                            (Bin::Sub, _) => m3(a, b, c, len, o, |a, b, c| c - $f(a, b)),
+                            (Bin::Mul, true) => m3(a, b, c, len, o, |a, b, c| $f(a, b) * c),
+                            (Bin::Mul, _) => m3(a, b, c, len, o, |a, b, c| c * $f(a, b)),
+                            (_, true) => m3(a, b, c, len, o, |a, b, c| $f(a, b) / c),
+                            _ => m3(a, b, c, len, o, |a, b, c| c / $f(a, b)),
+                        }
+                    };
+                }
+                match k1 {
+                    Bin::Add => with!(|p: f64, q: f64| p + q),
+                    Bin::Sub => with!(|p: f64, q: f64| p - q),
+                    Bin::Mul => with!(|p: f64, q: f64| p * q),
+                    _ => with!(|p: f64, q: f64| p / q),
+                }
+            }),
             K::CmpI(bop) => self.with_dst::<i32>(op.d, |st, o| {
                 let (a, b) = (st.v::<i32>(s[0], c0, len), st.v::<i32>(s[1], c0, len));
                 cmp_dispatch!(bop, a, b, len, o, |v: i32| v == NA_INT)
@@ -1428,13 +2176,15 @@ impl<'a, 'v> Run<'a, 'v> {
                     _ => None,
                 };
                 if let Some((many, sv)) = one {
-                    m1(many, len, o, |p| {
-                        if p == na_str {
-                            NA_INT
-                        } else {
-                            i32::from((p == sv) == eq)
-                        }
-                    });
+                    if eq {
+                        m1(many, len, o, |p| {
+                            i32::pick(p == na_str, NA_INT, i32::from(p == sv))
+                        });
+                    } else {
+                        m1(many, len, o, |p| {
+                            i32::pick(p == na_str, NA_INT, i32::from(p != sv))
+                        });
+                    }
                     return;
                 }
                 for (i, d) in o[..len].iter_mut().enumerate() {
@@ -1524,8 +2274,9 @@ impl<'a, 'v> Run<'a, 'v> {
                 if libm_warns(f, xs) {
                     st.bad.set(true);
                 }
-                libm_into(f, xs, o);
-                o.resize(CHUNK, 0.0);
+                let o = &mut o[..xs.len()];
+                o.copy_from_slice(xs);
+                libm_in_place(f, o);
             }),
             K::AbsI => self.with_dst::<i32>(op.d, |st, o| {
                 m1(st.v::<i32>(s[0], c0, len), len, o, |e| {
@@ -1539,16 +2290,35 @@ impl<'a, 'v> Run<'a, 'v> {
             K::AbsD => self.with_dst::<f64>(op.d, |st, o| {
                 m1(st.v::<f64>(s[0], c0, len), len, o, f64::abs)
             }),
-            K::Round0 => self.with_dst::<f64>(op.d, |st, o| {
-                m1(st.v::<f64>(s[0], c0, len), len, o, |v| {
-                    if !v.is_nan() {
+            K::Round0 => self.with_dst::<f64>(op.d, |st, o| match st.v::<f64>(s[0], c0, len) {
+                Vw::S(v) => {
+                    let r = if !v.is_nan() {
                         v.round_ties_even()
                     } else if (v.to_bits() & 0xFFFF_FFFF) == na_low {
                         na_real
                     } else {
                         nan
+                    };
+                    o[..len].fill(r);
+                }
+                Vw::V(xs) => {
+                    let mut any_nan = false;
+                    for (d, &v) in o[..len].iter_mut().zip(xs) {
+                        any_nan |= v.is_nan();
+                        *d = v.round_ties_even();
                     }
-                })
+                    if any_nan {
+                        for (d, &v) in o[..len].iter_mut().zip(xs) {
+                            if v.is_nan() {
+                                *d = if (v.to_bits() & 0xFFFF_FFFF) == na_low {
+                                    na_real
+                                } else {
+                                    nan
+                                };
+                            }
+                        }
+                    }
+                }
             }),
             K::Pow2D => self.with_dst::<f64>(op.d, |st, o| {
                 m1(st.v::<f64>(s[0], c0, len), len, o, |v| v * v)
@@ -1576,13 +2346,9 @@ impl<'a, 'v> Run<'a, 'v> {
             K::PMinMaxD(max) => self.with_dst::<f64>(op.d, |st, o| {
                 let args = s.iter().map(|a| st.v::<f64>(*a, c0, len));
                 if max {
-                    fold(args, len, o, |r, q| {
-                        f64::pick(pminmax_takes(true, r, q), q, r)
-                    })
+                    fold(args, len, o, |r, q| f64::pick(q.is_nan() | (q > r), q, r))
                 } else {
-                    fold(args, len, o, |r, q| {
-                        f64::pick(pminmax_takes(false, r, q), q, r)
-                    })
+                    fold(args, len, o, |r, q| f64::pick(q.is_nan() | (q < r), q, r))
                 }
             }),
             K::Sel(0) => self.with_dst::<i32>(op.d, |st, o| {
@@ -1624,6 +2390,39 @@ impl<'a, 'v> Run<'a, 'v> {
             K::Case(_, nc, has_def) => {
                 self.with_dst::<usize>(op.d, |st, o| st.case(s, nc, has_def, na_str, c0, len, o))
             }
+            K::If(b) => {
+                let c = at(self.v::<i32>(s[0], c0, 1), 0);
+                if c == NA_INT {
+                    self.bad.set(true);
+                }
+                let x = s[1 + usize::from(c == 0)];
+                match b {
+                    0 => self.regs.i[op.d][0] = at(self.v(x, c0, 1), 0),
+                    1 => self.regs.d[op.d][0] = at(self.v(x, c0, 1), 0),
+                    _ => self.regs.s[op.d][0] = at(self.v(x, c0, 1), 0),
+                }
+            }
+            K::Ext(max, na_rm, dbl) => {
+                let mut vals = [Sc::Lgl(0); 8];
+                for (d, &a) in vals.iter_mut().zip(s) {
+                    *d = if dbl {
+                        Sc::Dbl(at(self.v::<f64>(a, c0, 1), 0))
+                    } else {
+                        Sc::Int(at(self.v::<i32>(a, c0, 1), 0))
+                    };
+                }
+                match ext1(max, na_rm, &vals[..s.len()], na_real) {
+                    Some(Sc::Dbl(x)) => self.regs.d[op.d][0] = x,
+                    Some(Sc::Int(x)) => self.regs.i[op.d][0] = x,
+                    _ => self.bad.set(true),
+                }
+            }
+            K::Red(..) => unreachable!("reductions run at the end of a phase"),
+            K::Spill => match s[0].ty.bank() {
+                0 => self.spill::<i32>(s[0], op.d, c0, len),
+                1 => self.spill::<f64>(s[0], op.d, c0, len),
+                _ => self.spill::<usize>(s[0], op.d, c0, len),
+            },
             K::Store => match s[0].ty.bank() {
                 0 => self.store::<i32>(s[0], op.d, c0, len),
                 1 => self.store::<f64>(s[0], op.d, c0, len),
@@ -1632,11 +2431,21 @@ impl<'a, 'v> Run<'a, 'v> {
         }
     }
 
+    fn spill<T: Lane>(&mut self, src: Opd, d: usize, c0: usize, len: usize) {
+        let mut o = std::mem::take(&mut T::regs_mut(&mut self.spills)[d]);
+        o.truncate(c0);
+        if let Vw::V(x) = self.v::<T>(src, c0, len) {
+            o.extend_from_slice(x);
+        }
+        T::regs_mut(&mut self.spills)[d] = o;
+    }
+
     fn store<T: Lane>(&mut self, src: Opd, d: usize, c0: usize, len: usize) {
         let mut o = std::mem::take(&mut T::regs_mut(&mut self.outs)[d]);
+        let to = if self.store_chunk { 0 } else { c0 };
         match self.v::<T>(src, c0, len) {
-            Vw::V(x) => o.extend_from_slice(x),
-            Vw::S(x) => o.resize(o.len() + len, x),
+            Vw::V(x) => o[to..to + len].copy_from_slice(x),
+            Vw::S(x) => o[to..to + len].fill(x),
         }
         T::regs_mut(&mut self.outs)[d] = o;
     }
@@ -1655,15 +2464,41 @@ impl<'a, 'v> Run<'a, 'v> {
         o: &mut [T],
     ) {
         let o = &mut o[..len];
-        match if has_def {
-            Some(self.v::<T>(s[2 * nc], c0, len))
+        let def = if has_def {
+            self.v::<T>(s[2 * nc], c0, len)
         } else {
-            None
-        } {
-            Some(Vw::V(d)) => o.copy_from_slice(d),
-            Some(Vw::S(d)) => o.fill(d),
-            None => o.fill(na),
+            Vw::S(na)
+        };
+        if nc == 2 {
+            let (k0, k1) = (self.v::<i32>(s[0], c0, len), self.v::<i32>(s[1], c0, len));
+            let (v0, v1) = (self.v::<T>(s[2], c0, len), self.v::<T>(s[3], c0, len));
+            if let (Vw::V(c0s), Vw::V(c1s)) = (k0, k1) {
+                let (c0s, c1s) = (&c0s[..len], &c1s[..len]);
+                match (v0, v1, def) {
+                    (Vw::S(x), Vw::S(y), Vw::V(z)) => {
+                        for (((d, &a), &b), &z) in o.iter_mut().zip(c0s).zip(c1s).zip(z) {
+                            *d = T::pick(a == 1, x, T::pick(b == 1, y, z));
+                        }
+                    }
+                    _ => {
+                        for i in 0..len {
+                            let r1 = T::pick(c1s[i] == 1, at(v1, i), at(def, i));
+                            o[i] = T::pick(c0s[i] == 1, at(v0, i), r1);
+                        }
+                    }
+                }
+                return;
+            }
         }
+        match def {
+            Vw::V(d) => o.copy_from_slice(d),
+            Vw::S(d) => o.fill(d),
+        }
+        self.case_over(s, nc, c0, len, o);
+    }
+
+    /// [`Run::case`] over a default that is in place already.
+    fn case_over<T: Lane>(&self, s: &[Opd], nc: usize, c0: usize, len: usize, o: &mut [T]) {
         for j in (0..nc).rev() {
             let c = self.v::<i32>(s[j], c0, len);
             let v = self.v::<T>(s[nc + j], c0, len);
@@ -1693,7 +2528,433 @@ impl<'a, 'v> Run<'a, 'v> {
     }
 }
 
+/// The columns `xs` added up side by side, each in row order: a sum waits for each of
+/// its additions, so several cost little more than one.
+#[inline(never)]
+#[allow(clippy::needless_range_loop)]
+fn sum_cols<const N: usize>(xs: [&[f64]; N], s: &mut [f64; N]) {
+    let len = xs[0].len();
+    let xs = xs.map(|x| &x[..len]);
+    let mut t = *s;
+    for i in 0..len {
+        for j in 0..N {
+            t[j] += xs[j][i];
+        }
+    }
+    *s = t;
+}
+
+/// The sum of the values at `TRUE` (no `NA` among `ms`) added to `s`, stretches
+/// without one skipped.
+#[inline(never)]
+fn sum_at(xs: &[f64], ms: &[i32], mut s: f64) -> f64 {
+    for (x, m) in xs.chunks(32).zip(ms.chunks(32)) {
+        if m.iter().fold(0, |any, &m| any | m) != 0 {
+            for (&v, &m) in x.iter().zip(m) {
+                s += if m == 1 { v } else { 0.0 };
+            }
+        }
+    }
+    s
+}
+
+/// The sum of the integers that are not `NA`, and how many they are.
+#[inline(never)]
+fn sum_ints(xs: &[i32]) -> (i64, usize) {
+    let (mut s, mut na) = (0i64, 0u32);
+    for &v in xs {
+        s += i64::from(v);
+        na += u32::from(v == NA_INT);
+    }
+    (
+        s - i64::from(na) * i64::from(NA_INT),
+        xs.len() - na as usize,
+    )
+}
+
+impl RedSpec {
+    /// The reduction `op` of a phase.
+    fn of(op: &Op) -> Option<RedSpec> {
+        let K::Red(kind, na_rm, _) = op.k else {
+            return None;
+        };
+        Some(RedSpec {
+            kind,
+            na_rm,
+            val: op.s[0],
+            mask: op.s.get(1).copied(),
+        })
+    }
+
+    /// Add one chunk to `acc`.
+    fn chunk(&self, run: &Run<'_, '_>, acc: &mut Acc, c0: usize, len: usize) {
+        let ms = match self.mask.map(|m| run.v::<i32>(m, c0, len)) {
+            Some(Vw::V(ms)) => Some(ms),
+            None => None,
+            Some(Vw::S(_)) => return run.bad.set(true),
+        };
+        if self.val.ty == Ty::Dbl {
+            let Vw::V(xs) = run.v::<f64>(self.val, c0, len) else {
+                return run.bad.set(true);
+            };
+            let s = &mut acc.dbl;
+            match ms {
+                None if !self.na_rm => {
+                    let mut one = [*s];
+                    sum_cols([xs], &mut one);
+                    [*s] = one;
+                }
+                None => {
+                    for &v in xs {
+                        if !v.is_nan() {
+                            *s += v;
+                        }
+                    }
+                }
+                Some(ms) if self.na_rm => {
+                    for (&m, &v) in ms.iter().zip(xs) {
+                        *s += if m == 1 && !v.is_nan() { v } else { 0.0 };
+                    }
+                }
+                Some(ms) if !ms.contains(&NA_INT) => *s = sum_at(xs, ms, *s),
+                Some(ms) => {
+                    for (&m, &v) in ms.iter().zip(xs) {
+                        if m == 1 {
+                            *s += v;
+                        } else if m == NA_INT {
+                            *s += run.na_real;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let Vw::V(xs) = run.v::<i32>(self.val, c0, len) else {
+            return run.bad.set(true);
+        };
+        if matches!(self.kind, RedKind::Any | RedKind::All) {
+            let want = i32::from(self.kind == RedKind::Any);
+            let Some(ms) = ms else {
+                for xs in xs.chunks(128) {
+                    let (mut hit, mut na) = (0, 0);
+                    for &v in xs {
+                        hit |= i32::from(v == want);
+                        na |= i32::from(v == NA_INT);
+                    }
+                    acc.has_na |= na != 0;
+                    if hit != 0 {
+                        acc.hit = true;
+                        return;
+                    }
+                }
+                return;
+            };
+            for (&m, &v) in ms.iter().zip(xs) {
+                match m {
+                    0 => {}
+                    1 if v == want => {
+                        acc.hit = true;
+                        return;
+                    }
+                    m => acc.has_na |= m == NA_INT || v == NA_INT,
+                }
+            }
+            return;
+        }
+        match ms {
+            None => {
+                let (s, k) = sum_ints(xs);
+                acc.int += s;
+                acc.cnt += k;
+                acc.has_na |= k < xs.len() && !self.na_rm;
+            }
+            Some(ms) => {
+                for (&m, &v) in ms.iter().zip(xs) {
+                    let na = m == NA_INT || (m != 0 && v == NA_INT);
+                    let on = m == 1 && v != NA_INT;
+                    acc.has_na |= na && !self.na_rm;
+                    acc.int += if on { i64::from(v) } else { 0 };
+                    acc.cnt += usize::from(on);
+                }
+            }
+        }
+    }
+
+    /// The reduction once every row is in `acc`; `None` where the sum of integers
+    /// leaves their range.
+    fn value(&self, acc: &Acc, na_real: f64, h: &dyn Host) -> Option<Sc> {
+        Some(match self.kind {
+            RedKind::Sum if self.val.ty == Ty::Dbl => Sc::Dbl(acc.dbl),
+            RedKind::Sum if acc.has_na => Sc::Int(NA_INT),
+            RedKind::Sum if acc.int.abs() > i64::from(i32::MAX) => return None,
+            RedKind::Sum => Sc::Int(acc.int as i32),
+            RedKind::Mean if acc.has_na => Sc::Dbl(na_real),
+            RedKind::Mean if acc.cnt == 0 => Sc::Dbl(h.mean_int(&[])),
+            RedKind::Mean => Sc::Dbl(acc.int as f64 / acc.cnt as f64),
+            _ if !self.na_rm && !acc.hit && acc.has_na => Sc::Lgl(NA_INT),
+            RedKind::Any => Sc::Lgl(i32::from(acc.hit)),
+            RedKind::All => Sc::Lgl(i32::from(!acc.hit)),
+        })
+    }
+}
+
+impl Phase {
+    fn start(&self, run: &mut Run<'_, '_>) -> Vec<Acc> {
+        for op in &self.pro {
+            run.exec(op, 0, 1);
+        }
+        vec![Acc::default(); self.reds.len()]
+    }
+
+    /// Whether the rows not seen yet change nothing: every `any()` / `all()` is settled.
+    fn decided(&self, accs: &[Acc]) -> bool {
+        accs.iter().all(|a| a.hit) && !self.body.iter().any(|o| matches!(o.k, K::Spill))
+    }
+
+    fn chunk(&self, run: &mut Run<'_, '_>, accs: &mut [Acc], c0: usize, len: usize) {
+        for op in &self.body {
+            run.exec(op, c0, len);
+        }
+        if run.bad.get() {
+            return;
+        }
+        let mut cols: [(usize, &[f64]); 4] = [(0, &[]); 4];
+        let mut k = 0;
+        for (j, op) in self.reds.iter().enumerate() {
+            let r = RedSpec::of(op).expect("a phase ends in reductions");
+            if k < 4 && matches!(op.k, K::Red(RedKind::Sum, false, Ty::Dbl)) && r.mask.is_none() {
+                if let Vw::V(xs) = run.v::<f64>(r.val, c0, len) {
+                    cols[k] = (j, xs);
+                    k += 1;
+                    continue;
+                }
+            }
+            r.chunk(run, &mut accs[j], c0, len);
+        }
+        fn add<const N: usize>(cols: &[(usize, &[f64])], accs: &mut [Acc]) {
+            let mut s = std::array::from_fn(|i| accs[cols[i].0].dbl);
+            sum_cols::<N>(std::array::from_fn(|i| cols[i].1), &mut s);
+            for (c, s) in cols.iter().zip(s) {
+                accs[c.0].dbl = s;
+            }
+        }
+        match k {
+            0 => {}
+            1 => add::<1>(&cols[..1], accs),
+            2 => add::<2>(&cols[..2], accs),
+            3 => add::<3>(&cols[..3], accs),
+            _ => add::<4>(&cols, accs),
+        }
+    }
+
+    /// The reductions' values put where the later passes read them.
+    fn end(&self, run: &mut Run<'_, '_>, accs: &[Acc]) {
+        for (op, acc) in self.reds.iter().zip(accs) {
+            let r = RedSpec::of(op).expect("a phase ends in reductions");
+            match r.value(acc, run.na_real, run.h) {
+                Some(Sc::Dbl(x)) => run.regs.d[op.d][0] = x,
+                Some(Sc::Int(x) | Sc::Lgl(x)) => run.regs.i[op.d][0] = x,
+                None => run.bad.set(true),
+            }
+        }
+    }
+}
+
 impl FusedProg {
+    #[allow(clippy::too_many_arguments)]
+    fn make_run<'a, 'v>(
+        &self,
+        ins: &'a [Vals<'v>],
+        target_ins: &'a [(usize, InChunk<'a>)],
+        sites: &'a [Vec<f64>],
+        site_chunks: Option<&'a [Vec<f64>]>,
+        store_chunk: bool,
+        regs: Regs,
+        outs: Regs,
+        h: &'a dyn Host,
+        ascii: Vec<(usize, bool)>,
+    ) -> Run<'a, 'v> {
+        Run {
+            ins,
+            target_ins,
+            sites,
+            site_chunks,
+            store_chunk,
+            regs,
+            outs,
+            spills: Regs::default(),
+            direct: None,
+            into_out: None,
+            h,
+            na_real: self.na_real,
+            na_str: self.na_str,
+            nan: self.nan,
+            ascii: RefCell::new(ascii),
+            bad: Cell::new(false),
+        }
+    }
+
+    /// How the last pass writes into the columns of the inputs `target_ins`.
+    fn plan_in_place(&self, target_ins: &[Option<usize>], masked: bool) -> InPlace {
+        let body = &self.body;
+        let n = body.len();
+        // the operation a row register read by operation `j` comes from
+        let from = |j: usize, o: &Opd| match (o.src, o.sc) {
+            (Src::Reg(r), false) => body[..j]
+                .iter()
+                .rposition(|p| p.k_writes_reg() && p.d == r && result_bank(p) == o.ty.bank()),
+            _ => None,
+        };
+        let same_src = |a: &Opd, b: &Opd| match (a.src, b.src) {
+            (Src::In(a), Src::In(b)) | (Src::Spill(a), Src::Spill(b)) => a == b,
+            _ => false,
+        };
+        let mut keep = vec![false; n];
+        let mut plan = InPlace {
+            target_ins: target_ins.to_vec(),
+            masked,
+            runs: vec![true; n],
+            direct: vec![None; n],
+            guard: vec![None; n],
+            gives: vec![None; n],
+            conds: Vec::new(),
+            reg: vec![None; self.outs.len()],
+            out_guard: vec![None; self.outs.len()],
+        };
+        for (r, spec) in self.outs.iter().enumerate() {
+            let OutSpec::Buf(ty, idx) = *spec else {
+                continue;
+            };
+            let store =
+                |o: &Op| matches!(o.k, K::Store) && o.d == idx && o.s[0].ty.bank() == ty.bank();
+            let Some(p) = body.iter().position(store) else {
+                continue;
+            };
+            let Some(q) = from(p, &body[p].s[0]) else {
+                continue;
+            };
+            let same_reg =
+                |o: &Op| o.k_writes_reg() && o.d == body[q].d && result_bank(o) == ty.bank();
+            if !body[q + 1..].iter().any(same_reg) {
+                plan.reg[r] = Some(body[q].d);
+                plan.runs[p] = false;
+            }
+            let uses = (q + 1..n).flat_map(|j| body[j].s.iter().map(move |o| (j, o)));
+            if masked || uses.filter(|(j, o)| from(*j, o) == Some(q)).count() != 1 {
+                continue;
+            }
+            let own = |o: &Opd| matches!((o.src, target_ins[r]), (Src::In(k), Some(t)) if k == t);
+            let last = &body[q];
+            let keeps = matches!(last.k, K::Sel(_))
+                && !last.s[0].sc
+                && own(&last.s[2])
+                && !last.s[..2].iter().any(own);
+            if keeps {
+                let c = last.s[0];
+                let f = from(q, &c);
+                let known = match f {
+                    Some(f) => plan.gives[f],
+                    None => plan.conds.iter().position(|d| same_src(d, &c)),
+                };
+                let g = known.unwrap_or_else(|| {
+                    plan.conds.push(c);
+                    plan.conds.len() - 1
+                });
+                if let Some(f) = f {
+                    plan.gives[f] = Some(g);
+                }
+                keep[q] = true;
+                plan.out_guard[r] = Some(g);
+                plan.guard[q] = Some(g);
+                plan.guard[p] = Some(g);
+            }
+            // `case_when()` whose default is what the column holds
+            let over = matches!(last.k, K::Case(_, _, true))
+                && last
+                    .s
+                    .split_last()
+                    .is_some_and(|(d, s)| own(d) && !s.iter().any(own));
+            if (keeps || over || !last.s.iter().any(own))
+                && !body[q + 1..].iter().any(|o| o.s.iter().any(own))
+            {
+                plan.direct[q] = Some(r);
+                plan.runs[p] = false;
+            }
+        }
+        // a value only used under one condition is only computed where it holds
+        #[derive(Clone, Copy, PartialEq)]
+        enum Use {
+            Not,
+            Under(usize),
+            Always,
+        }
+        let mut used = vec![Use::Not; n];
+        for j in (0..n).rev() {
+            let u = match (plan.guard[j], used[j]) {
+                (Some(g), _) => Use::Under(g),
+                (None, Use::Not) => Use::Always,
+                (None, u) => u,
+            };
+            if let Use::Under(g) = u {
+                let known = (0..j).any(|i| plan.gives[i] == Some(g));
+                plan.guard[j] = (known || !matches!(plan.conds[g].src, Src::Reg(_))).then_some(g);
+            }
+            for (i, o) in body[j].s.iter().enumerate() {
+                let Some(q) = from(j, o) else { continue };
+                let cond = i == 0 && keep[j];
+                let u = if cond { Use::Always } else { u };
+                used[q] = match used[q] {
+                    Use::Not => u,
+                    v if v == u => v,
+                    _ => Use::Always,
+                };
+            }
+        }
+        plan
+    }
+
+    /// `f` on a run over the registers and buffers in `scratch`.
+    #[allow(clippy::too_many_arguments)]
+    fn with_run<R>(
+        &self,
+        ins: &[Vals<'_>],
+        own: &[(usize, InChunk<'_>)],
+        sites: &[Vec<f64>],
+        direct: Option<OutSlice<'_>>,
+        h: &dyn Host,
+        ascii: &mut Vec<(usize, bool)>,
+        scratch: &mut FusedScratch,
+        f: impl FnOnce(&mut Run<'_, '_>) -> R,
+    ) -> R {
+        let (regs, outs) = (
+            std::mem::take(&mut scratch.regs),
+            std::mem::take(&mut scratch.out_chunks),
+        );
+        let seen = std::mem::take(ascii);
+        let mut run = self.make_run(ins, own, &[], Some(sites), true, regs, outs, h, seen);
+        run.spills = std::mem::take(&mut scratch.spills);
+        run.direct = direct;
+        let r = f(&mut run);
+        debug_assert!(!run.bad.get());
+        scratch.regs = run.regs;
+        scratch.out_chunks = run.outs;
+        scratch.spills = run.spills;
+        *ascii = run.ascii.into_inner();
+        r
+    }
+
+    /// The buffers for row values kept between passes.
+    fn spills(&self, scratch: &mut FusedScratch) -> Regs {
+        fn grow<T>(v: &mut Vec<Vec<T>>, k: usize) {
+            v.resize_with(v.len().max(k), Vec::new);
+        }
+        let mut s = std::mem::take(&mut scratch.spills);
+        grow(&mut s.i, self.nspills[0]);
+        grow(&mut s.d, self.nspills[1]);
+        grow(&mut s.s, self.nspills[2]);
+        s
+    }
+
     fn run<'a, 'v>(
         &self,
         ins: &'a [Vals<'v>],
@@ -1711,55 +2972,99 @@ impl FusedProg {
             return Err(Fallback);
         }
         let mut regs = std::mem::take(&mut scratch.regs);
-        fn size<T: Default + Clone>(v: &mut Vec<Vec<T>>, k: usize) {
-            while v.len() < k {
-                v.push(vec![T::default(); CHUNK]);
-            }
-        }
-        size(&mut regs.i, self.nregs[0]);
-        size(&mut regs.d, self.nregs[1]);
-        size(&mut regs.s, self.nregs[2]);
-        fn buffers<T>(k: usize, n: usize) -> Vec<Vec<T>> {
-            (0..k).map(|_| Vec::with_capacity(n)).collect()
+        regs.ensure_chunks(self.nregs);
+        fn buffers<T: Default + Clone>(k: usize, n: usize) -> Vec<Vec<T>> {
+            (0..k).map(|_| vec![T::default(); n]).collect()
         }
         let outs = Regs {
             i: buffers(self.nouts[0], n),
             d: buffers(self.nouts[1], n),
             s: buffers(self.nouts[2], n),
         };
-        let mut run = Run {
-            ins,
-            target_in: None,
-            sites,
-            regs,
-            outs,
-            h,
-            na_real: self.na_real,
-            na_str: self.na_str,
-            nan: self.nan,
-            ascii: RefCell::new(Vec::new()),
-            bad: Cell::new(false),
-        };
+        let mut run = self.make_run(ins, &[], sites, None, false, regs, outs, h, Vec::new());
+        run.spills = self.spills(scratch);
+        for p in &self.pre {
+            let mut accs = p.start(&mut run);
+            let mut c0 = 0;
+            while c0 < n && !run.bad.get() && !(self.infallible && p.decided(&accs)) {
+                let len = CHUNK.min(n - c0);
+                p.chunk(&mut run, &mut accs, c0, len);
+                c0 += len;
+            }
+            p.end(&mut run, &accs);
+        }
         for op in &self.pro {
             run.exec(op, 0, 1);
         }
         let mut c0 = 0;
         while c0 < n && !run.bad.get() {
             let len = CHUNK.min(n - c0);
-            for op in &self.body {
-                run.exec(op, c0, len);
-            }
+            self.chunk_into_outs(&mut run, c0, len);
             per_chunk(&run, c0, len);
             c0 += len;
         }
         let Run {
-            regs, outs, bad, ..
+            regs,
+            outs,
+            spills,
+            bad,
+            ..
         } = run;
         scratch.regs = regs;
+        scratch.spills = spills;
         if bad.get() {
             return Err(Fallback);
         }
         Ok(outs)
+    }
+
+    /// One chunk of the last pass, results written straight into their full-length buffers.
+    fn chunk_into_outs(&self, run: &mut Run<'_, '_>, c0: usize, len: usize) {
+        for (op, into) in self.into_outs.get_or_init(|| self.plan_into_outs()) {
+            run.into_out = into.then_some(c0);
+            run.exec(op, c0, len);
+        }
+    }
+
+    /// The last pass with each stored row value computed in its result buffer, where the
+    /// operations after it read it too: no copy (`true`: it writes there).
+    fn plan_into_outs(&self) -> Vec<(Op, bool)> {
+        let body = &self.body;
+        let mut ops: Vec<_> = body.iter().map(|o| Some((o.clone(), false))).collect();
+        for (p, st) in body.iter().enumerate() {
+            let (
+                K::Store,
+                Some(&Opd {
+                    src: Src::Reg(r),
+                    ty,
+                    sc: false,
+                }),
+            ) = (st.k, st.s.first())
+            else {
+                continue;
+            };
+            let sets = |o: &Op| o.k_writes_reg() && o.d == r && result_bank(o) == ty.bank();
+            let Some(q) = body[..p].iter().rposition(sets) else {
+                continue;
+            };
+            match &mut ops[q] {
+                Some((op, into)) if !*into => (op.d, *into) = (st.d, true),
+                _ => continue,
+            }
+            ops[p] = None;
+            let end = (q + 1..body.len()).find(|&j| sets(&body[j]));
+            for (op, _) in ops[q + 1..end.map_or(body.len(), |j| j + 1)]
+                .iter_mut()
+                .flatten()
+            {
+                for o in &mut op.s {
+                    if matches!(o.src, Src::Reg(k) if k == r) && !o.sc && o.ty.bank() == ty.bank() {
+                        o.src = Src::Out(st.d);
+                    }
+                }
+            }
+        }
+        ops.into_iter().flatten().collect()
     }
 
     /// Every rule's result over `n` rows, with `sites` the `runif(n)` draws in call
@@ -1810,6 +3115,64 @@ impl FusedProg {
         }
     }
 
+    /// Shared driver for sparse conditional updates (`eval_cond` and `eval_cond_gated`).
+    #[allow(clippy::too_many_arguments)]
+    fn run_sparse(
+        &self,
+        ins: &[Vals<'_>],
+        sites: &[Vec<f64>],
+        h: &dyn Host,
+        scratch: &mut FusedScratch,
+        n: usize,
+        ty: Ty,
+        target: usize,
+        mut emit: impl SparseEmit,
+    ) -> Result<Sparse, Fallback> {
+        let mut rows: Vec<u32> = Vec::new();
+        let mut ni: Vec<i32> = Vec::new();
+        let mut nd: Vec<f64> = Vec::new();
+        let mut ns: Vec<usize> = Vec::new();
+        let (na_real, na_str) = (self.na_real, self.na_str);
+        self.run(ins, sites, h, scratch, n, |run, c0, len| match ty {
+            Ty::Dbl => emit.emit(
+                run,
+                f64::of(&ins[target]),
+                na_real,
+                c0,
+                len,
+                &mut rows,
+                &mut nd,
+            ),
+            Ty::Str => emit.emit(
+                run,
+                usize::of(&ins[target]),
+                na_str,
+                c0,
+                len,
+                &mut rows,
+                &mut ns,
+            ),
+            _ => emit.emit(
+                run,
+                i32::of(&ins[target]),
+                NA_INT,
+                c0,
+                len,
+                &mut rows,
+                &mut ni,
+            ),
+        })?;
+        Ok(Sparse {
+            rows,
+            vals: match ty {
+                Ty::Lgl => Vals::Lgl(Cow::Owned(ni)),
+                Ty::Int => Vals::Int(Cow::Owned(ni)),
+                Ty::Dbl => Vals::Dbl(Cow::Owned(nd)),
+                Ty::Str => Vals::Str(Cow::Owned(ns)),
+            },
+        })
+    }
+
     /// A conditional update: the rows where the condition is not `FALSE` and the
     /// value differs from the target's, with the new values (`NA` for an `NA`
     /// condition).
@@ -1822,367 +3185,789 @@ impl FusedProg {
         scratch: &mut FusedScratch,
     ) -> Result<Sparse, Fallback> {
         let spec = self.cond.ok_or(Fallback)?;
-        let mut rows: Vec<u32> = Vec::new();
-        let mut ni: Vec<i32> = Vec::new();
-        let mut nd: Vec<f64> = Vec::new();
-        let mut ns: Vec<usize> = Vec::new();
-        let ty = spec.new.ty;
-        let (na_real, na_str) = (self.na_real, self.na_str);
-        #[allow(clippy::too_many_arguments)]
-        fn push<T: Lane>(
-            run: &Run<'_, '_>,
-            spec: CondSpec,
-            old: &[T],
-            na: T,
-            c0: usize,
-            len: usize,
-            rows: &mut Vec<u32>,
-            vals: &mut Vec<T>,
-        ) {
-            let Vw::V(c) = run.v::<i32>(spec.cond, c0, len) else {
-                return;
-            };
-            let new = run.v::<T>(spec.new, c0, len);
-            for (i, &ci) in c.iter().enumerate() {
-                if ci == 0 {
-                    continue;
-                }
-                let v = if ci == NA_INT { na } else { at(new, i) };
-                if !T::same(v, old[c0 + i]) {
-                    rows.push((c0 + i) as u32);
-                    vals.push(v);
+        struct Emit(CondSpec);
+        impl SparseEmit for Emit {
+            #[inline(always)]
+            fn emit<T: Lane>(
+                &mut self,
+                run: &Run<'_, '_>,
+                old: &[T],
+                na: T,
+                c0: usize,
+                len: usize,
+                rows: &mut Vec<u32>,
+                vals: &mut Vec<T>,
+            ) {
+                let Vw::V(c) = run.v::<i32>(self.0.cond, c0, len) else {
+                    return;
+                };
+                let new = run.v::<T>(self.0.new, c0, len);
+                for (i, &ci) in c.iter().enumerate() {
+                    if ci == 0 {
+                        continue;
+                    }
+                    let v = if ci == NA_INT { na } else { at(new, i) };
+                    if !T::same(v, old[c0 + i]) {
+                        rows.push((c0 + i) as u32);
+                        vals.push(v);
+                    }
                 }
             }
         }
-        let target = spec.target;
-        self.run(ins, sites, h, scratch, n, |run, c0, len| match ty {
-            Ty::Dbl => push(
-                run,
-                spec,
-                f64::of(&ins[target]),
-                na_real,
-                c0,
-                len,
-                &mut rows,
-                &mut nd,
-            ),
-            Ty::Str => push(
-                run,
-                spec,
-                usize::of(&ins[target]),
-                na_str,
-                c0,
-                len,
-                &mut rows,
-                &mut ns,
-            ),
-            _ => push(
-                run,
-                spec,
-                i32::of(&ins[target]),
-                NA_INT,
-                c0,
-                len,
-                &mut rows,
-                &mut ni,
-            ),
-        })?;
-        Ok(Sparse {
-            rows,
-            vals: match ty {
-                Ty::Lgl => Vals::Lgl(Cow::Owned(ni)),
-                Ty::Int => Vals::Int(Cow::Owned(ni)),
-                Ty::Dbl => Vals::Dbl(Cow::Owned(nd)),
-                Ty::Str => Vals::Str(Cow::Owned(ns)),
-            },
-        })
+        self.run_sparse(
+            ins,
+            sites,
+            h,
+            scratch,
+            n,
+            spec.new.ty,
+            spec.target,
+            Emit(spec),
+        )
     }
 
-    /// Evaluate a single-output infallible double program directly into `dst` (chunk
-    /// by chunk, with zero output-vector allocation or copy). When `target_in == Some(k)`,
-    /// `ins[k]` may be an empty placeholder because each chunk reads `&dst[c0..c0 + len]`
-    /// before overwriting it. When `mask == Some(m)`, only rows with `m[i]` are written.
-    #[allow(clippy::too_many_arguments)]
-    pub fn eval_into_dbl(
+    /// Evaluate a multi-rule infallible non-string program directly into private
+    /// column slices `dsts` chunk by chunk (zero output allocation, zero copy,
+    /// zero length-`n` `runif` tape under fast RNG). `target_ins[r] = Some(k)`
+    /// marks that `dsts[r]` aliases input slot `k` (temporarily replaced in `ins`).
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub fn eval_into_cols(
         &self,
         ins: &[Vals<'_>],
-        target_in: Option<usize>,
-        dst: &mut [f64],
+        target_ins: &[Option<usize>],
+        dsts: &mut [OutSlice<'_>],
         mask: Option<&[bool]>,
         h: &dyn Host,
-        sites: &[Vec<f64>],
+        mut fill_site: Option<&mut dyn FnMut(&mut [f64])>,
         scratch: &mut FusedScratch,
     ) -> Result<(), Fallback> {
-        let n = dst.len();
-        if !self.can_write_dbl_in_place()
-            || n < 2
+        if !self.can_write_cols_in_place()
+            || dsts.len() != self.outs.len()
+            || target_ins.len() != dsts.len()
             || ins.len() != self.sig.len()
-            || sites.len() != self.sites
-            || sites.iter().any(|s| s.len() != n)
+            || (self.sites > 0 && fill_site.is_none())
+            // reductions come before any draw and are over the rows of the mask alone
+            || (!self.pre.is_empty() && (self.sites > 0 || mask.is_some()))
+        {
+            return Err(Fallback);
+        }
+        let n = dsts[0].len();
+        if n < 2
+            || dsts.iter().any(|d| d.len() != n)
             || mask.is_some_and(|m| m.len() != n)
             || u32::try_from(n).is_err()
         {
             return Err(Fallback);
         }
+        for (r, (spec, d)) in self.outs.iter().zip(dsts.iter()).enumerate() {
+            let want = match *spec {
+                OutSpec::Buf(ty, _) => ty,
+                OutSpec::One(o) => {
+                    if let Src::In(k) = o.src {
+                        if target_ins.contains(&Some(k)) {
+                            return Err(Fallback);
+                        }
+                    }
+                    o.ty
+                }
+                OutSpec::Pass(k) => {
+                    if let Some(pos) = target_ins.iter().position(|&t| t == Some(k)) {
+                        if pos != r {
+                            return Err(Fallback);
+                        }
+                    }
+                    self.sig[k].0
+                }
+            };
+            if want != d.ty() {
+                return Err(Fallback);
+            }
+        }
         for (j, (v, s)) in ins.iter().zip(&self.sig).enumerate() {
-            if Some(j) == target_in {
-                if s.0 != Ty::Dbl || s.1 {
+            if let Some(pos) = target_ins.iter().position(|&t| t == Some(j)) {
+                if dsts[pos].ty() != s.0 || s.1 {
                     return Err(Fallback);
                 }
             } else if Ty::of(v) != s.0 || v.len() != if s.1 { 1 } else { n } {
                 return Err(Fallback);
             }
         }
-        let store_src = self.body.last().expect("Store at end").s[0];
-        let body_ops = &self.body[..self.body.len() - 1];
-        let mut regs = std::mem::take(&mut scratch.regs);
-        fn size<T: Default + Clone>(v: &mut Vec<Vec<T>>, k: usize) {
-            while v.len() < k {
-                v.push(vec![T::default(); CHUNK]);
+        let mut site_chunks = std::mem::take(&mut scratch.site_chunks);
+        scratch.regs.ensure_chunks(self.nregs);
+        (scratch.out_chunks).ensure_chunks([self.nouts[0], self.nouts[1], 0]);
+        scratch.spills = self.spills(scratch);
+        while site_chunks.len() < self.sites {
+            site_chunks.push(vec![0.0; CHUNK]);
+        }
+        let mut ascii = Vec::new();
+        // what the columns being written hold now, for the operations that read them
+        fn own<'s>(
+            dsts: impl Iterator<Item = (usize, &'s OutSlice<'s>)>,
+            target_ins: &[Option<usize>],
+            c0: usize,
+            len: usize,
+        ) -> Vec<(usize, InChunk<'s>)> {
+            dsts.filter_map(|(r, d)| Some((target_ins[r]?, d.view(c0, len))))
+                .collect()
+        }
+        for p in &self.pre {
+            let mut accs = self.with_run(ins, &[], &[], None, h, &mut ascii, scratch, |run| {
+                p.start(run)
+            });
+            let mut c0 = 0;
+            while c0 < n {
+                let len = CHUNK.min(n - c0);
+                let own = own(dsts.iter().enumerate(), target_ins, c0, len);
+                self.with_run(ins, &own, &[], None, h, &mut ascii, scratch, |run| {
+                    p.chunk(run, &mut accs, c0, len)
+                });
+                c0 += len;
             }
+            self.with_run(ins, &[], &[], None, h, &mut ascii, scratch, |run| {
+                p.end(run, &accs)
+            });
         }
-        size(&mut regs.i, self.nregs[0]);
-        size(&mut regs.d, self.nregs[1]);
-        size(&mut regs.s, self.nregs[2]);
-        let mut run = Run {
-            ins,
-            target_in: None,
-            sites,
-            regs,
-            outs: Regs::default(),
-            h,
-            na_real: self.na_real,
-            na_str: self.na_str,
-            nan: self.nan,
-            ascii: RefCell::new(Vec::new()),
-            bad: Cell::new(false),
+        if !self.pro.is_empty() {
+            self.with_run(ins, &[], &[], None, h, &mut ascii, scratch, |run| {
+                for op in &self.pro {
+                    run.exec(op, 0, 1);
+                }
+            });
+        }
+        let masked = mask.is_some();
+        let other;
+        let mut plan = (self.in_place).get_or_init(|| self.plan_in_place(target_ins, masked));
+        if plan.target_ins != target_ins || plan.masked != masked {
+            other = self.plan_in_place(target_ins, masked);
+            plan = &other;
+        }
+        let holds = |run: &Run<'_, '_>, g: usize, c0: usize, len: usize| match run.v::<i32>(
+            plan.conds[g],
+            c0,
+            len,
+        ) {
+            Vw::V(c) => (c.chunks(128)).any(|c| c.iter().fold(0, |any, &x| any | x) != 0),
+            Vw::S(c) => c != 0,
         };
-        for op in &self.pro {
-            run.exec(op, 0, 1);
-        }
-        debug_assert!(!run.bad.get());
+        let mut on = vec![true; plan.conds.len()];
         let mut c0 = 0;
         while c0 < n {
             let len = CHUNK.min(n - c0);
-            let dst_chunk = &mut dst[c0..c0 + len];
-            // Scope the shared borrow of `dst_chunk` strictly to `body_ops` evaluation.
-            {
-                let mut chunk_run = Run {
-                    ins,
-                    target_in: target_in.map(|tk| (tk, &dst_chunk[..])),
-                    sites,
-                    regs: std::mem::take(&mut run.regs),
-                    outs: Regs::default(),
-                    h,
-                    na_real: self.na_real,
-                    na_str: self.na_str,
-                    nan: self.nan,
-                    ascii: RefCell::new(std::mem::take(&mut *run.ascii.borrow_mut())),
-                    bad: Cell::new(false),
-                };
-                for op in body_ops {
-                    chunk_run.exec(op, c0, len);
+            if let Some(ref mut f) = fill_site {
+                for sc in site_chunks.iter_mut().take(self.sites) {
+                    f(&mut sc[..len]);
                 }
-                debug_assert!(!chunk_run.bad.get());
-                run.regs = chunk_run.regs;
-                *run.ascii.borrow_mut() = chunk_run.ascii.into_inner();
+            }
+            let mut j = 0;
+            while j < self.body.len() {
+                // up to the next operation that writes into a column
+                let e = (j..self.body.len())
+                    .find(|&i| plan.direct[i].is_some())
+                    .unwrap_or(self.body.len());
+                if (j == 0 && !plan.conds.is_empty()) || plan.runs[j..e].contains(&true) {
+                    let all = own(dsts.iter().enumerate(), target_ins, c0, len);
+                    self.with_run(
+                        ins,
+                        &all,
+                        &site_chunks,
+                        None,
+                        h,
+                        &mut ascii,
+                        scratch,
+                        |run| {
+                            if j == 0 {
+                                for (g, c) in plan.conds.iter().enumerate() {
+                                    if !matches!(c.src, Src::Reg(_)) {
+                                        on[g] = holds(run, g, c0, len);
+                                    }
+                                }
+                            }
+                            for i in j..e {
+                                if plan.runs[i] && plan.guard[i].map_or(true, |g| on[g]) {
+                                    run.exec(&self.body[i], c0, len);
+                                    if let Some(g) = plan.gives[i] {
+                                        on[g] = holds(run, g, c0, len);
+                                    }
+                                }
+                            }
+                        },
+                    );
+                }
+                if let Some(op) = self.body.get(e) {
+                    if plan.guard[e].map_or(true, |g| on[g]) {
+                        let r = plan.direct[e].expect("found by it");
+                        let (a, b) = dsts.split_at_mut(r);
+                        let (d, b) = b.split_first_mut().expect("a column per result");
+                        let rest = (a.iter().enumerate())
+                            .chain(b.iter().enumerate().map(|(i, d)| (r + 1 + i, d)));
+                        let rest = own(rest, target_ins, c0, len);
+                        let d = d.chunk(c0, len);
+                        let def = op.s.last().map(|o| o.src);
+                        let over =
+                            matches!((def, target_ins[r]), (Some(Src::In(k)), Some(t)) if k == t);
+                        self.with_run(
+                            ins,
+                            &rest,
+                            &site_chunks,
+                            Some(d),
+                            h,
+                            &mut ascii,
+                            scratch,
+                            |run| {
+                                if let (K::Case(b, nc, true), true) = (op.k, over) {
+                                    let o = run.direct.take().expect("the column");
+                                    match b {
+                                        0 => run.case_over(&op.s, nc, c0, len, i32::dst(o)),
+                                        _ => run.case_over(&op.s, nc, c0, len, f64::dst(o)),
+                                    }
+                                } else if plan.out_guard[r].is_none() {
+                                    run.exec(op, c0, len);
+                                } else if op.s[1].ty.bank() == 1 {
+                                    run.sel_own::<f64>(&op.s, self.na_real, c0, len);
+                                } else {
+                                    run.sel_own::<i32>(&op.s, NA_INT, c0, len);
+                                }
+                            },
+                        );
+                    }
+                }
+                j = e + 1;
             }
             let mchunk = mask.map(|m| &m[c0..c0 + len]);
-            let write_slice = |src: &[f64], dst_c: &mut [f64]| {
-                if let Some(mc) = mchunk {
+            fn write_sl<T: Lane>(src: &[T], dst_c: &mut [T], mc: Option<&[bool]>) {
+                if let Some(mc) = mc {
                     for (d, (&s, &b)) in dst_c.iter_mut().zip(src.iter().zip(mc)) {
-                        *d = f64::pick(b, s, *d);
+                        *d = T::pick(b, s, *d);
                     }
                 } else {
                     dst_c.copy_from_slice(src);
                 }
-            };
-            match store_src.src {
-                Src::Reg(r) if !store_src.sc => write_slice(&run.regs.d[r][..len], dst_chunk),
-                Src::Reg(r) => {
-                    let v = run.regs.d[r][0];
-                    if let Some(mc) = mchunk {
-                        for (d, &b) in dst_chunk.iter_mut().zip(mc) {
-                            *d = f64::pick(b, v, *d);
-                        }
-                    } else {
-                        dst_chunk.fill(v);
+            }
+            fn write_sc<T: Lane>(v: T, dst_c: &mut [T], mc: Option<&[bool]>) {
+                if let Some(mc) = mc {
+                    for (d, &b) in dst_c.iter_mut().zip(mc) {
+                        *d = T::pick(b, v, *d);
                     }
+                } else {
+                    dst_c.fill(v);
                 }
-                Src::KD(v) => {
-                    if let Some(mc) = mchunk {
-                        for (d, &b) in dst_chunk.iter_mut().zip(mc) {
-                            *d = f64::pick(b, v, *d);
+            }
+            let (regs, out_chunks) = (&scratch.regs, &scratch.out_chunks);
+            for (r, spec) in self.outs.iter().enumerate() {
+                if plan.direct.contains(&Some(r)) || plan.out_guard[r].is_some_and(|g| !on[g]) {
+                    continue;
+                }
+                match *spec {
+                    OutSpec::Buf(_, idx) => match &mut dsts[r] {
+                        OutSlice::Dbl(d) => {
+                            let s = plan.reg[r].map_or(&out_chunks.d[idx], |k| &regs.d[k]);
+                            write_sl(&s[..len], &mut d[c0..c0 + len], mchunk)
                         }
-                    } else {
-                        dst_chunk.fill(v);
-                    }
-                }
-                Src::In(k) if Some(k) != target_in => {
-                    let s = f64::of(&ins[k]);
-                    if store_src.sc {
-                        let v = s[0];
-                        if let Some(mc) = mchunk {
-                            for (d, &b) in dst_chunk.iter_mut().zip(mc) {
-                                *d = f64::pick(b, v, *d);
+                        OutSlice::Int(d) | OutSlice::Lgl(d) => {
+                            let s = plan.reg[r].map_or(&out_chunks.i[idx], |k| &regs.i[k]);
+                            write_sl(&s[..len], &mut d[c0..c0 + len], mchunk)
+                        }
+                    },
+                    OutSpec::One(o) => match &mut dsts[r] {
+                        OutSlice::Dbl(d) => {
+                            let v = match o.src {
+                                Src::KD(x) => x,
+                                Src::In(k) => f64::of(&ins[k])[0],
+                                Src::Reg(rg) => regs.d[rg][0],
+                                _ => unreachable!("scalar dbl out"),
+                            };
+                            write_sc(v, &mut d[c0..c0 + len], mchunk);
+                        }
+                        OutSlice::Int(d) | OutSlice::Lgl(d) => {
+                            let v = match o.src {
+                                Src::KI(x) => x,
+                                Src::In(k) => i32::of(&ins[k])[0],
+                                Src::Reg(rg) => regs.i[rg][0],
+                                _ => unreachable!("scalar int out"),
+                            };
+                            write_sc(v, &mut d[c0..c0 + len], mchunk);
+                        }
+                    },
+                    OutSpec::Pass(k) => {
+                        if target_ins[r] == Some(k) {
+                            continue;
+                        }
+                        match &mut dsts[r] {
+                            OutSlice::Dbl(d) => {
+                                let s = f64::of(&ins[k]);
+                                if s.len() == 1 {
+                                    write_sc(s[0], &mut d[c0..c0 + len], mchunk);
+                                } else {
+                                    write_sl(&s[c0..c0 + len], &mut d[c0..c0 + len], mchunk);
+                                }
                             }
-                        } else {
-                            dst_chunk.fill(v);
+                            OutSlice::Int(d) | OutSlice::Lgl(d) => {
+                                let s = i32::of(&ins[k]);
+                                if s.len() == 1 {
+                                    write_sc(s[0], &mut d[c0..c0 + len], mchunk);
+                                } else {
+                                    write_sl(&s[c0..c0 + len], &mut d[c0..c0 + len], mchunk);
+                                }
+                            }
                         }
-                    } else {
-                        write_slice(&s[c0..c0 + len], dst_chunk);
                     }
                 }
-                Src::Site(k) => write_slice(&sites[k][c0..c0 + len], dst_chunk),
-                _ => {}
             }
             c0 += len;
         }
-        scratch.regs = run.regs;
+        scratch.site_chunks = site_chunks;
         Ok(())
     }
 
-    /// Gated conditional update under the fast generator: evaluates `gate`, and draws
-    /// from `draw_unif` only for rows where `gate` is not `FALSE`.
+    /// Evaluate every rule over `n` rows into reusable buffers inside `scratch`,
+    /// invoking `consume` with borrowed `Vals` views (zero per-call output `Vec`
+    /// allocations, ideal for chunked pair-view evaluations like Flocking).
+    pub fn eval_into_scratch<R>(
+        &self,
+        ins: &[Vals<'_>],
+        n: usize,
+        h: &dyn Host,
+        scratch: &mut FusedScratch,
+        consume: impl FnOnce(&[Vals<'_>]) -> R,
+    ) -> Result<R, Fallback> {
+        // (rows given in pieces: a reduction is not one over all of them)
+        if !self.can_run(ins, n)
+            || self.sites != 0
+            || !self.pre.is_empty()
+            || u32::try_from(n).is_err()
+        {
+            return Err(Fallback);
+        }
+        fn size_out<T: Default + Clone>(v: &mut Vec<Vec<T>>, k: usize, n: usize) {
+            v.resize_with(v.len().max(k), Vec::new);
+            for b in v.iter_mut().take(k).filter(|b| b.len() < n) {
+                b.resize(n, T::default());
+            }
+        }
+        let mut regs = std::mem::take(&mut scratch.regs);
+        let mut outs = std::mem::take(&mut scratch.out_bufs);
+        regs.ensure_chunks(self.nregs);
+        size_out(&mut outs.i, self.nouts[0], n);
+        size_out(&mut outs.d, self.nouts[1], n);
+        size_out(&mut outs.s, self.nouts[2], n);
+        let mut run = self.make_run(ins, &[], &[], None, false, regs, outs, h, Vec::new());
+        for op in &self.pro {
+            run.exec(op, 0, 1);
+        }
+        let mut c0 = 0;
+        while c0 < n && !run.bad.get() {
+            let len = CHUNK.min(n - c0);
+            self.chunk_into_outs(&mut run, c0, len);
+            c0 += len;
+        }
+        let Run {
+            regs, outs, bad, ..
+        } = run;
+        scratch.regs = regs;
+        scratch.out_bufs = outs;
+        if bad.get() {
+            return Err(Fallback);
+        }
+        let mut res = Vec::with_capacity(self.outs.len());
+        for spec in &self.outs {
+            res.push(match *spec {
+                OutSpec::Pass(k) => crate::expr::lend(&ins[k], None),
+                OutSpec::Buf(ty, idx) => match ty {
+                    Ty::Lgl => Vals::Lgl(Cow::Borrowed(&scratch.out_bufs.i[idx][..n])),
+                    Ty::Int => Vals::Int(Cow::Borrowed(&scratch.out_bufs.i[idx][..n])),
+                    Ty::Dbl => Vals::Dbl(Cow::Borrowed(&scratch.out_bufs.d[idx][..n])),
+                    Ty::Str => Vals::Str(Cow::Borrowed(&scratch.out_bufs.s[idx][..n])),
+                },
+                OutSpec::One(o) => self.scalar(o, ins, scratch),
+            });
+        }
+        Ok(consume(&res))
+    }
+
+    /// Evaluate a compiled scalar reduction (`compile_reduce`) over `n` rows in L1
+    /// chunks with zero heap allocations.
+    pub fn eval_reduce(
+        &self,
+        ins: &[Vals<'_>],
+        n: usize,
+        h: &dyn Host,
+        scratch: &mut FusedScratch,
+    ) -> Result<Vals<'static>, Fallback> {
+        let spec = self.red.ok_or(Fallback)?;
+        if !self.can_run(ins, n) || self.sites != 0 || u32::try_from(n).is_err() {
+            return Err(Fallback);
+        }
+        let mut regs = std::mem::take(&mut scratch.regs);
+        regs.ensure_chunks(self.nregs);
+        let mut run = self.make_run(
+            ins,
+            &[],
+            &[],
+            None,
+            false,
+            regs,
+            Regs::default(),
+            h,
+            Vec::new(),
+        );
+        for op in &self.pro {
+            run.exec(op, 0, 1);
+        }
+        if run.bad.get() {
+            scratch.regs = run.regs;
+            return Err(Fallback);
+        }
+        let mut acc = Acc::default();
+        let mut c0 = 0;
+        while c0 < n && !run.bad.get() && !acc.hit {
+            let len = CHUNK.min(n - c0);
+            for op in &self.body {
+                run.exec(op, c0, len);
+            }
+            if !run.bad.get() {
+                spec.chunk(&run, &mut acc, c0, len);
+            }
+            c0 += len;
+        }
+        let bad = run.bad.get();
+        scratch.regs = run.regs;
+        if bad {
+            return Err(Fallback);
+        }
+        let v = spec.value(&acc, self.na_real, h).ok_or(Fallback)?;
+        Ok(v.to_vals())
+    }
+
+    /// Gated conditional update under the fast generator: evaluates `gate`, and has
+    /// `draw` fill in a uniform for each row where `gate` is not `FALSE`.
     pub fn eval_cond_gated(
         &self,
         ins: &[Vals<'_>],
         n: usize,
         h: &dyn Host,
-        mut draw_unif: impl FnMut() -> f64,
+        draw: impl FnMut(&mut [f64]),
         scratch: &mut FusedScratch,
     ) -> Result<Sparse, Fallback> {
         let spec = self.gate.ok_or(Fallback)?;
-        let mut rows: Vec<u32> = Vec::new();
-        let mut ni: Vec<i32> = Vec::new();
-        let mut nd: Vec<f64> = Vec::new();
-        let mut ns: Vec<usize> = Vec::new();
-        let ty = spec.new.ty;
-        let (na_real, na_str) = (self.na_real, self.na_str);
-        #[allow(clippy::too_many_arguments)]
-        fn push<T: Lane>(
-            run: &Run<'_, '_>,
-            spec: GateSpec,
-            old: &[T],
-            na: T,
-            c0: usize,
-            len: usize,
-            draw_unif: &mut impl FnMut() -> f64,
-            rows: &mut Vec<u32>,
-            vals: &mut Vec<T>,
-        ) {
-            let Vw::V(g) = run.v::<i32>(spec.cond, c0, len) else {
-                return;
-            };
-            let thresh = run.v::<f64>(spec.thresh, c0, len);
-            let new = run.v::<T>(spec.new, c0, len);
-            for (i, &gi) in g.iter().enumerate() {
-                if gi == 0 {
-                    continue;
-                }
-                let u = draw_unif();
-                let p = at(thresh, i);
-                let ci = if p.is_nan() {
-                    NA_INT
-                } else {
-                    let hit = match (spec.op, spec.runif_left) {
-                        (Bin::Lt, true) => u < p,
-                        (Bin::Le, true) => u <= p,
-                        (Bin::Gt, true) => u > p,
-                        (Bin::Ge, true) => u >= p,
-                        (Bin::Lt, false) => p < u,
-                        (Bin::Le, false) => p <= u,
-                        (Bin::Gt, false) => p > u,
-                        (Bin::Ge, false) => p >= u,
-                        _ => unreachable!("gate comparison op"),
-                    };
-                    if !hit {
-                        0
-                    } else if gi == NA_INT {
-                        NA_INT
-                    } else {
-                        1
-                    }
+        struct Emit<'b, F>(GateSpec, F, &'b mut Gated);
+        impl<F: FnMut(&mut [f64])> SparseEmit for Emit<'_, F> {
+            #[inline(always)]
+            fn emit<T: Lane>(
+                &mut self,
+                run: &Run<'_, '_>,
+                old: &[T],
+                na: T,
+                c0: usize,
+                len: usize,
+                rows: &mut Vec<u32>,
+                vals: &mut Vec<T>,
+            ) {
+                let Some((dec, drew)) = self.0.decide(run, c0, len, &mut self.1, self.2) else {
+                    return;
                 };
-                if ci == 0 {
-                    continue;
-                }
-                let v = if ci == NA_INT { na } else { at(new, i) };
-                if !T::same(v, old[c0 + i]) {
-                    rows.push((c0 + i) as u32);
-                    vals.push(v);
+                let new = run.v::<T>(self.0.new, c0, len);
+                let old = &old[c0..c0 + len];
+                let at = drew.iter().map(|&i| i as usize);
+                if self.0.auto_true.is_some() {
+                    push_changes(0..len, dec, new, old, na, c0, rows, vals);
+                } else {
+                    push_changes(at, dec, new, old, na, c0, rows, vals);
                 }
             }
         }
-        let target = spec.target;
-        self.run(ins, &[], h, scratch, n, |run, c0, len| match ty {
-            Ty::Dbl => push(
-                run,
-                spec,
-                f64::of(&ins[target]),
-                na_real,
-                c0,
-                len,
-                &mut draw_unif,
-                &mut rows,
-                &mut nd,
-            ),
-            Ty::Str => push(
-                run,
-                spec,
-                usize::of(&ins[target]),
-                na_str,
-                c0,
-                len,
-                &mut draw_unif,
-                &mut rows,
-                &mut ns,
-            ),
-            _ => push(
-                run,
-                spec,
-                i32::of(&ins[target]),
-                NA_INT,
-                c0,
-                len,
-                &mut draw_unif,
-                &mut rows,
-                &mut ni,
-            ),
-        })?;
-        Ok(Sparse {
-            rows,
-            vals: match ty {
-                Ty::Lgl => Vals::Lgl(Cow::Owned(ni)),
-                Ty::Int => Vals::Int(Cow::Owned(ni)),
-                Ty::Dbl => Vals::Dbl(Cow::Owned(nd)),
-                Ty::Str => Vals::Str(Cow::Owned(ns)),
-            },
-        })
+        /// The rows of `at` decided to change whose value does, without a branch.
+        #[allow(clippy::too_many_arguments)]
+        #[inline(never)]
+        fn push_changes<T: Lane>(
+            at_rows: impl ExactSizeIterator<Item = usize>,
+            dec: &[i32],
+            new: Vw<'_, T>,
+            old: &[T],
+            na: T,
+            c0: usize,
+            rows: &mut Vec<u32>,
+            vals: &mut Vec<T>,
+        ) {
+            let mut k = rows.len();
+            rows.resize(k + at_rows.len(), 0);
+            vals.resize(k + at_rows.len(), na);
+            for i in at_rows {
+                let v = T::pick(dec[i] == NA_INT, na, at(new, i));
+                rows[k] = (c0 + i) as u32;
+                vals[k] = v;
+                k += usize::from((dec[i] != 0) & !T::same(v, old[i]));
+            }
+            rows.truncate(k);
+            vals.truncate(k);
+        }
+        let mut gated = scratch.gated.take().unwrap_or_default();
+        let out = self.run_sparse(
+            ins,
+            &[],
+            h,
+            scratch,
+            n,
+            spec.new.ty,
+            spec.target,
+            Emit(spec, draw, &mut gated),
+        );
+        scratch.gated = Some(gated);
+        out
+    }
+
+    /// Zero-allocation in-place gated conditional update into a private target slice `dst`
+    /// (`ins[spec.target]` may be an empty placeholder to avoid aliasing `dst`).
+    pub fn eval_cond_gated_into(
+        &self,
+        ins: &[Vals<'_>],
+        mut dst: OutSlice<'_>,
+        n: usize,
+        h: &dyn Host,
+        mut draw: impl FnMut(&mut [f64]),
+        scratch: &mut FusedScratch,
+    ) -> Result<(), Fallback> {
+        let spec = self.gate.ok_or(Fallback)?;
+        if !self.infallible
+            || self.sites != 0
+            || u32::try_from(n).is_err()
+            || dst.len() != n
+            || dst.ty() != spec.new.ty
+            || ins.len() != self.sig.len()
+        {
+            return Err(Fallback);
+        }
+        let reads_target_directly = |o: Opd| matches!(o.src, Src::In(k) if k == spec.target);
+        if reads_target_directly(spec.cond)
+            || spec.auto_true.is_some_and(reads_target_directly)
+            || reads_target_directly(spec.thresh)
+            || reads_target_directly(spec.new)
+        {
+            return Err(Fallback);
+        }
+        for (j, (v, s)) in ins.iter().zip(&self.sig).enumerate() {
+            if j == spec.target {
+                if dst.ty() != s.0 || s.1 {
+                    return Err(Fallback);
+                }
+            } else if Ty::of(v) != s.0 || v.len() != if s.1 { 1 } else { n } {
+                return Err(Fallback);
+            }
+        }
+        #[inline(never)]
+        fn write_changes<T: Lane>(rows: &[u32], dec: &[i32], new: Vw<'_, T>, na: T, out: &mut [T]) {
+            for &i in rows {
+                let i = i as usize;
+                let v = T::pick(dec[i] == NA_INT, na, at(new, i));
+                out[i] = T::pick(dec[i] != 0, v, out[i]);
+            }
+        }
+        #[inline(never)]
+        fn write_all<T: Lane>(dec: &[i32], new: Vw<'_, T>, na: T, out: &mut [T]) {
+            let v = |d: i32, x: T, o: T| T::pick(d == NA_INT, na, T::pick(d != 0, x, o));
+            match new {
+                Vw::V(x) => {
+                    for ((o, &d), &x) in out.iter_mut().zip(dec).zip(x) {
+                        *o = v(d, x, *o);
+                    }
+                }
+                Vw::S(x) => {
+                    for (o, &d) in out.iter_mut().zip(dec) {
+                        *o = v(d, x, *o);
+                    }
+                }
+            }
+        }
+        fn apply_chunk<T: Lane>(
+            run: &Run<'_, '_>,
+            spec: GateSpec,
+            na: T,
+            c0: usize,
+            out: &mut [T],
+            draw: &mut impl FnMut(&mut [f64]),
+            gated: &mut Gated,
+        ) {
+            let len = out.len();
+            let Some((dec, drew)) = spec.decide(run, c0, len, draw, gated) else {
+                return;
+            };
+            let new = run.v::<T>(spec.new, c0, len);
+            if spec.auto_true.is_none() {
+                write_changes(drew, dec, new, na, out);
+                return;
+            }
+            write_all(dec, new, na, out);
+        }
+        let mut gated = scratch.gated.take().unwrap_or_default();
+        let mut regs = std::mem::take(&mut scratch.regs);
+        regs.ensure_chunks(self.nregs);
+        let mut pro_run = self.make_run(
+            ins,
+            &[],
+            &[],
+            None,
+            false,
+            regs,
+            Regs::default(),
+            h,
+            Vec::new(),
+        );
+        for op in &self.pro {
+            pro_run.exec(op, 0, 1);
+        }
+        debug_assert!(!pro_run.bad.get());
+        let mut regs = pro_run.regs;
+        let mut ascii = pro_run.ascii.into_inner();
+        let mut c0 = 0;
+        while c0 < n {
+            let len = CHUNK.min(n - c0);
+            {
+                let ic = match &dst {
+                    OutSlice::Dbl(s) => InChunk::Dbl(&s[c0..c0 + len]),
+                    OutSlice::Int(s) | OutSlice::Lgl(s) => InChunk::Int(&s[c0..c0 + len]),
+                };
+                let ov = [(spec.target, ic)];
+                let mut chunk_run = self.make_run(
+                    ins,
+                    &ov,
+                    &[],
+                    None,
+                    false,
+                    std::mem::take(&mut regs),
+                    Regs::default(),
+                    h,
+                    std::mem::take(&mut ascii),
+                );
+                for op in &self.body {
+                    chunk_run.exec(op, c0, len);
+                }
+                debug_assert!(!chunk_run.bad.get());
+                regs = chunk_run.regs;
+                ascii = chunk_run.ascii.into_inner();
+            }
+            let view_run = self.make_run(
+                ins,
+                &[],
+                &[],
+                None,
+                false,
+                std::mem::take(&mut regs),
+                Regs::default(),
+                h,
+                std::mem::take(&mut ascii),
+            );
+            match &mut dst {
+                OutSlice::Dbl(s) => apply_chunk(
+                    &view_run,
+                    spec,
+                    self.na_real,
+                    c0,
+                    &mut s[c0..c0 + len],
+                    &mut draw,
+                    &mut gated,
+                ),
+                OutSlice::Int(s) | OutSlice::Lgl(s) => apply_chunk(
+                    &view_run,
+                    spec,
+                    NA_INT,
+                    c0,
+                    &mut s[c0..c0 + len],
+                    &mut draw,
+                    &mut gated,
+                ),
+            }
+            regs = view_run.regs;
+            ascii = view_run.ascii.into_inner();
+            c0 += len;
+        }
+        scratch.gated = Some(gated);
+        scratch.regs = regs;
+        Ok(())
     }
 }
 
-/// Split `cond` into `(gate_without_runif, cmp_op, runif_on_left, threshold)` when
-/// `cond` is a conjunction of at least two terms where exactly one term is
-/// `runif(n()) <op> p` (or `p <op> runif(n())`) with `<op>` in `<, <=, >, >=` and no
-/// other term contains `Node::Runif`.
-fn extract_runif_gate(cond: &Node) -> Option<(Node, Bin, bool, Node)> {
-    fn has_runif(n: &Node) -> bool {
-        match n {
-            Node::Runif => true,
-            Node::Const(_) | Node::Input(_) | Node::ConstVec(_) => false,
-            Node::Unary(_, x) | Node::Libm(_, x) | Node::Cast(_, x) | Node::Abs(x) => has_runif(x),
-            Node::Cse(_, _, x) => has_runif(x),
-            Node::Bin(_, a, b) => has_runif(a) || has_runif(b),
-            Node::IfElse(a, b, c) | Node::Between(a, b, c) => {
-                has_runif(a) || has_runif(b) || has_runif(c)
-            }
-            Node::CaseWhen(p, d) => {
-                p.iter().any(|(c, v)| has_runif(c) || has_runif(v))
-                    || d.as_deref().is_some_and(has_runif)
-            }
-            Node::PMinMax(_, a) | Node::Coalesce(a) => a.iter().any(has_runif),
-            _ => true,
+trait SparseEmit {
+    #[allow(clippy::too_many_arguments)]
+    fn emit<T: Lane>(
+        &mut self,
+        run: &Run<'_, '_>,
+        old: &[T],
+        na: T,
+        c0: usize,
+        len: usize,
+        rows: &mut Vec<u32>,
+        vals: &mut Vec<T>,
+    );
+}
+
+fn node_has_runif(n: &Node) -> bool {
+    match n {
+        Node::Runif => true,
+        Node::Const(_) | Node::Input(_) | Node::ConstVec(_) | Node::Local(_) => false,
+        Node::Unary(_, x) | Node::Libm(_, x) | Node::Cast(_, x) | Node::Abs(x) => node_has_runif(x),
+        Node::Cse(_, _, x) | Node::Let(_, x) => node_has_runif(x),
+        Node::Bin(_, a, b) => node_has_runif(a) || node_has_runif(b),
+        Node::IfElse(a, b, c) | Node::Between(a, b, c) => {
+            node_has_runif(a) || node_has_runif(b) || node_has_runif(c)
+        }
+        Node::CaseWhen(p, d) => {
+            p.iter()
+                .any(|(c, v)| node_has_runif(c) || node_has_runif(v))
+                || d.as_deref().is_some_and(node_has_runif)
+        }
+        Node::PMinMax(_, a) | Node::Coalesce(a) | Node::Block(a) => a.iter().any(node_has_runif),
+        _ => true,
+    }
+}
+
+fn subst_locals(n: &Node, map: &[(usize, Node)]) -> Node {
+    if map.is_empty() {
+        return n.clone();
+    }
+    match n {
+        Node::Local(s) => match map.iter().rev().find(|(k, _)| k == s) {
+            Some((_, v)) => v.clone(),
+            None => n.clone(),
+        },
+        Node::Const(_) | Node::Input(_) | Node::ConstVec(_) | Node::Runif => n.clone(),
+        Node::Unary(op, x) => Node::Unary(*op, Box::new(subst_locals(x, map))),
+        Node::Libm(f, x) => Node::Libm(*f, Box::new(subst_locals(x, map))),
+        Node::Cast(i, x) => Node::Cast(*i, Box::new(subst_locals(x, map))),
+        Node::Abs(x) => Node::Abs(Box::new(subst_locals(x, map))),
+        Node::Cse(s, l, x) => Node::Cse(*s, *l, Box::new(subst_locals(x, map))),
+        Node::Bin(op, a, b) => Node::Bin(
+            *op,
+            Box::new(subst_locals(a, map)),
+            Box::new(subst_locals(b, map)),
+        ),
+        Node::IfElse(a, b, c) => Node::IfElse(
+            Box::new(subst_locals(a, map)),
+            Box::new(subst_locals(b, map)),
+            Box::new(subst_locals(c, map)),
+        ),
+        Node::Between(a, b, c) => Node::Between(
+            Box::new(subst_locals(a, map)),
+            Box::new(subst_locals(b, map)),
+            Box::new(subst_locals(c, map)),
+        ),
+        _ => n.clone(),
+    }
+}
+
+/// Split `cond` into `(gate_without_runif, optional_auto_true, cmp_op, runif_on_left, threshold)`
+/// when `cond` is a conjunction of at least two terms where exactly one term is either
+/// `runif(n()) <op> p` (or `p <op> runif(n())`) or `auto_true | (runif(n()) <op> p)`
+/// with `<op>` in `<, <=, >, >=` and no other term contains `Node::Runif`.
+fn extract_runif_gate(cond: &Node) -> Option<(Node, Option<Node>, Bin, bool, Node)> {
+    fn match_cmp(t: &Node) -> Option<(Bin, bool, Node)> {
+        let Node::Bin(op @ (Bin::Lt | Bin::Le | Bin::Gt | Bin::Ge), a, b) = t else {
+            return None;
+        };
+        if matches!(**a, Node::Runif) && !node_has_runif(b) {
+            Some((*op, true, (**b).clone()))
+        } else if matches!(**b, Node::Runif) && !node_has_runif(a) {
+            Some((*op, false, (**a).clone()))
+        } else {
+            None
         }
     }
     fn collect_and<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
@@ -2199,26 +3984,31 @@ fn extract_runif_gate(cond: &Node) -> Option<(Node, Bin, bool, Node)> {
     if terms.len() < 2 {
         return None;
     }
-    let mut draw_idx: Option<(usize, Bin, bool, Node)> = None;
+    let mut draw_idx: Option<(usize, Option<Node>, Bin, bool, Node)> = None;
     for (i, &t) in terms.iter().enumerate() {
-        if !has_runif(t) {
+        if !node_has_runif(t) {
             continue;
         }
         if draw_idx.is_some() {
             return None;
         }
-        let Node::Bin(op @ (Bin::Lt | Bin::Le | Bin::Gt | Bin::Ge), a, b) = t else {
-            return None;
-        };
-        if matches!(**a, Node::Runif) && !has_runif(b) {
-            draw_idx = Some((i, *op, true, (**b).clone()));
-        } else if matches!(**b, Node::Runif) && !has_runif(a) {
-            draw_idx = Some((i, *op, false, (**a).clone()));
+        if let Some((op, rl, th)) = match_cmp(t) {
+            draw_idx = Some((i, None, op, rl, th));
+        } else if let Node::Bin(Bin::Or, a, b) = t {
+            if !node_has_runif(a) {
+                let (op, rl, th) = match_cmp(b)?;
+                draw_idx = Some((i, Some((**a).clone()), op, rl, th));
+            } else if !node_has_runif(b) {
+                let (op, rl, th) = match_cmp(a)?;
+                draw_idx = Some((i, Some((**b).clone()), op, rl, th));
+            } else {
+                return None;
+            }
         } else {
             return None;
         }
     }
-    let (di, op, runif_left, thresh) = draw_idx?;
+    let (di, auto_true, op, runif_left, thresh) = draw_idx?;
     let mut gate: Option<Node> = None;
     for (i, &t) in terms.iter().enumerate() {
         if i == di {
@@ -2229,7 +4019,7 @@ fn extract_runif_gate(cond: &Node) -> Option<(Node, Bin, bool, Node)> {
             Some(prev) => Node::Bin(Bin::And, Box::new(prev), Box::new(t.clone())),
         });
     }
-    Some((gate?, op, runif_left, thresh))
+    Some((gate?, auto_true, op, runif_left, thresh))
 }
 
 #[cfg(test)]
@@ -2780,16 +4570,17 @@ mod tests {
         );
         let ins = vec![Vals::Dbl(Cow::Borrowed(&x)), Vals::Dbl(Cow::Borrowed(&y))];
         let prog = FusedProg::compile(&[rule], &[None], &ins, &h).unwrap();
-        assert!(prog.can_write_dbl_in_place());
+        assert!(prog.can_write_cols_in_place());
         let mut sc = FusedScratch::default();
         let expected = match &prog.eval(&ins, x.len(), &h, &[], &mut sc).unwrap()[0] {
             Vals::Dbl(v) => v.to_vec(),
             _ => unreachable!(),
         };
-        // Full write in place (target_in = Some(0))
+        // Full write in place (target_ins = [Some(0)])
         let mut dst = x.clone();
         let ins_ph = vec![Vals::Dbl(Cow::Borrowed(&[])), Vals::Dbl(Cow::Borrowed(&y))];
-        prog.eval_into_dbl(&ins_ph, Some(0), &mut dst, None, &h, &[], &mut sc)
+        let mut dsts = vec![OutSlice::Dbl(&mut dst)];
+        prog.eval_into_cols(&ins_ph, &[Some(0)], &mut dsts, None, &h, None, &mut sc)
             .unwrap();
         assert_eq!(dst.len(), expected.len());
         for i in 0..dst.len() {
@@ -2798,8 +4589,17 @@ mod tests {
         // Masked write in place
         let mask: Vec<bool> = (0..x.len()).map(|i| i % 3 != 0).collect();
         let mut dst_m = x.clone();
-        prog.eval_into_dbl(&ins_ph, Some(0), &mut dst_m, Some(&mask), &h, &[], &mut sc)
-            .unwrap();
+        let mut dsts_m = vec![OutSlice::Dbl(&mut dst_m)];
+        prog.eval_into_cols(
+            &ins_ph,
+            &[Some(0)],
+            &mut dsts_m,
+            Some(&mask),
+            &h,
+            None,
+            &mut sc,
+        )
+        .unwrap();
         for i in 0..dst_m.len() {
             let want = if mask[i] { expected[i] } else { x[i] };
             assert_eq!(dst_m[i].to_bits(), want.to_bits(), "masked row {i}");
@@ -2825,14 +4625,15 @@ mod tests {
             Vals::Str(Cow::Borrowed(&non_ascii)),
         ];
         let prog_s = FusedProg::compile(&[rule_s], &[None], &ins_s, &h).unwrap();
-        assert!(prog_s.can_write_dbl_in_place());
+        assert!(prog_s.can_write_cols_in_place());
         let mut dst_s = x.clone();
         let ins_sph = vec![
             Vals::Dbl(Cow::Borrowed(&[])),
             Vals::Str(Cow::Borrowed(&non_ascii)),
         ];
+        let mut dsts_s = vec![OutSlice::Dbl(&mut dst_s)];
         prog_s
-            .eval_into_dbl(&ins_sph, Some(0), &mut dst_s, None, &h, &[], &mut sc)
+            .eval_into_cols(&ins_sph, &[Some(0)], &mut dsts_s, None, &h, None, &mut sc)
             .unwrap();
         assert_eq!(dst_s, x);
     }
@@ -2884,10 +4685,9 @@ mod tests {
                 &ins,
                 state.len(),
                 &h,
-                || {
-                    let u = fixed[drawn];
-                    drawn += 1;
-                    u
+                |u| {
+                    u.copy_from_slice(&fixed[drawn..drawn + u.len()]);
+                    drawn += u.len();
                 },
                 &mut sc,
             )
@@ -2987,5 +4787,198 @@ mod tests {
         let got = fp.eval(&ins, n, &h0, &[draws], &mut sc).unwrap();
         assert_eq!(got.len(), 1);
         assert!(same(&got[0], &want, false));
+
+        // Gated conditional compilation on the same Ising block: draws only when
+        // `black == side` is not FALSE and `Ediff <= 0` is not TRUE.
+        let gp = FusedProg::compile_cond_gated(&rule, 0, &ins, &h0)
+            .expect("Ising block compiles into gated cond");
+        let mut draw_count = 0usize;
+        let mut rng2 = Xoshiro::seeded(42, 7);
+        let sp = gp
+            .eval_cond_gated(
+                &ins,
+                n,
+                &h0,
+                |u| {
+                    draw_count += u.len();
+                    rng2.fill_unif(u);
+                },
+                &mut sc,
+            )
+            .expect("gated eval succeeds");
+        let (Vals::Dbl(ref spin_v), Vals::Dbl(ref nbr_v), Vals::Int(ref black_v)) =
+            (&ins[0], &ins[1], &ins[3])
+        else {
+            unreachable!()
+        };
+        let is_draw_row = |i: usize| black_v[i] == 1 && (2.0 * spin_v[i] * nbr_v[i] > 0.0);
+        let expected_draws = (0..n).filter(|&i| is_draw_row(i)).count();
+        assert_eq!(draw_count, expected_draws);
+        let expanded = sp.expand(&ins[0]);
+        // Re-verify against `expr::eval` by feeding the exact same draws into active rows.
+        let mut rng3 = Xoshiro::seeded(42, 7);
+        let aligned_draws: Vec<f64> = (0..n)
+            .map(|i| if is_draw_row(i) { rng3.unif() } else { 0.5 })
+            .collect();
+        let mut th2 = Plain {
+            draws: aligned_draws,
+        };
+        let want2 = crate::expr::eval(&rule, &ins, n, &mut th2).unwrap();
+        assert!(same(&expanded, &want2, false));
+    }
+
+    #[test]
+    fn eval_into_cols_multi_target_and_pass_aliasing() {
+        let n = 300;
+        let h0 = Plain { draws: vec![] };
+        let mut x: Vec<f64> = (0..n).map(|i| i as f64 * 0.5).collect();
+        let y: Vec<i32> = (0..n).map(|i| (i % 7) as i32).collect();
+        let mut flag: Vec<i32> = (0..n).map(|i| i32::from(i % 2 == 0)).collect();
+        let ins_orig = vec![
+            Vals::Dbl(Cow::Owned(x.clone())),
+            Vals::Int(Cow::Owned(y.clone())),
+            Vals::Lgl(Cow::Owned(flag.clone())),
+        ];
+        // Rule 0: x ~ x + 1.5; Rule 1: flag ~ (x > 10.0) & flag
+        let rules = vec![
+            Node::Bin(
+                Bin::Add,
+                Box::new(Node::Input(0)),
+                Box::new(Node::Const(Konst::Dbl(1.5))),
+            ),
+            Node::Bin(
+                Bin::And,
+                Box::new(Node::Bin(
+                    Bin::Gt,
+                    Box::new(Node::Input(0)),
+                    Box::new(Node::Const(Konst::Dbl(10.0))),
+                )),
+                Box::new(Node::Input(2)),
+            ),
+        ];
+        let fp = FusedProg::compile(&rules, &[None, None], &ins_orig, &h0).unwrap();
+        assert!(fp.can_write_cols_in_place());
+        let mut sc = FusedScratch::default();
+        let want = fp.eval(&ins_orig, n, &h0, &[], &mut sc).unwrap();
+        let mask: Vec<bool> = (0..n).map(|i| i % 3 != 0).collect();
+        let ins_dummy = vec![
+            Vals::Dbl(Cow::Borrowed(&[])),
+            Vals::Int(Cow::Owned(y.clone())),
+            Vals::Lgl(Cow::Borrowed(&[])),
+        ];
+        let mut dsts = vec![OutSlice::Dbl(&mut x), OutSlice::Lgl(&mut flag)];
+        fp.eval_into_cols(
+            &ins_dummy,
+            &[Some(0), Some(2)],
+            &mut dsts,
+            Some(&mask),
+            &h0,
+            None,
+            &mut sc,
+        )
+        .unwrap();
+        let (Vals::Dbl(wx), Vals::Lgl(wf)) = (&want[0], &want[1]) else {
+            unreachable!()
+        };
+        for i in 0..n {
+            let ex = if mask[i] { wx[i] } else { i as f64 * 0.5 };
+            let ef = if mask[i] {
+                wf[i]
+            } else {
+                i32::from(i % 2 == 0)
+            };
+            assert_eq!(x[i].to_bits(), ex.to_bits());
+            assert_eq!(flag[i], ef);
+        }
+        // Pass aliasing another rule's target must safely return Err(Fallback).
+        let pass_rules = vec![
+            Node::Bin(
+                Bin::Add,
+                Box::new(Node::Input(0)),
+                Box::new(Node::Const(Konst::Dbl(1.0))),
+            ),
+            Node::Input(0),
+        ];
+        let fp_pass = FusedProg::compile(&pass_rules, &[None, None], &ins_orig, &h0).unwrap();
+        let mut x2 = vec![0.0; n];
+        let mut dsts2 = vec![OutSlice::Dbl(&mut x), OutSlice::Dbl(&mut x2)];
+        assert!(fp_pass
+            .eval_into_cols(
+                &ins_dummy,
+                &[Some(0), None],
+                &mut dsts2,
+                None,
+                &h0,
+                None,
+                &mut sc
+            )
+            .is_err());
+        let _ = y.len();
+    }
+
+    #[test]
+    fn eval_into_scratch_and_eval_reduce_match_eval() {
+        let n = 400;
+        let mut h = Plain { draws: vec![] };
+        let x: Vec<f64> = (0..n)
+            .map(|i| {
+                if i % 53 == 0 {
+                    -0.0
+                } else {
+                    (i as f64 - 120.0) * 0.37
+                }
+            })
+            .collect();
+        let sparse_m: Vec<i32> = (0..n).map(|i| i32::from(i == 17 || i == 311)).collect();
+        let dense_m: Vec<i32> = (0..n).map(|i| i32::from((i * 7) % 3 == 0)).collect();
+        let na_m: Vec<i32> = (0..n)
+            .map(|i| {
+                if i == 99 {
+                    NA_INT
+                } else {
+                    i32::from(i % 4 == 0)
+                }
+            })
+            .collect();
+        let ins = vec![
+            Vals::Dbl(Cow::Owned(x)),
+            Vals::Lgl(Cow::Owned(sparse_m)),
+            Vals::Lgl(Cow::Owned(dense_m)),
+            Vals::Lgl(Cow::Owned(na_m)),
+        ];
+        let mut sc = FusedScratch::default();
+        // `eval_into_scratch` across two calls reusing buffers
+        let r = vec![Node::Bin(
+            Bin::Mul,
+            Box::new(Node::Input(0)),
+            Box::new(Node::Const(Konst::Dbl(2.5))),
+        )];
+        let fp = FusedProg::compile(&r, &[None], &ins, &h).unwrap();
+        let want_s = fp.eval(&ins, n, &h, &[], &mut sc).unwrap();
+        for _ in 0..2 {
+            let ok = fp
+                .eval_into_scratch(&ins, n, &h, &mut sc, |vs| same(&vs[0], &want_s[0], false))
+                .unwrap();
+            assert!(ok);
+        }
+        // `eval_reduce`: sparse, dense, NA, na.rm
+        for &m_idx in &[1usize, 2, 3] {
+            for na_rm in [false, true] {
+                let inner = Node::Index(Box::new(Node::Input(0)), Box::new(Node::Input(m_idx)));
+                let node = if na_rm {
+                    Node::ReduceNaRm(Red::Sum, Box::new(inner))
+                } else {
+                    Node::Reduce(Red::Sum, Box::new(inner))
+                };
+                if let Some(rp) = FusedProg::compile_reduce(&node, &ins, &h) {
+                    let got = rp.eval_reduce(&ins, n, &h, &mut sc).unwrap();
+                    let want = crate::expr::eval(&node, &ins, n, &mut h).unwrap();
+                    assert!(
+                        same(&got, &want, false),
+                        "reduce mismatch m_idx={m_idx} na_rm={na_rm}: got={got:?} want={want:?}"
+                    );
+                }
+            }
+        }
     }
 }

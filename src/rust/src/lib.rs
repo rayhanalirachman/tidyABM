@@ -6,6 +6,7 @@
 
 mod alloc;
 mod expr;
+mod helper;
 mod rapi;
 mod reduce;
 mod rng;

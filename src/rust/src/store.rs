@@ -258,7 +258,7 @@ pub(crate) fn numbers_of<'a, T>(x: SEXP, ty: SexpType) -> savvy::Result<Option<&
     unsafe {
         let p = rapi::protect_value(std::ptr::null::<u8>(), move || match ty {
             REALSXP => rapi::REAL_RO(x) as *const u8,
-            rapi::LGLSXP => rapi::LOGICAL(x) as *const u8,
+            rapi::LGLSXP => rapi::LOGICAL_RO(x) as *const u8,
             _ => rapi::INTEGER_RO(x) as *const u8,
         })?;
         Ok(Some(std::slice::from_raw_parts(p as *const T, n)))
@@ -445,41 +445,15 @@ impl AgentStore {
     /// Typed R vector `x` copied into Rust values, with its attributes on a donor.
     fn copy_col(&mut self, x: SEXP, name: u32, mirror: Option<H>) -> savvy::Result<Column<H>> {
         // SAFETY: main thread; `x` is protected by the caller (argument or kept).
-        let (ty, n) = unsafe { (rapi::TYPEOF(x), rapi::Rf_xlength(x) as usize) };
-        // SAFETY: main thread; the data pointer of an ALTREP vector may be made by
-        // allocating, hence `protect`. R's collector does not move objects and `x`
-        // stays protected, so the pointer is valid for the rest of this call.
-        let p = if ty == STRSXP || n == 0 {
-            std::ptr::null()
-        } else {
-            unsafe {
-                rapi::protect_value(std::ptr::null::<u8>(), move || match ty {
-                    REALSXP => rapi::REAL_RO(x) as *const u8,
-                    INTSXP => rapi::INTEGER_RO(x) as *const u8,
-                    _ => rapi::LOGICAL_RO(x) as *const u8,
-                })
-            }?
-        };
-        // SAFETY (all three): `p` points at `n` elements of the type matching `ty`
-        // (R's vector layout); empty vectors are not read through it.
+        let ty = unsafe { rapi::TYPEOF(x) };
         let values = match ty {
-            _ if n == 0 && ty != STRSXP => match ty {
-                REALSXP => Values::Real(Vec::new()),
-                INTSXP => Values::Int(Vec::new()),
-                _ => Values::Lgl(Vec::new()),
-            },
-            REALSXP => {
-                Values::Real(unsafe { std::slice::from_raw_parts(p as *const f64, n) }.to_vec())
-            }
-            INTSXP => {
-                Values::Int(unsafe { std::slice::from_raw_parts(p as *const i32, n) }.to_vec())
-            }
-            LGLSXP => {
-                Values::Lgl(unsafe { std::slice::from_raw_parts(p as *const i32, n) }.to_vec())
-            }
+            REALSXP => Values::Real(numbers_of::<f64>(x, REALSXP)?.unwrap_or(&[]).to_vec()),
+            INTSXP => Values::Int(numbers_of::<i32>(x, INTSXP)?.unwrap_or(&[]).to_vec()),
+            LGLSXP => Values::Lgl(numbers_of::<i32>(x, LGLSXP)?.unwrap_or(&[]).to_vec()),
             _ => {
-                let mut v = Vec::with_capacity(n);
-                for &ch in chars_of(x)? {
+                let cs = chars_of(x)?;
+                let mut v = Vec::with_capacity(cs.len());
+                for &ch in cs {
                     v.push(self.pool.code(ch)?);
                 }
                 Values::Str(v)
@@ -714,6 +688,17 @@ fn put_col(
     }
 }
 
+/// Set `names` attribute on a preserved R object `obj`.
+fn set_names(obj: SEXP, names: &OwnedStringSexp) -> savvy::Result<()> {
+    let n = names.inner();
+    // SAFETY: main thread; both preserved; setting names may allocate.
+    unsafe {
+        rapi::protect(move || {
+            rapi::Rf_setAttrib(obj, rapi::R_NamesSymbol, n);
+        })
+    }
+}
+
 /// Groups as a named list of tibbles (the run's `state$groups`), from the mirrors
 /// where there are any; what is built is kept as mirrors when `cache`.
 fn groups_out(
@@ -739,28 +724,16 @@ fn groups_out(
         // rows yet), and the names of the columns it has now
         put_attrs(gl.inner(), g.frame.as_ref())?;
         let cn = pool.strings(g.cols.iter().map(|c| c.name))?;
-        let (o, n) = (gl.inner(), cn.inner());
-        // SAFETY: main thread; both preserved; setting names may allocate.
-        unsafe {
-            rapi::protect(move || {
-                rapi::Rf_setAttrib(o, rapi::R_NamesSymbol, n);
-            })
-        }?;
+        set_names(gl.inner(), &cn)?;
         out.set_value(i, gl)?;
         if cache {
             g.mirror = Some(keep_elt(&out, i)?);
         }
     }
     let nm = pool.strings(groups.iter().map(|g| g.name))?;
-    let (o, n) = (out.inner(), nm.inner());
-    // SAFETY: main thread; both preserved; setting names may allocate.
-    unsafe {
-        rapi::protect(move || {
-            rapi::Rf_setAttrib(o, rapi::R_NamesSymbol, n);
-        })
-    }?;
+    set_names(out.inner(), &nm)?;
     if cache {
-        *mirror = Some(keep(o)?);
+        *mirror = Some(keep(out.inner())?);
     }
     Ok(out.into())
 }
@@ -871,13 +844,7 @@ impl AgentStore {
                 put_values(&self.pool, v, None, &mut out, i)?;
             }
             let nm = self.pool.strings(cols.iter().map(|c| c.0))?;
-            let (o, n) = (out.inner(), nm.inner());
-            // SAFETY: main thread; both preserved.
-            unsafe {
-                rapi::protect(move || {
-                    rapi::Rf_setAttrib(o, rapi::R_NamesSymbol, n);
-                })
-            }?;
+            set_names(out.inner(), &nm)?;
             Ok(out.into())
         })
     }

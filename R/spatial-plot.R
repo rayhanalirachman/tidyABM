@@ -148,23 +148,34 @@ lattice_frames <- function(result, tick = NULL, all = FALSE,
   }
   d <- result
   if ("tick" %in% names(d)) {
-    if (is.null(tick)) tick <- if (all) sort(unique(d$tick)) else max(d$tick)
-    missing <- setdiff(tick, d$tick)
-    if (length(missing)) {
-      abm_abort(
-        c("Tick{?s} {missing} {?was/were} not recorded.",
-          "i" = "Recorded ticks: {.val {sort(unique(d$tick))}}. See {.arg record} in {.fn abm_run}."),
-        class = "tidyABM_bad_arg", call = call
-      )
+    if (is.null(tick)) {
+      if (all) {
+        tick <- if (nrow(d)) sort(unique(d$tick)) else integer()
+      } else if (nrow(d)) {
+        tick <- max(d$tick)
+        d <- vctrs::vec_slice(d, d$tick == tick)
+      } else {
+        tick <- integer()
+      }
+    } else {
+      missing <- setdiff(tick, d$tick)
+      if (length(missing)) {
+        abm_abort(
+          c("Tick{?s} {missing} {?was/were} not recorded.",
+            "i" = "Recorded ticks: {.val {sort(unique(d$tick))}}. See {.arg record} in {.fn abm_run}."),
+          class = "tidyABM_bad_arg", call = call
+        )
+      }
+      tick <- sort(unique(tick))
+      d <- vctrs::vec_slice(d, d$tick %in% tick)
     }
-    d <- vctrs::vec_slice(d, d$tick %in% tick)
-    tick <- sort(unique(tick))
   } else {
     tick <- integer()
   }
-  mobile <- if (".cell" %in% names(d)) !is.na(d$.cell) else rep(FALSE, nrow(d))
-  list(cells = vctrs::vec_slice(d, !mobile),
-       movers = vctrs::vec_slice(d, mobile),
+  mobile <- if (".cell" %in% names(d)) !is.na(d$.cell) else NULL
+  any_mob <- !is.null(mobile) && any(mobile)
+  list(cells = if (!any_mob) d else vctrs::vec_slice(d, !mobile),
+       movers = if (!any_mob) vctrs::vec_slice(d, 0L) else vctrs::vec_slice(d, mobile),
        tick = tick,
        w = if (nrow(d)) max(d$.x, na.rm = TRUE) else NA_integer_,
        h = if (nrow(d)) max(d$.y, na.rm = TRUE) else NA_integer_)

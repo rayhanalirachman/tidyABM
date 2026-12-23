@@ -11,18 +11,74 @@ pub fn ld_bytes() -> i32 {
 }
 
 /// `sum(x, na.rm = na_rm)` for a double vector.
+#[inline]
 pub fn sum(x: &[f64], na_rm: bool) -> f64 {
-    // SAFETY: the pointer and length describe `x`, which the C code only reads.
-    unsafe { rapi::tidyabm_ld_sum(x.as_ptr(), x.len() as isize, na_rm as i32) }
+    #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+    {
+        let mut s = 0.0f64;
+        if !na_rm {
+            for &v in x {
+                s += v;
+            }
+        } else {
+            for &v in x {
+                if !v.is_nan() {
+                    s += v;
+                }
+            }
+        }
+        s
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+    {
+        // SAFETY: the pointer and length describe `x`, which the C code only reads.
+        unsafe { rapi::tidyabm_ld_sum(x.as_ptr(), x.len() as isize, na_rm as i32) }
+    }
 }
 
 /// `mean(x)` for a double vector (NA removal, if wanted, is done by the caller as
 /// `mean.default()` does). An empty vector gives the C helper's run-time `0/0`,
 /// whose NaN sign bit is the hardware's, as in R (no `f64::NAN` constant: its sign
 /// bit is clear, R's is set on x86_64).
+#[inline]
 pub fn mean(x: &[f64]) -> f64 {
-    // SAFETY: as for `sum`.
-    unsafe { rapi::tidyabm_ld_mean(x.as_ptr(), x.len() as isize) }
+    #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+    {
+        if x.is_empty() {
+            // SAFETY: delegates empty 0/0 NaN sign bit to the C helper.
+            return unsafe { rapi::tidyabm_ld_mean(x.as_ptr(), 0) };
+        }
+        let n = x.len() as f64;
+        let mut s = 0.0f64;
+        for &v in x {
+            s += v;
+        }
+        s /= n;
+        if s.is_finite() {
+            let mut t = 0.0f64;
+            for &v in x {
+                t += v - s;
+            }
+            return s + t / n;
+        }
+        let mut s2 = 0.0f64;
+        for &v in x {
+            s2 += v / n;
+        }
+        if s2.is_finite() {
+            let mut t = 0.0f64;
+            for &v in x {
+                t += (v - s2) / n;
+            }
+            s2 += t;
+        }
+        s2
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+    {
+        // SAFETY: as for `sum`.
+        unsafe { rapi::tidyabm_ld_mean(x.as_ptr(), x.len() as isize) }
+    }
 }
 
 /// `mean(x)` for an integer vector without NA; empty as in [`mean`].
@@ -32,9 +88,29 @@ pub fn mean_int(x: &[i32]) -> f64 {
 }
 
 /// `prod(x, na.rm = na_rm)` for a double vector.
+#[inline]
 pub fn prod(x: &[f64], na_rm: bool) -> f64 {
-    // SAFETY: as for `sum`.
-    unsafe { rapi::tidyabm_ld_prod(x.as_ptr(), x.len() as isize, na_rm as i32) }
+    #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+    {
+        let mut s = 1.0f64;
+        if !na_rm {
+            for &v in x {
+                s *= v;
+            }
+        } else {
+            for &v in x {
+                if !v.is_nan() {
+                    s *= v;
+                }
+            }
+        }
+        s
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+    {
+        // SAFETY: as for `sum`.
+        unsafe { rapi::tidyabm_ld_prod(x.as_ptr(), x.len() as isize, na_rm as i32) }
+    }
 }
 
 /// `cumsum(x)` for a double vector.
@@ -65,6 +141,15 @@ pub fn cov_narm(x: &[f64]) -> f64 {
     assert!(x.iter().filter(|v| !v.is_nan()).take(2).count() == 2);
     // SAFETY: `x` is read for `x.len()` elements.
     unsafe { rapi::tidyabm_ld_cov_narm(x.as_ptr(), x.len() as isize) }
+}
+
+/// [`cov_narm`] of `x` and of `y`, and [`cov`]: one length, at least 2, no `NaN`.
+pub fn cov3(x: &[f64], y: &[f64]) -> [f64; 3] {
+    assert!(x.len() == y.len() && x.len() >= 2);
+    let mut out = [0.0; 3];
+    // SAFETY: both pointers are read for `x.len()` elements, `out` written for 3.
+    unsafe { rapi::tidyabm_ld_cor(x.as_ptr(), y.as_ptr(), x.len() as isize, out.as_mut_ptr()) };
+    out
 }
 
 /// `x %% y`, or `x %/% y` (`div`), over `m` rows, operands of length 1 or `m`;
@@ -113,6 +198,42 @@ pub fn group_sum(x: &[f64], g: &[i32], ngroups: usize, na_rm: bool) -> Result<Ve
         -1 => Err("out of memory".into()),
         _ => Err(format!("group codes must be in 1..{ngroups}")),
     }
+}
+
+/// `sum()` per segment of several columns over the same segments: what [`seg_agg()`] gives
+/// each of them, in one pass (their sums do not wait for each other).
+pub fn seg_sums(cols: &mut [(&[f64], &mut [f64])], seg_agent: &[usize], seg_end: &[usize]) {
+    #[allow(clippy::needless_range_loop)] // row by row, across the columns
+    fn pass<const N: usize>(
+        cols: &mut [(&[f64], &mut [f64])],
+        seg_agent: &[usize],
+        seg_end: &[usize],
+    ) {
+        let mut a = 0;
+        for (&dst, &b) in seg_agent.iter().zip(seg_end) {
+            let xs: [&[f64]; N] = std::array::from_fn(|c| &cols[c].0[a..b]);
+            let mut s = [0.0f64; N];
+            for i in 0..b - a {
+                for c in 0..N {
+                    s[c] += xs[c][i];
+                }
+            }
+            for c in 0..N {
+                cols[c].1[dst] = s[c];
+            }
+            a = b;
+        }
+    }
+    assert_eq!(seg_agent.len(), seg_end.len());
+    let (sixes, rest) = cols.split_at_mut(cols.len() / 6 * 6);
+    let (twos, ones) = rest.split_at_mut(rest.len() / 2 * 2);
+    sixes
+        .chunks_mut(6)
+        .for_each(|c| pass::<6>(c, seg_agent, seg_end));
+    twos.chunks_mut(2)
+        .for_each(|c| pass::<2>(c, seg_agent, seg_end));
+    ones.chunks_mut(1)
+        .for_each(|c| pass::<1>(c, seg_agent, seg_end));
 }
 
 /// Batched per-segment `sum` (`is_mean == false`) or `mean` (`is_mean == true`)

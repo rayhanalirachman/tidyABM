@@ -118,11 +118,28 @@ scalar or per-agent `range =`, `axes_only`, `when =`, wired and patchless
 
 A step or individual rule stays on the R engine when it uses:
 
-* User-defined R functions, `Map()`/`lapply()`, or list-column manipulation
+* `Map()`/`lapply()` in the formula itself, or list-column manipulation
+* Your own R functions, except as described below
 * Pair-level `abm_match(weight =)` / `among =` expressions (other than bare
   `.R`/`.R_back`), or tied candidate weights in `abm_match(pair = "one_of", weight =)`
 * Non-default `RNGkind()` combinations outside the verified set
 * Relation writes that introduce brand-new columns on `rel$edges`
+
+### Your own functions
+
+Short functions of vectors are compiled with the formula that calls them. A
+function with a loop (`for`, `while`, `repeat`, `sapply()`, `vapply()`, `lapply()`,
+`apply()`, `replicate()`), called from `abm_rules()` or `abm_global()`, is run by
+the Rust engine statement by statement: vectors, matrices, lists, strings,
+`switch()`, `x$a[i] <- v`, functions inside functions, the usual arithmetic,
+sorting, set and matrix functions, and draws with `sample()`, `runif()`, `rnorm()`,
+`rexp()`, `rpois()`, `rbinom()`, `rbeta()` and `rlnorm()`. The numbers and the
+draws are R's.
+
+R runs the whole function instead if it uses anything else: data frames, `...`,
+functions of other packages, text functions such as `paste()`, `print()`, or a
+value whose names would be part of the result. A function without a loop also stays
+on R, whose vector functions already do its work in C.
 
 For profiling, `abm_rules()` steps that mix native and R rules run compiled
 rules natively and call R only for the uncompiled rules.
@@ -174,6 +191,6 @@ tidyABM runs Schelling large on its default worker threads; the other
 frameworks and models run on one thread. With `options(tidyABM.threads = 1)`
 Schelling large takes about 12.4 ms.
 
-Models with steps that stay on R (such as user-defined R functions) or many tiny
+Models with steps that stay on R (such as functions that use data frames) or many tiny
 per-pair groups gain less from the Rust engine than models written in the
 built-in grammar. `NEWS.md` lists the before and after of each speed-up.

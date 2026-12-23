@@ -98,52 +98,12 @@ rx_fns <- function() {
       match = base::match, duplicated = base::duplicated, union = base::union,
       intersect = base::intersect, setdiff = base::setdiff, tabulate = base::tabulate,
       as.logical = base::as.logical, rep = base::rep, numeric = base::numeric,
-      integer = base::integer, sin = base::sin, cos = base::cos, tan = base::tan,
-      tanh = base::tanh,
-      pnorm = stats::pnorm, qnorm = stats::qnorm, plogis = stats::plogis,
+      integer = base::integer,
       # group 3
       rbeta = stats::rbeta, rgamma = stats::rgamma, rgeom = stats::rgeom),
       rx_plain_fns(), rx_g4_fns())
   }
   .rx_memo$fns
-}
-
-rx_fn_names <- c(
-  "(", "{", "<-", "&&", "||", "[[", "[<-", "[[<-",
-  "-", "+", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&", "|", "!",
-  "is.na", "is.finite", "is.infinite", "is.nan", "pmin", "pmax", "exp", "log",
-  "sqrt", "sum", "mean", "any", "all", "runif", "if_else", "case_when",
-  "between", "ifelse", "c", "coalesce", "%in%", "sample", "sample.int", "for",
-  "break", "next", "$",
-  "seq_len", "seq_along", "rnorm", "rbinom", "rpois", "rexp", "rlnorm", "[", "if",
-  "^", "%%", "%/%", "abs", "sign", "floor", "ceiling", "trunc", "round",
-  "signif", "cumsum", "cumprod", "cummax", "cummin", "as.integer", "as.numeric",
-  "as.double", "min", "max", "log2", "log10", "log1p", "expm1", "median", "sd",
-  "which", "which.min", "which.max", "unique", "length", "isTRUE", "bitwAnd",
-  "rank", "table", "sort", "order", "rev", "var", "prod", "diff", "head", "tail",
-  "quantile", "match", "duplicated", "union", "intersect", "setdiff", "tabulate",
-  "as.logical", "rep", "numeric", "integer", "sin", "cos", "tan", "tanh", "pnorm",
-  "qnorm", "plogis", "rbeta", "rgamma", "rgeom", rx_trig, names(rx_dist_kinds), rx_g4
-)
-
-# the set operations dplyr exports (the generics package's): for the bare vectors
-# the evaluator takes, their default method calls base's
-rx_fn_is <- function(f, got) {
-  identical(got, rx_fns()[[f]]) ||
-    (f %in% c("union", "intersect", "setdiff") && isNamespaceLoaded("generics") &&
-       identical(got, getExportedValue("generics", f)))
-}
-
-rx_draw_heads <- c("runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm",
-                   "rbeta", "rgamma", "rgeom")
-# Box-Muller keeps its second normal outside `.Random.seed`, so a native step that
-# drew normals (rnorm, rlnorm, rgamma, rgeom, rpois) and then declined would replay
-# from a restored seed with a stale kept value: no native draws under it
-rx_rng_heads_ok <- function(heads) {
-  if ("rbinom" %in% heads && !rust_rng_ok("rbinom")) return(FALSE)
-  if (any(rx_draw_heads %in% heads) &&
-      (!rust_rng_ok() || identical(RNGkind()[[2L]], "Box-Muller"))) return(FALSE)
-  TRUE
 }
 
 # Base functions whose arguments are compiled as they stand: their arity
@@ -156,6 +116,41 @@ rx_plain <- list(
   expm1 = c(1, 1), median = c(1, 1), sd = c(1, 1), which = c(1, 1),
   which.min = c(1, 1), which.max = c(1, 1), unique = c(1, 1), length = c(1, 1),
   isTRUE = c(1, 1), bitwAnd = c(2, 2), var = c(1, 2))
+
+rx_draw_heads <- c("runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm",
+                   "rbeta", "rgamma", "rgeom")
+
+rx_fr3_fns <- c("coalesce", "sum", "mean", "any", "all", "between", "ifelse",
+                rx_draw_heads, "c", "rank", "table", "sort", "order", "rev", "prod", "diff",
+                "head", "tail", "quantile", "match", "duplicated", "union", "intersect",
+                "setdiff", "tabulate", "as.logical", "rep", "numeric", "integer",
+                names(rx_plain), rx_trig, names(rx_dist_kinds), rx_g4)
+
+rx_fn_names <- unique(c(
+  "(", "{", "<-", "&&", "||", "[[", "[<-", "[[<-", "[", "$",
+  "-", "+", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&", "|", "!",
+  "is.na", "is.finite", "is.infinite", "is.nan", "pmin", "pmax", "exp", "log",
+  "sqrt", "if_else", "case_when", "%in%", "for", "break", "next", "if",
+  "seq_len", "seq_along", rx_fr3_fns
+))
+
+# the set operations dplyr exports (the generics package's): for the bare vectors
+# the evaluator takes, their default method calls base's
+rx_fn_is <- function(f, got) {
+  identical(got, rx_fns()[[f]]) ||
+    (f %in% c("union", "intersect", "setdiff") && isNamespaceLoaded("generics") &&
+       identical(got, getExportedValue("generics", f)))
+}
+
+# Box-Muller keeps its second normal outside `.Random.seed`, so a native step that
+# drew normals (rnorm, rlnorm, rgamma, rgeom, rpois) and then declined would replay
+# from a restored seed with a stale kept value: no native draws under it
+rx_rng_heads_ok <- function(heads) {
+  if ("rbinom" %in% heads && !rust_rng_ok("rbinom")) return(FALSE)
+  if (any(rx_draw_heads %in% heads) &&
+      (!rust_rng_ok() || identical(RNGkind()[[2L]], "Box-Muller"))) return(FALSE)
+  TRUE
+}
 
 rx_plain_fns <- function() {
   lapply(rlang::set_names(names(rx_plain)), function(fn) {
@@ -393,12 +388,14 @@ rx_ns_head <- function(h) {
 # FR3's constructs, compiled apart from [rx_compile()] so their byte code is only
 # built (R's JIT, first use) for a formula that has one: the tick loop's cold
 # start stays as short as before
-rx_fr3_fns <- c("coalesce", "sum", "mean", "any", "all", "between", "ifelse",
-                "runif", "rnorm", "sample", "sample.int", "rbinom", "rpois", "rexp", "rlnorm",
-                "rbeta", "rgamma", "rgeom", "c", "rank", "table", "sort", "order", "rev", "prod", "diff", "head",
-                "tail", "quantile", "match", "duplicated", "union", "intersect", "setdiff",
-                "tabulate", "as.logical", "rep", "numeric", "integer", "sin", "cos", "tan", "tanh",
-                "pnorm", "qnorm", "plogis", names(rx_plain), rx_trig, names(rx_dist_kinds), rx_g4)
+rx_flag <- function(m, a, dflt, fn, no, na_ok = FALSE) {
+  v <- if (a %in% names(m)) m[[a]] else dflt
+  if (!(isTRUE(v) || isFALSE(v) || (na_ok && identical(v, NA)))) {
+    no(paste0("`", fn, "()` with a flag that is not a literal TRUE or FALSE"))
+  }
+  v
+}
+
 rx_walk_fr3 <- function(fn, e, args, nms, walk, walk_branch, no, add_head) {
   if ((fn == "round" || fn == "signif") && identical(nms, c("", "digits"))) nms <- c("", "")
   if (fn %in% c("coalesce", "between") && !rx_dplyr_ok()) {
@@ -418,24 +415,25 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, walk_branch, no, add_head) {
     }
     return(list("ifelse", walk(args[[1]]), walk_branch(args[[2]]), walk_branch(args[[3]])))
   }
-  if (fn %in% c("sum", "mean", "any", "all") && any(nzchar(nms))) {
+  if (fn %in% c("sum", "mean", "any", "all", "median", "sd", "var") && any(nzchar(nms))) {
     if (!identical(nms, c("", "na.rm"))) no(paste0("`", fn, "()` with other than `na.rm`"))
     narm <- args[[2]]
-    if (!(is.logical(narm) && length(narm) == 1L && !is.na(narm))) no("`na.rm` that is not TRUE or FALSE")
+    if (!(isTRUE(narm) || isFALSE(narm))) no("`na.rm` that is not TRUE or FALSE")
     return(list(if (narm) paste0(fn, "_narm") else fn, walk(args[[1]])))
   }
-  if (fn == "sample.int") {
+  if (fn %in% c("sample", "sample.int")) {
     m <- tryCatch(as.list(match.call(rx_fns()[[fn]], e))[-1], error = function(err) NULL)
-    if (is.null(m) || is.null(m$n) || !all(names(m) %in% c("n", "size", "replace", "prob"))) {
-      no("`sample.int()` with unsupported arguments")
+    first <- if (fn == "sample.int") "n" else "x"
+    if (is.null(m) || is.null(m[[first]]) || !all(names(m) %in% c(first, "size", "replace", "prob"))) {
+      no(paste0("`", fn, "()` with unsupported arguments"))
     }
     rep_flag <- if (is.null(m$replace)) FALSE else m$replace
-    if (!(is.logical(rep_flag) && length(rep_flag) == 1L && !is.na(rep_flag))) {
-      no("`sample.int()` with non-literal `replace`")
+    if (!(isTRUE(rep_flag) || isFALSE(rep_flag))) {
+      no(paste0("`", fn, "()` with non-literal `replace`"))
     }
     sz <- if (is.null(m$size)) NULL else walk(m$size)
     pr <- if (is.null(m$prob)) NULL else walk(m$prob)
-    return(list("sample_int", walk(m$n), sz, rep_flag, pr))
+    return(list(if (fn == "sample.int") "sample_int" else "sample", walk(m[[first]]), sz, rep_flag, pr))
   }
   if (fn %in% c("rbinom", "rpois", "rexp", "rlnorm", "rbeta", "rgamma", "rgeom")) {
     m <- tryCatch(as.list(match.call(rx_fns()[[fn]], e))[-1], error = function(err) NULL)
@@ -487,22 +485,9 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, walk_branch, no, add_head) {
     b <- if (is.null(m$sdlog)) list("const", 1) else walk(m$sdlog)
     return(list("rdist", kind, one, a, b))
   }
-  if (fn %in% c("runif", "rnorm", "sample")) {
+  if (fn %in% c("runif", "rnorm")) {
     m <- tryCatch(as.list(match.call(rx_fns()[[fn]], e))[-1], error = function(err) NULL)
     if (is.null(m)) no(paste0("`", fn, "()` arguments that do not match"))
-    first <- names(m)[[1]]
-    if (fn == "sample") {
-      if (is.null(m$x) || !all(names(m) %in% c("x", "size", "replace", "prob"))) {
-        no("`sample()` with unsupported arguments")
-      }
-      rep_flag <- if (is.null(m$replace)) FALSE else m$replace
-      if (!(is.logical(rep_flag) && length(rep_flag) == 1L && !is.na(rep_flag))) {
-        no("`sample()` with non-literal `replace`")
-      }
-      sz <- if (is.null(m$size)) NULL else walk(m$size)
-      pr <- if (is.null(m$prob)) NULL else walk(m$prob)
-      return(list("sample", walk(m$x), sz, rep_flag, pr))
-    }
     # `n()` draws one per row; a literal 1 (FR8) draws one value
     one <- is.numeric(m$n) && length(m$n) == 1L && is.null(attributes(m$n)) &&
       isTRUE(m$n == 1)
@@ -512,20 +497,10 @@ rx_walk_fr3 <- function(fn, e, args, nms, walk, walk_branch, no, add_head) {
     if (!one) add_head("n")
     p <- if (fn == "runif") c("min", "max") else c("mean", "sd")
     if (!all(names(m) %in% c("n", p))) no(paste0("`", fn, "()` with other arguments"))
-    if (one) {
-      a <- if (is.null(m[[p[1]]])) list("const", 0) else walk(m[[p[1]]])
-      b <- if (is.null(m[[p[2]]])) list("const", 1) else walk(m[[p[2]]])
-      return(list(if (fn == "runif") "runif_ab1" else "rnorm_ab1", a, b))
-    }
-    if (fn == "runif" && length(m) == 1L) return(list("runif"))
-    a <- if (is.null(m[[p[1]]])) list("const", if (fn == "runif") 0 else 0) else walk(m[[p[1]]])
+    if (!one && fn == "runif" && length(m) == 1L) return(list("runif"))
+    a <- if (is.null(m[[p[1]]])) list("const", 0) else walk(m[[p[1]]])
     b <- if (is.null(m[[p[2]]])) list("const", 1) else walk(m[[p[2]]])
-    return(list(if (fn == "runif") "runif_ab" else "rnorm_ab", a, b))
-  }
-  if (fn %in% c("median", "sd", "var") && identical(nms, c("", "na.rm"))) {
-    narm <- args[[2]]
-    if (!(isTRUE(narm) || isFALSE(narm))) no("`na.rm` that is not TRUE or FALSE")
-    return(list(if (narm) paste0(fn, "_narm") else fn, walk(args[[1]])))
+    return(list(paste0(fn, if (one) "_ab1" else "_ab"), a, b))
   }
   if (fn == "rank") {
     m <- tryCatch(as.list(match.call(base::rank, e))[-1], error = function(err) NULL)
@@ -621,11 +596,7 @@ rx_walk_dist <- function(fn, e, walk, no) {
   if (is.null(m) || is.null(m[[pn[1L]]]) || !all(names(m) %in% c(pn[1L], par, flags))) {
     no(paste0("`", fn, "()` with unsupported arguments"))
   }
-  flag <- function(a, dflt) {
-    v <- if (a %in% names(m)) m[[a]] else dflt
-    if (!(isTRUE(v) || isFALSE(v))) no(paste0("`", fn, "()` with a flag that is not a literal TRUE or FALSE"))
-    v
-  }
+  flag <- function(a, dflt) rx_flag(m, a, dflt, fn, no)
   # a parameter as given, else its default (`binom`, `pois`, ... have none)
   opt <- function(a, dflt) {
     if (a %in% names(m)) return(walk(m[[a]]))
@@ -760,13 +731,7 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
   if (fn == "log" && !all(nms %in% c("", "x", "base"))) no("`log()` with other names")
   m <- tryCatch(as.list(match.call(sig, e, expand.dots = FALSE))[-1], error = function(err) NULL)
   if (is.null(m)) no(paste0("`", fn, "()` arguments that do not match"))
-  flag <- function(v, dflt, na_ok = FALSE) {
-    v <- if (is.null(v)) dflt else v
-    if (!(isTRUE(v) || isFALSE(v) || (na_ok && identical(v, NA)))) {
-      no(paste0("`", fn, "()` with a flag that is not a literal TRUE or FALSE"))
-    }
-    v
-  }
+  flag <- function(a, dflt, na_ok = FALSE) rx_flag(m, a, dflt, fn, no, na_ok)
   if (fn == "prod") {
     if (length(m$...) != 1L || !is.null(names(m$...))) no("`prod()` of other than one vector")
     m$x <- m$...[[1]]
@@ -776,7 +741,7 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
     m$x <- m$...[[1]]
     if (length(m$...) == 2L) {
       return(list("order2", walk(m$...[[1]]), walk(m$...[[2]]),
-                  flag(m$decreasing, FALSE), flag(m$na.last, TRUE, TRUE)))
+                  flag("decreasing", FALSE), flag("na.last", TRUE, TRUE)))
     }
   }
   if (is.null(m$x)) no(paste0("`", fn, "()` without `x`"))
@@ -786,11 +751,11 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
     sort = {
       # R marks its result sorted; a vector with NAs carrying that mark is handed
       # back whole by a later `sort()`, NAs included: those stay with R
-      if (!identical(flag(m$na.last, NA, TRUE), NA)) no("`sort()` with `na.last` TRUE or FALSE")
-      list("sort", x, flag(m$decreasing, FALSE))
+      if (!identical(flag("na.last", NA, TRUE), NA)) no("`sort()` with `na.last` TRUE or FALSE")
+      list("sort", x, flag("decreasing", FALSE))
     },
-    order = list("order", x, flag(m$decreasing, FALSE), flag(m$na.last, TRUE, TRUE)),
-    prod = list(if (flag(m$na.rm, FALSE)) "prod_narm" else "prod", x),
+    order = list("order", x, flag("decreasing", FALSE), flag("na.last", TRUE, TRUE)),
+    prod = list(if (flag("na.rm", FALSE)) "prod_narm" else "prod", x),
     head = , tail = list(fn, x, if (is.null(m$n)) list("const", 6L) else walk(m$n)),
     diff = list("diff", x, if (is.null(m$lag)) list("const", 1L) else walk(m$lag),
                 if (is.null(m$differences)) list("const", 1L) else walk(m$differences)),
@@ -804,9 +769,9 @@ rx_walk_g1 <- function(fn, e, args, nms, walk, no) {
         list("log_base", x, walk(b))
       }
     },
-    quantile = structure(c(list(if (flag(m$na.rm, FALSE)) "quantile_narm" else "quantile", x),
+    quantile = structure(c(list(if (flag("na.rm", FALSE)) "quantile_narm" else "quantile", x),
                            if (!is.null(m$probs)) list(walk(m$probs))),
-                         named = if (isTRUE(flag(m$names, TRUE))) TRUE))
+                         named = if (isTRUE(flag("names", TRUE))) TRUE))
 }
 
 # group 2: the arguments matched as the R functions match them (a primitive takes
@@ -825,11 +790,7 @@ rx_walk_g2 <- function(fn, e, args, nms, walk, no) {
   if (is.null(m) || length(m$...)) no(paste0("`", fn, "()` arguments that do not match"))
   # (an argument given as `NULL` is not missing: walked, it declines)
   has <- function(a) a %in% names(m)
-  flag <- function(a, dflt) {
-    v <- if (has(a)) m[[a]] else dflt
-    if (!(isTRUE(v) || isFALSE(v))) no(paste0("`", fn, "()` with a flag that is not a literal TRUE or FALSE"))
-    v
-  }
+  flag <- function(a, dflt) rx_flag(m, a, dflt, fn, no)
   opt <- function(a, dflt = NULL) if (has(a)) walk(m[[a]]) else dflt
   switch(fn,
     match = {
@@ -1159,8 +1120,10 @@ rx_program <- function(step, idx, cols, globals, global_step = FALSE,
     if (is.function(globals[[f[[1]]]])) return(rx_no("a function name is masked"))
   }
   if (!rx_rng_heads_ok(heads)) return(rx_no("an RNG kind the Rust path was not verified under"))
-  # `quantile()`'s names, left off in Rust: only where R drops them too (a rule's column)
+  # `quantile()`'s names, left off in Rust: only where R drops them too (a rule's
+  # column, a global, a measure)
   if (any(vapply(comp, .subset2, NA, "named")) &&
+      !((isTRUE(global_step) || identical(global_step, "values")) && inherits(step, "abm_global")) &&
       !(identical(class(step)[[1]], "abm_rules") && is.null(step$fake) &&
         (isFALSE(global_step) || identical(global_step, "by")))) {
     return(rx_no("`quantile()` with names R keeps here"))
@@ -1228,13 +1191,7 @@ rx_declined <- function(step, reason = rs_rx_reason()) {
 }
 
 # the parts of a step's shape that never change during a run, for the kernels
-# and for "auto" to decide whether a run has anything to compile
-rx_rules_ok <- function(step) {
-  quos <- c(lapply(step$rules, `[[`, "quo"), if (!is.null(step$when)) list(step$when))
-  is.null(step$by) && is.null(step$when) && !any(vapply(rx_rules(step), is_rx_no, NA)) &&
-    !(step$uses_match %||% reads_match(quos)) && !length(cell_vars(quos)) &&
-    !any(vapply(step$rules, function(r) r$target == ".cell" || startsWith(r$target, "partner_"), NA))
-}
+# and for "auto" to decide whether a run has anything to compile:
 # at least one rule compiled (the others are evaluated by R inside the native step)
 rx_rules_mixed_ok <- function(step) {
   if (!is.null(step$by)) return(rx_by_ok(step))

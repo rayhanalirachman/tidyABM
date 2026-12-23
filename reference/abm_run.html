@@ -354,8 +354,9 @@ is tidyABM's own generator, seeded from R's stream at the start of each
 run, so <code><a href="https://rdrr.io/r/base/Random.html" class="external-link">set.seed()</a></code> and <code>seed</code> still reproduce a run; <code>"r"</code> is R's
 generator, draw for draw, so a run is <code><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical()</a></code> to the R engine's.</p></li>
 <li><p><code>tidyABM.threads</code> is how many threads the Rust loop may use, for work that
-splits cleanly, such as grid neighbour sums. The default is the number of
-cores, at most 8; <code>1</code> turns threads off. Results do not depend on it.</p></li>
+splits cleanly, such as grid neighbour sums. The default is two, or one in each
+worker of a sweep on several <code>cores</code>, so that no more than two cores are
+used unless you ask; <code>1</code> turns threads off. Results do not depend on it.</p></li>
 <li><p><code>tidyABM.cores</code> is the default for <code>cores</code> below.</p></li>
 </ul><p>See <code><a href="../articles/engines.html">vignette("engines")</a></code>.</p>
     </div>

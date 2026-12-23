@@ -15,8 +15,8 @@ go) while keeping the interface idiomatic to the tidyverse.
 
 `options(tidyABM.engine = )` (`"auto"`, `"r"`, `"rust"`, `"both"`),
 `tidyABM.rng` (`"fast"`, `"r"`), `tidyABM.threads` (threads for the Rust
-loop; default the number of cores, at most 8) and `tidyABM.cores` (cores
-for a sweep) are described in
+loop; default two) and `tidyABM.cores` (cores for a sweep) are described
+in
 [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md).
 
 ## See also

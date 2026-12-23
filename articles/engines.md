@@ -63,10 +63,10 @@ engines always use R’s generator.
 Some work in the Rust loop splits cleanly across threads: grid neighbour
 sums (as in Schelling) and pair neighbour sums, once the work is above a
 threshold. `options(tidyABM.threads = n)` sets how many threads it may
-use. The default is the number of cores, at most 8, and `1` turns
-threads off. Results are identical for any thread count. This is
-separate from `cores` below, which shares the runs of a sweep between
-processes.
+use. The default is two, the most CRAN allows a package to use, and one
+in each worker of a sweep on several `cores`; `1` turns threads off.
+Results are identical for any thread count. This is separate from
+`cores` below, which shares the runs of a sweep between processes.
 
 ## Bit-for-bit identity
 
@@ -253,8 +253,8 @@ Agents.jl (lower is faster) and in brackets the milliseconds.
 
 The small sizes, the model code and how to rerun are in
 [`dev/abm-comparison`](https://github.com/rayhanalirachman/tidyABM/tree/main/dev/abm-comparison).
-tidyABM runs Schelling large on its default worker threads; the other
-frameworks and models run on one thread. With
+tidyABM ran Schelling large on 8 threads (the default is now two); the
+other frameworks and models run on one thread. With
 `options(tidyABM.threads = 1)` Schelling large takes about 12.4 ms.
 
 Models with steps that stay on R (such as functions that use data

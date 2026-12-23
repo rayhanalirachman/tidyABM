@@ -25,6 +25,14 @@
   [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
   is followed by a step R evaluates could crash R now and then (a match
   table freed while still in use).
+- The Rust loop uses two threads by default, not up to eight, and one in
+  each worker of a sweep on several `cores`, so a run stays within the
+  two cores CRAN allows. Set `options(tidyABM.threads = 8)` for more;
+  results do not depend on it.
+- On Windows the Rust engine no longer uses its own memory allocator,
+  which could end the R session on Intel/AMD machines.
+  [`cor()`](https://rdrr.io/r/stats/cor.html) in a rule now gives R’s
+  last digit on Intel/AMD machines too.
 - Fixed: `R CMD INSTALL` after
   [`pkgload::load_all()`](https://pkgload.r-lib.org/reference/load_all.html)
   installed the unoptimised debug build of the Rust engine.

@@ -730,11 +730,11 @@ subset(grazed$agents, tick == 10 & .group == "sheep", select = c(.id, .cell, ene
 #> # A tibble: 5 × 3
 #>     .id .cell energy
 #>   <int> <int>  <dbl>
-#> 1   101    94      0
-#> 2   102    32      6
-#> 3   103    11      2
-#> 4   104    58     10
-#> 5   105    40      6
+#> 1   101    67      8
+#> 2   102    87      4
+#> 3   103    44      4
+#> 4   104    36      2
+#> 5   105    96      4
 ```
 
 Three things there are worth naming. `cell_<col>` reads the patch each
@@ -973,8 +973,8 @@ model short, fast and reproducible:
     formulas and every step can read it, `params =` can sweep it, and a
     rebuilt world follows it.
 3.  **Built-in steps over your own R functions.** Built-in steps run on
-    the Rust engine. A step that calls a user-defined R function stays
-    on R
+    the Rust engine at full speed. Your own functions run slower, and
+    some only in R
     ([`vignette("engines")`](https://rayhanalirachman.github.io/tidyABM/articles/engines.md)).
 4.  **Conditions in `when =`.** `abm_rules(x ~ ..., when = cond)` reads
     as the rule it is, where `if_else(cond, ..., x)` hides it.

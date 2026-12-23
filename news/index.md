@@ -40,6 +40,102 @@
   give one result alone and another within a sweep. Such a model gives
   different numbers for the same seed than before (with
   `options(tidyABM.rng = "r")` it does not).
+- Faster:
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md)
+  with `within =` (an equality such as `g == own_g`, or a band such as
+  `abs(x - own_x) <= r`), with
+  [`n()`](https://dplyr.tidyverse.org/reference/context.html), `own_`
+  columns or draws in the formula; `abm_match(pair = "one_of")` with a
+  pairwise `among =` or `weight =`; a named
+  [`quantile()`](https://rdrr.io/r/stats/quantile.html) in a global or a
+  measure; `abm_network("complete")`; recording a list global;
+  `within = x > own_x` (and `>=`, `<`, `<=`) with sums, means, counts,
+  [`any()`](https://rdrr.io/r/base/any.html) and
+  [`all()`](https://rdrr.io/r/base/all.html) of the neighbours’ columns;
+  and `abm_match(pair = "nearest", cost =)` where the cost is a
+  distance, such as `abs(x - own_x) + abs(y - own_y)`. Under the default
+  generator a one-sided sum or mean of decimals can differ from R’s in
+  the last digits, as its rounding is corrected. Steps of these kinds
+  that draw at random and used to run in R give different numbers for
+  the same seed under the default generator (with
+  `options(tidyABM.rng = "r")` they do not).
+- Faster: a model’s own functions with loops (`for`, `while`, `repeat`,
+  [`sapply()`](https://rdrr.io/r/base/lapply.html),
+  [`vapply()`](https://rdrr.io/r/base/lapply.html),
+  [`lapply()`](https://rdrr.io/r/base/lapply.html),
+  [`apply()`](https://rdrr.io/r/base/apply.html),
+  [`replicate()`](https://rdrr.io/r/base/lapply.html)), such as a market
+  that matches buyers and sellers one at a time, now run in Rust when
+  called from
+  [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+  or
+  [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md),
+  matrices, lists, strings and random draws included. They give R’s
+  numbers, with the same draws for a seed. R runs the function itself
+  where it uses something the Rust engine does not know. See
+  [`vignette("engines")`](https://rayhanalirachman.github.io/tidyABM/articles/engines.md).
+- Faster: rules that draw one number per agent after
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md)
+  or with `.by`, such as `x ~ x + rnorm(n(), 0, k)`, no longer draw pair
+  by pair or group by group (5 to 18 times as fast), and
+  [`rnorm()`](https://rdrr.io/r/stats/Normal.html) is about 4 times as
+  fast (the ziggurat method). Models that use them give different
+  numbers for the same seed under the default generator (with
+  `options(tidyABM.rng = "r")` they do not).
+- Faster: `reps`, `params` and `scenarios` with every tick recorded (the
+  default) run 1.6 to 2.8 times as fast. Text columns such as `.group`
+  are kept as whole numbers into their distinct strings until something
+  reads them; results are the same.
+- Faster, with the same seeded results: random pairs, one partner from a
+  network, `uphill()` moves along the axes, ring networks, `any(x == k)`
+  and `all(x == k)` on a grid, and sums over the neighbours within a
+  distance (1.3 to 1.6 times as fast in the Voter, Sugarscape, Wealth,
+  Fire and Flocking models).
+- Faster, with the same seeded results: births and deaths change the
+  agents’ columns in place (with R 4.6 or later) and two-group matches
+  no longer sort, which makes the Wolf-Sheep model twice as fast;
+  several sums in one
+  [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md)
+  take one pass over the agents; rules that draw only for some agents;
+  grid neighbours; and
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+  (1.1 to 1.4 times as fast in small models).
+- Faster, with the same seeded results: rules that only R can evaluate,
+  such as `m ~ list(market(p, q))` or `x ~ rowSums(m[[1]])`, are called
+  straight from the Rust loop; a model’s own functions with loops;
+  matrix products; `.by` groups that stay the same from tick to tick;
+  `%in%` with many values,
+  [`order()`](https://rdrr.io/r/base/order.html) and
+  [`cor()`](https://rdrr.io/r/stats/cor.html); and formulas that read
+  values from the script around them (large macro models run 1.4 to 3
+  times as fast, the Ising model 1.2 to 1.6 times).
+- Fixed: two
+  [`abm_go()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_go.md)
+  run one after the other on the same model object, whose network or
+  grid
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md)
+  steps differed only in the column they set or in
+  [`sum()`](https://rdrr.io/r/base/sum.html) against
+  [`mean()`](https://rdrr.io/r/base/mean.html), could both run the first
+  one’s rules: `x ~ sum(y)` after `x ~ mean(y)` gave the mean.
+- Fixed: under the Rust engine,
+  [`sum()`](https://rdrr.io/r/base/sum.html) of a single-value global in
+  [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md),
+  such as `total ~ sum(k)` with `globals = list(k = 3)`, gave the value
+  times the number of agents in models with more than a few dozen
+  agents.
+- Fixed: on a grid, rules of one
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md)
+  that read each other’s whole-number columns, such as
+  `a ~ sum(b), b ~ sum(a)`, could read the new `a` instead of the old
+  one.
+- Fixed: in `abm_neighbours(within = id2 == own_ref)`, where no two
+  agents share an `id2`, an agent whose `own_ref` is `NA` had an agent
+  whose `id2` is `NA` as a neighbour. It now has none, as with keys that
+  repeat.
+- Fixed: an aggregate over a pair column in `abm_match(among =)`, such
+  as `x > max(own_x, 0.5)`, is taken over all pairs, as the R engine
+  does.
 - Faster: `abm_match(pair = "nearest")` (1-D/2-D spatial index and
   low-memory `cost =`), `abm_match(pair = "one_of", weight =)`
   (including tied weights under the default `fast` generator, keeping
@@ -424,7 +520,7 @@
   `n`, [`quantile()`](https://rdrr.io/r/stats/quantile.html) with
   `type =`, `sort(na.last = TRUE)`, a
   [`quantile()`](https://rdrr.io/r/stats/quantile.html) whose names R
-  would keep in a global or a measure,
+  would keep in a list global,
   [`match()`](https://rdrr.io/r/base/match.html) of strings or with
   `incomparables`, a fractional
   [`rep()`](https://rdrr.io/r/base/rep.html) count, a `nomatch` or flag

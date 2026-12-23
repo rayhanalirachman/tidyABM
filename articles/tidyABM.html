@@ -677,11 +677,11 @@ updates <code>.cell</code> via <code><a href="../reference/abm_move.html">abm_mo
 <span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 5 × 3</span></span></span>
 <span><span class="co">#&gt;     .id .cell energy</span></span>
 <span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>   101    94      0</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>   102    32      6</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>   103    11      2</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span>   104    58     10</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span>   105    40      6</span></span></code></pre></div>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>   101    67      8</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>   102    87      4</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>   103    44      4</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span>   104    36      2</span></span>
+<span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span>   105    96      4</span></span></code></pre></div>
 <p>Three things there are worth naming. <code>cell_&lt;col&gt;</code>
 reads the patch each mobile agent is standing on without a separate
 <code><a href="../reference/abm_neighbours.html">abm_neighbours()</a></code> lookup, and <code>when =</code> narrows
@@ -889,8 +889,8 @@ reused.</li>
 <code>params =</code> can sweep it, and a rebuilt world follows it.</li>
 <li>
 <strong>Built-in steps over your own R functions.</strong> Built-in
-steps run on the Rust engine. A step that calls a user-defined R
-function stays on R (<code><a href="../articles/engines.html">vignette("engines")</a></code>).</li>
+steps run on the Rust engine at full speed. Your own functions run
+slower, and some only in R (<code><a href="../articles/engines.html">vignette("engines")</a></code>).</li>
 <li>
 <strong>Conditions in <code>when =</code>.</strong>
 <code>abm_rules(x ~ ..., when = cond)</code> reads as the rule it is,

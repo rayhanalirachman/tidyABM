@@ -156,15 +156,48 @@ measures, checks, and `until =`.
 
 A step or individual rule stays on the R engine when it uses:
 
-- User-defined R functions,
-  [`Map()`](https://rdrr.io/r/base/funprog.html)/[`lapply()`](https://rdrr.io/r/base/lapply.html),
-  or list-column manipulation
+- [`Map()`](https://rdrr.io/r/base/funprog.html)/[`lapply()`](https://rdrr.io/r/base/lapply.html)
+  in the formula itself, or list-column manipulation
+- Your own R functions, except as described below
 - Pair-level `abm_match(weight =)` / `among =` expressions (other than
   bare `.R`/`.R_back`), or tied candidate weights in
   `abm_match(pair = "one_of", weight =)`
 - Non-default [`RNGkind()`](https://rdrr.io/r/base/Random.html)
   combinations outside the verified set
 - Relation writes that introduce brand-new columns on `rel$edges`
+
+### Your own functions
+
+Short functions of vectors are compiled with the formula that calls
+them. A function with a loop (`for`, `while`, `repeat`,
+[`sapply()`](https://rdrr.io/r/base/lapply.html),
+[`vapply()`](https://rdrr.io/r/base/lapply.html),
+[`lapply()`](https://rdrr.io/r/base/lapply.html),
+[`apply()`](https://rdrr.io/r/base/apply.html),
+[`replicate()`](https://rdrr.io/r/base/lapply.html)), called from
+[`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+or
+[`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md),
+is run by the Rust engine statement by statement: vectors, matrices,
+lists, strings, [`switch()`](https://rdrr.io/r/base/switch.html),
+`x$a[i] <- v`, functions inside functions, the usual arithmetic,
+sorting, set and matrix functions, and draws with
+[`sample()`](https://rdrr.io/r/base/sample.html),
+[`runif()`](https://rdrr.io/r/stats/Uniform.html),
+[`rnorm()`](https://rdrr.io/r/stats/Normal.html),
+[`rexp()`](https://rdrr.io/r/stats/Exponential.html),
+[`rpois()`](https://rdrr.io/r/stats/Poisson.html),
+[`rbinom()`](https://rdrr.io/r/stats/Binomial.html),
+[`rbeta()`](https://rdrr.io/r/stats/Beta.html) and
+[`rlnorm()`](https://rdrr.io/r/stats/Lognormal.html). The numbers and
+the draws are R’s.
+
+R runs the whole function instead if it uses anything else: data frames,
+`...`, functions of other packages, text functions such as
+[`paste()`](https://rdrr.io/r/base/paste.html),
+[`print()`](https://rdrr.io/r/base/print.html), or a value whose names
+would be part of the result. A function without a loop also stays on R,
+whose vector functions already do its work in C.
 
 For profiling,
 [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
@@ -224,7 +257,7 @@ tidyABM runs Schelling large on its default worker threads; the other
 frameworks and models run on one thread. With
 `options(tidyABM.threads = 1)` Schelling large takes about 12.4 ms.
 
-Models with steps that stay on R (such as user-defined R functions) or
-many tiny per-pair groups gain less from the Rust engine than models
-written in the built-in grammar. `NEWS.md` lists the before and after of
-each speed-up.
+Models with steps that stay on R (such as functions that use data
+frames) or many tiny per-pair groups gain less from the Rust engine than
+models written in the built-in grammar. `NEWS.md` lists the before and
+after of each speed-up.

@@ -263,8 +263,10 @@ continuous <code><a href="https://rdrr.io/r/stats/offset.html" class="external-l
 <code><a href="../reference/abm_run.html">abm_run()</a></code> measures, checks, and <code>until =</code>.</p>
 <p>A step or individual rule stays on the R engine when it uses:</p>
 <ul>
-<li>User-defined R functions, <code><a href="https://rdrr.io/r/base/funprog.html" class="external-link">Map()</a></code>/<code><a href="https://rdrr.io/r/base/lapply.html" class="external-link">lapply()</a></code>,
-or list-column manipulation</li>
+<li>
+<code><a href="https://rdrr.io/r/base/funprog.html" class="external-link">Map()</a></code>/<code><a href="https://rdrr.io/r/base/lapply.html" class="external-link">lapply()</a></code> in the formula itself, or
+list-column manipulation</li>
+<li>Your own R functions, except as described below</li>
 <li>Pair-level <code>abm_match(weight =)</code> / <code>among =</code>
 expressions (other than bare <code>.R</code>/<code>.R_back</code>), or
 tied candidate weights in
@@ -276,9 +278,30 @@ set</li>
 <code>rel$edges</code>
 </li>
 </ul>
+<div class="section level3">
+<h3 id="your-own-functions">Your own functions<a class="anchor" aria-label="anchor" href="#your-own-functions"></a>
+</h3>
+<p>Short functions of vectors are compiled with the formula that calls
+them. A function with a loop (<code>for</code>, <code>while</code>,
+<code>repeat</code>, <code><a href="https://rdrr.io/r/base/lapply.html" class="external-link">sapply()</a></code>, <code><a href="https://rdrr.io/r/base/lapply.html" class="external-link">vapply()</a></code>,
+<code><a href="https://rdrr.io/r/base/lapply.html" class="external-link">lapply()</a></code>, <code><a href="https://rdrr.io/r/base/apply.html" class="external-link">apply()</a></code>, <code><a href="https://rdrr.io/r/base/lapply.html" class="external-link">replicate()</a></code>),
+called from <code><a href="../reference/abm_rules.html">abm_rules()</a></code> or <code><a href="../reference/abm_global.html">abm_global()</a></code>, is
+run by the Rust engine statement by statement: vectors, matrices, lists,
+strings, <code><a href="https://rdrr.io/r/base/switch.html" class="external-link">switch()</a></code>, <code>x$a[i] &lt;- v</code>, functions
+inside functions, the usual arithmetic, sorting, set and matrix
+functions, and draws with <code><a href="https://rdrr.io/r/base/sample.html" class="external-link">sample()</a></code>, <code><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif()</a></code>,
+<code><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm()</a></code>, <code><a href="https://rdrr.io/r/stats/Exponential.html" class="external-link">rexp()</a></code>, <code><a href="https://rdrr.io/r/stats/Poisson.html" class="external-link">rpois()</a></code>,
+<code><a href="https://rdrr.io/r/stats/Binomial.html" class="external-link">rbinom()</a></code>, <code><a href="https://rdrr.io/r/stats/Beta.html" class="external-link">rbeta()</a></code> and <code><a href="https://rdrr.io/r/stats/Lognormal.html" class="external-link">rlnorm()</a></code>.
+The numbers and the draws are R’s.</p>
+<p>R runs the whole function instead if it uses anything else: data
+frames, <code>...</code>, functions of other packages, text functions
+such as <code><a href="https://rdrr.io/r/base/paste.html" class="external-link">paste()</a></code>, <code><a href="https://rdrr.io/r/base/print.html" class="external-link">print()</a></code>, or a value whose
+names would be part of the result. A function without a loop also stays
+on R, whose vector functions already do its work in C.</p>
 <p>For profiling, <code><a href="../reference/abm_rules.html">abm_rules()</a></code> steps that mix native and R
 rules run compiled rules natively and call R only for the uncompiled
 rules.</p>
+</div>
 </div>
 <div class="section level2">
 <h2 id="parallel-sweeps-cores">Parallel sweeps (<code>cores</code>)<a class="anchor" aria-label="anchor" href="#parallel-sweeps-cores"></a>
@@ -378,10 +401,10 @@ tidyABM runs Schelling large on its default worker threads; the other
 frameworks and models run on one thread. With
 <code>options(tidyABM.threads = 1)</code> Schelling large takes about
 12.4 ms.</p>
-<p>Models with steps that stay on R (such as user-defined R functions)
-or many tiny per-pair groups gain less from the Rust engine than models
-written in the built-in grammar. <code>NEWS.md</code> lists the before
-and after of each speed-up.</p>
+<p>Models with steps that stay on R (such as functions that use data
+frames) or many tiny per-pair groups gain less from the Rust engine than
+models written in the built-in grammar. <code>NEWS.md</code> lists the
+before and after of each speed-up.</p>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

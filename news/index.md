@@ -74,6 +74,11 @@
 - Whole-number keys held as decimals, with `NA` for “none”, now run
   natively in `abm_rules(.by =)` and
   `abm_neighbours(within = .id == own_key)`, as integer keys do.
+- Fixed: built with Rust 1.101 or later and Rtools45 on Windows
+  (Intel/AMD), every
+  [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
+  ended the R session. The package is then linked with Rust’s own
+  linker.
 - Fixed: on Windows with an Intel/AMD processor, an R error inside the
   Rust engine could end the R session.
   [`cor()`](https://rdrr.io/r/stats/cor.html) in a rule now gives R’s

@@ -74,6 +74,9 @@
 - Whole-number keys held as decimals, with `NA` for “none”, now run
   natively in `abm_rules(.by =)` and
   `abm_neighbours(within = .id == own_key)`, as integer keys do.
+- Fixed: on Windows with an Intel/AMD processor, sums and means in the
+  Rust engine could differ from R’s in the last digit, as they did not
+  use the extended precision R uses.
 - Fixed: built with Rust 1.101 or later and Rtools45 on Windows
   (Intel/AMD), every
   [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)

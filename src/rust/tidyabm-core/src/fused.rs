@@ -933,7 +933,7 @@ impl Cx {
             }
             RedKind::Sum =>
             {
-                #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+                #[cfg(not(target_arch = "aarch64"))]
                 if val.ty == Ty::Dbl {
                     return None;
                 }

@@ -1169,10 +1169,10 @@ pub(super) fn exec_tell(
     let n_uniq = first.len();
     let need_csr = (dup && matches!(resolve, 2 | 3 | 6 | 7 | 8)) || resolve == 5;
     let (offs, flat_members): (Vec<usize>, Vec<usize>) = if need_csr {
-        #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+        #[cfg(target_arch = "aarch64")]
         let skip_csr =
             matches!(resolve, 2 | 8) && sent_msgs.iter().all(|s| matches!(s, Vals::Dbl(_)));
-        #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+        #[cfg(not(target_arch = "aarch64"))]
         let skip_csr = false;
         if skip_csr {
             (Vec::new(), Vec::new())
@@ -1219,7 +1219,7 @@ pub(super) fn exec_tell(
                     let is_sum = resolve == 2 || resolve == 8;
                     let out: Vec<f64> = match &sent {
                         Vals::Dbl(x) => {
-                            #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+                            #[cfg(target_arch = "aarch64")]
                             if is_sum {
                                 let mut acc = vec![0.0f64; n_uniq];
                                 for (q, &s) in slot_of_msg.iter().enumerate() {
@@ -1240,7 +1240,7 @@ pub(super) fn exec_tell(
                                     })
                                     .collect()
                             }
-                            #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+                            #[cfg(not(target_arch = "aarch64"))]
                             {
                                 let mut part = Vec::new();
                                 (0..n_uniq)

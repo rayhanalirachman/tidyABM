@@ -213,9 +213,9 @@ extern "C" {
 // src/reduce.c (tidyABM's own C; pure computation, safe on any thread)
 extern "C" {
     pub fn tidyabm_ld_bytes() -> c_int;
-    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+    #[cfg(not(target_arch = "aarch64"))]
     pub fn tidyabm_ld_sum(x: *const f64, n: isize, narm: c_int) -> f64;
-    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+    #[cfg(not(target_arch = "aarch64"))]
     pub fn tidyabm_ld_prod(x: *const f64, n: isize, narm: c_int) -> f64;
     pub fn tidyabm_ld_mean(x: *const f64, n: isize) -> f64;
     pub fn tidyabm_ld_mean_int(x: *const i32, n: isize) -> f64;

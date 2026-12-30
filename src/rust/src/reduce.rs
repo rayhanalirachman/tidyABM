@@ -13,7 +13,7 @@ pub fn ld_bytes() -> i32 {
 /// `sum(x, na.rm = na_rm)` for a double vector.
 #[inline]
 pub fn sum(x: &[f64], na_rm: bool) -> f64 {
-    #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+    #[cfg(target_arch = "aarch64")]
     {
         let mut s = 0.0f64;
         if !na_rm {
@@ -29,7 +29,7 @@ pub fn sum(x: &[f64], na_rm: bool) -> f64 {
         }
         s
     }
-    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+    #[cfg(not(target_arch = "aarch64"))]
     {
         // SAFETY: the pointer and length describe `x`, which the C code only reads.
         unsafe { rapi::tidyabm_ld_sum(x.as_ptr(), x.len() as isize, na_rm as i32) }
@@ -42,7 +42,7 @@ pub fn sum(x: &[f64], na_rm: bool) -> f64 {
 /// bit is clear, R's is set on x86_64).
 #[inline]
 pub fn mean(x: &[f64]) -> f64 {
-    #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+    #[cfg(target_arch = "aarch64")]
     {
         if x.is_empty() {
             // SAFETY: delegates empty 0/0 NaN sign bit to the C helper.
@@ -74,7 +74,7 @@ pub fn mean(x: &[f64]) -> f64 {
         }
         s2
     }
-    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+    #[cfg(not(target_arch = "aarch64"))]
     {
         // SAFETY: as for `sum`.
         unsafe { rapi::tidyabm_ld_mean(x.as_ptr(), x.len() as isize) }
@@ -90,7 +90,7 @@ pub fn mean_int(x: &[i32]) -> f64 {
 /// `prod(x, na.rm = na_rm)` for a double vector.
 #[inline]
 pub fn prod(x: &[f64], na_rm: bool) -> f64 {
-    #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+    #[cfg(target_arch = "aarch64")]
     {
         let mut s = 1.0f64;
         if !na_rm {
@@ -106,7 +106,7 @@ pub fn prod(x: &[f64], na_rm: bool) -> f64 {
         }
         s
     }
-    #[cfg(not(any(target_arch = "aarch64", target_os = "windows")))]
+    #[cfg(not(target_arch = "aarch64"))]
     {
         // SAFETY: as for `sum`.
         unsafe { rapi::tidyabm_ld_prod(x.as_ptr(), x.len() as isize, na_rm as i32) }

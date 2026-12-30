@@ -1188,7 +1188,7 @@ fn eval_with<'a>(
         }
         Node::Runif => Ok(Vals::Dbl(Cow::Owned(h.runif(n)?))),
         Node::Reduce(r, x) => {
-            #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+            #[cfg(target_arch = "aarch64")]
             if matches!(r, Red::Sum) {
                 match x.as_ref() {
                     Node::Bin(Bin::Mul, a, b) => {

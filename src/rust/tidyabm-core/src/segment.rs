@@ -65,7 +65,7 @@ pub fn forget_groups() {
 }
 
 /// The sum of each run of `v`, `sizes` long: eight at a time, each in its own order.
-#[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+#[cfg(target_arch = "aarch64")]
 fn sum_runs(mut v: &[f64], sizes: &[usize]) -> Vec<f64> {
     let mut out = Vec::with_capacity(sizes.len());
     for s in sizes.chunks(8) {
@@ -486,7 +486,7 @@ impl Agg {
         if x.len() != n || c.as_ref().is_some_and(|c| c.len() != n) {
             return Err(Decline("a reduction of one value"));
         }
-        #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
+        #[cfg(target_arch = "aarch64")]
         match &c {
             None => {
                 if let (Vals::Dbl(v), Node::Reduce(Red::Sum, _)) = (&x, of) {

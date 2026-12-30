@@ -125,17 +125,25 @@ jobs:
                        "bad <- function(x) stop('on purpose')",
                        "print(try(abm_run(m, abm_go(abm_rules(x ~ bad(x))), ticks = 1)))"), "error.R")
           traced <- FALSE
-          for (f in c("error.R", sub("Rmd$", "R", basename(Sys.glob("vignettes/*.Rmd"))))) {
+          for (f in c("error.R", "tidyABM.R")) {
             out <- run(r, c("--no-save", "--no-restore", "-f", f))
             status <- attr(out, "status")
             if (is.null(status)) next
             note(paste(f, "ended with status", status), tail(out, 30))
             if (length(gdb) && !traced) {
               traced <- TRUE
-              note(paste("backtrace of", f), tail(run(gdb[1], c("-batch", "-ex", "run", "-ex", "bt", "-ex", shQuote("info registers rip rsp rbp"),
-                                                       "--args", r, "--no-save", "--no-restore", "-f", f)), 80))
+              writeLines(c("set pagination off", "set width 0", "run", "bt 40", "x/8i $rip", "info registers", "info sharedlibrary tidyABM"), "cmds.gdb")
+              bt <- run(gdb[1], c("-batch", "-x", "cmds.gdb", "--args", r, "--no-save", "--no-restore", "-f", f))
+              note(paste("backtrace of", f), bt[max(1, grep("received signal|exited with", bt)[1], na.rm = TRUE):length(bt)])
             }
           }
+          # is it the compiler, or our code: the same with the Rust before this one
+          run("rustup", c("toolchain", "install", "1.100.0", "--profile", "minimal", "--target", "x86_64-pc-windows-gnu"))
+          Sys.setenv(RUSTUP_TOOLCHAIN = "1.100.0"); unlink("src/rust/target", recursive = TRUE); unlink("src/*.o"); unlink("src/*.dll")
+          inst <- run(file.path(R.home("bin"), "R.exe"), c("CMD", "INSTALL", "--preclean", "--library=lib", "."))
+          out <- run(r, c("--no-save", "--no-restore", "-f", "error.R"))
+          note(paste("error.R with Rust 1.100 ended with status", c(attr(out, "status"), 0)[1]),
+               c(grep("using Rust", inst, value = TRUE), tail(inst, 1), tail(out, 6)))
       - name: Verify R reference engine and both-mode parity
         shell: Rscript {0}
         run: |

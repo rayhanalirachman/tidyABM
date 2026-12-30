@@ -43,7 +43,7 @@ agent's columns, or \code{NULL} for a filled circle.}
 \item{colours}{The agents' colours: for a discrete \code{colour}, a vector of
 colours named by level (an unnamed one is taken in level order); for a
 numeric \code{colour}, the two ends of the gradient. \code{NULL} picks Okabe-Ito
-colours, or a light-to-dark blue gradient.}
+colours (a hue wheel past eight levels), or an orange-to-brown gradient.}
 }
 \value{
 A ggplot object. Needs the ggplot2 package.
@@ -65,8 +65,16 @@ The point layer comes with its colour scale, so to change the agents'
 colours pass \code{colours} rather than adding a second \verb{scale_colour_*()},
 which would replace it with a message.
 
+The default colours keep the cells in the background: a logical \code{fill} is
+grey where \code{FALSE} and blue where \code{TRUE}, a number goes from near-white to
+blue, and all of them are paler under agents. A level keeps its colour
+whichever tick is drawn. (With ggplot2 before 4.0.0 the cells get ggplot2's
+own colours.) A \verb{scale_fill_*()} replaces them.
+
 Several ticks are drawn as one facet each, in a single row when there are
-six or fewer: a strip showing how the world evolved.
+six or fewer: a strip showing how the world evolved. Several runs or
+scenarios in one result get a facet each too; add your own \verb{facet_*()} to
+split them another way.
 }
 \examples{
 \dontshow{if (rlang::is_installed("ggplot2")) withAutoprint(\{ # examplesIf}

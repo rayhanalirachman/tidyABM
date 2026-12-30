@@ -172,6 +172,27 @@ of them found bugs rather than gaps.
 | 67 | [Galam Majority Rule (Galam 2002)](ns-67-galam-majority.md) |
 | 68 | [Maslov Limit Order Book (Maslov 2000)](ns-68-limit-order-book.md) |
 
+### Part 8: established models, five at a time
+
+Planned in [the roadmap](../../dev/model-roadmap.md), added in batches.
+
+| # | model |
+|---|---|
+| 69 | [DeGroot Learning (DeGroot 1974)](ns-69-degroot.md) |
+| 70 | [Friedkin–Johnsen Influence with Stubbornness (Friedkin & Johnsen 1990)](ns-70-friedkin-johnsen.md) |
+| 71 | [Relative Agreement and Extremism (Deffuant, Amblard, Weisbuch & Faure 2002)](ns-71-relative-agreement.md) |
+| 72 | [Nonlinear q-Voter Model (Castellano, Muñoz & Pastor-Satorras 2009)](ns-72-q-voter.md) |
+| 73 | [Voter Model with Zealots (Mobilia, Petersen & Redner 2007)](ns-73-zealots.md) |
+| 74 | [CODA: Continuous Opinions, Discrete Actions (Martins 2008)](ns-74-coda.md) |
+| 75 | [Assimilation and Contrast (Jager & Amblard 2005)](ns-75-assimilation-contrast.md) |
+| 76 | [Three-State Constrained Voter (Vazquez, Krapivsky & Redner 2003)](ns-76-constrained-voter.md) |
+| 77 | [Language Death (Abrams & Strogatz 2003)](ns-77-language-death.md) |
+| 78 | [Complex Contagion (Centola & Macy 2007)](ns-78-complex-contagion.md) |
+| 79 | [Talk of the Network: Word of Mouth (Goldenberg, Libai & Muller 2001)](ns-79-word-of-mouth.md) |
+| 80 | [Influence Maximisation (Kempe, Kleinberg & Tardos 2003)](ns-80-influence-maximisation.md) |
+| 81 | [Majority Rule in Groups of Three (Krapivsky & Redner 2003)](ns-81-majority-rule.md) |
+| 82 | [The Communication Structure of Epistemic Communities (Zollman 2007)](ns-82-epistemic-networks.md) |
+
 ## Reproducing the numbers
 
 Every table in these files came from a script in

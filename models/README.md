@@ -1,6 +1,6 @@
 # ABM model corpus: tidyABM
 
-Ninety models implemented in tidyABM (93 runnable scripts across two halves),
+105 models implemented in tidyABM (108 runnable scripts across two halves),
 each with the concept, a NetLogo-style sketch where one exists, the working
 package code, the numbers the run produced, and a figure. Every model runs, and
 every behavioural claim is pinned by a test in `tests/testthat/`.
@@ -26,8 +26,8 @@ The corpus is divided by whether the model uses explicit spatial geometry
 
 | Half | Directory | Models | What lives here |
 | --- | --- | ---: | --- |
-| **Non-spatial** | [`non-spatial/`](non-spatial/README.md) | 66 pages (69 scripts) | Well-mixed populations, networks (`abm_network()`), directed pairwise state (`abm_relation()`), markets, games, epidemics, cultural & evolutionary dynamics |
-| **Spatial** | [`spatial/`](spatial/README.md) | 24 pages (24 scripts) | 1-D and 2-D discrete grids (`abm_space(type = "grid")`), 1-D/2-D continuous spaces (`abm_space(type = "continuous")`), cellular automata, patch-only lattices, and mobile agents on patches (`abm_move()`, `cell_<col>`, `abm_tell(to = .cell)`) |
+| **Non-spatial** | [`non-spatial/`](non-spatial/README.md) | 80 pages (83 scripts) | Well-mixed populations, networks (`abm_network()`), directed pairwise state (`abm_relation()`), markets, games, epidemics, cultural & evolutionary dynamics |
+| **Spatial** | [`spatial/`](spatial/README.md) | 25 pages (25 scripts) | 1-D and 2-D discrete grids (`abm_space(type = "grid")`), 1-D/2-D continuous spaces (`abm_space(type = "continuous")`), cellular automata, patch-only lattices, and mobile agents on patches (`abm_move()`, `cell_<col>`, `abm_tell(to = .cell)`) |
 
 ## The rule for a model
 
@@ -40,7 +40,7 @@ page in both halves.
 
 ---
 
-## Spatial models (24)
+## Spatial models (25)
 
 Full notes, tiers (L0–L2+), and interactive HTML viewers are in
 [`spatial/README.md`](spatial/README.md).
@@ -71,10 +71,11 @@ Full notes, tiers (L0–L2+), and interactive HTML viewers are in
 | 24 | [2-D Voter Model Coarsening (Clifford & Sudbury 1973; Holley & Liggett 1975)](spatial/sp-24-voter-lattice.md) | L0 |
 | 25 | [Slime Mold Aggregation (Resnick 1994; Wilensky 1997)](spatial/sp-25-slime-mold.md) | L2 |
 | 26 | [Lévy Flight Foraging (Viswanathan et al. 1999)](spatial/sp-26-levy-foraging.md) | L2+ (continuous) |
+| 27 | [Bilinguals and Language Competition: the AB Model (Castelló, Eguíluz & San Miguel 2006)](spatial/sp-27-bilingual-ab.md) | L0 |
 
 ---
 
-## Non-spatial models (66)
+## Non-spatial models (80)
 
 Full design history and notes are in [`non-spatial/README.md`](non-spatial/README.md).
 Models 1–13 are the founding set (12 and its correction 16 are custom drafts in
@@ -181,6 +182,27 @@ of stress testing.
 | 66 | [Yard-Sale Wealth Condensation (Chakraborti 2002; Boghosian 2014)](non-spatial/ns-66-yard-sale.md) |
 | 67 | [Galam Majority Rule (Galam 2002)](non-spatial/ns-67-galam-majority.md) |
 | 68 | [Maslov Limit Order Book (Maslov 2000)](non-spatial/ns-68-limit-order-book.md) |
+
+### Part 8: established models, five at a time
+
+Planned in [the roadmap](../dev/model-roadmap.md), added in batches.
+
+| # | model |
+|---|---|
+| 69 | [DeGroot Learning (DeGroot 1974)](non-spatial/ns-69-degroot.md) |
+| 70 | [Friedkin–Johnsen Influence with Stubbornness (Friedkin & Johnsen 1990)](non-spatial/ns-70-friedkin-johnsen.md) |
+| 71 | [Relative Agreement and Extremism (Deffuant, Amblard, Weisbuch & Faure 2002)](non-spatial/ns-71-relative-agreement.md) |
+| 72 | [Nonlinear q-Voter Model (Castellano, Muñoz & Pastor-Satorras 2009)](non-spatial/ns-72-q-voter.md) |
+| 73 | [Voter Model with Zealots (Mobilia, Petersen & Redner 2007)](non-spatial/ns-73-zealots.md) |
+| 74 | [CODA: Continuous Opinions, Discrete Actions (Martins 2008)](non-spatial/ns-74-coda.md) |
+| 75 | [Assimilation and Contrast (Jager & Amblard 2005)](non-spatial/ns-75-assimilation-contrast.md) |
+| 76 | [Three-State Constrained Voter (Vazquez, Krapivsky & Redner 2003)](non-spatial/ns-76-constrained-voter.md) |
+| 77 | [Language Death (Abrams & Strogatz 2003)](non-spatial/ns-77-language-death.md) |
+| 78 | [Complex Contagion (Centola & Macy 2007)](non-spatial/ns-78-complex-contagion.md) |
+| 79 | [Talk of the Network: Word of Mouth (Goldenberg, Libai & Muller 2001)](non-spatial/ns-79-word-of-mouth.md) |
+| 80 | [Influence Maximisation (Kempe, Kleinberg & Tardos 2003)](non-spatial/ns-80-influence-maximisation.md) |
+| 81 | [Majority Rule in Groups of Three (Krapivsky & Redner 2003)](non-spatial/ns-81-majority-rule.md) |
+| 82 | [The Communication Structure of Epistemic Communities (Zollman 2007)](non-spatial/ns-82-epistemic-networks.md) |
 
 ---
 

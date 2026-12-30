@@ -122,6 +122,20 @@ the suite stays quick. These scripts are what reproduce the published tables.
 | `ns-66-yard-sale.R` | 66. Yard-Sale Wealth Condensation, 4 taxes × 5 seeds | 1 s |
 | `ns-67-galam-majority.R` | 67. Galam Majority Rule, 6 initial shares × 40 seeds | 1 s |
 | `ns-68-limit-order-book.R` | 68. Maslov Limit Order Book, 4000 ticks | 1 s |
+| `ns-69-degroot.R` | 69. DeGroot Learning, 3 networks × 10 seeds | 3 s |
+| `ns-70-friedkin-johnsen.R` | 70. Friedkin–Johnsen Influence, 6 susceptibilities | 2 s |
+| `ns-71-relative-agreement.R` | 71. Relative Agreement and Extremism, 18 settings × 40 seeds | 4 s |
+| `ns-72-q-voter.R` | 72. Nonlinear q-Voter Model, 3 q × 7 shares × 200 seeds | 4 s |
+| `ns-73-zealots.R` | 73. Voter Model with Zealots, 6 settings × 10 seeds | 25 s |
+| `ns-74-coda.R` | 74. CODA Opinion Dynamics, 4 networks × 20 seeds | 3 s |
+| `ns-75-assimilation-contrast.R` | 75. Assimilation and Contrast, 12 settings × 20 seeds | 6 s |
+| `ns-76-constrained-voter.R` | 76. Three-State Constrained Voter, 4 shares × 400 seeds | 6 s |
+| `ns-77-language-death.R` | 77. Language Death, 36 settings × 40 seeds | 4 s |
+| `ns-78-complex-contagion.R` | 78. Complex Contagion, 7 rewirings × 10 networks × 3 thresholds | 20 s |
+| `ns-79-word-of-mouth.R` | 79. Word of Mouth, 8 settings × 20 seeds | 2 s |
+| `ns-80-influence-maximisation.R` | 80. Influence Maximisation, 10 campaigns × 200 seeds and a ring | 5 s |
+| `ns-81-majority-rule.R` | 81. Majority Rule in Groups of Three, 10 settings × 200 seeds | 3 s |
+| `ns-82-epistemic-networks.R` | 82. Epistemic Networks, 3 networks × 1000 seeds | 23 s |
 
 `ns-39-sznajd-model.R` takes the starting densities as command-line arguments, so
 `Rscript ns-39-sznajd-model.R 0.5` runs just the one column. `ns-52-bank-runs.R` and

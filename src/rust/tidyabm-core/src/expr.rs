@@ -549,8 +549,8 @@ pub trait Host {
         replace: bool,
         prob: &[f64],
     ) -> Result<Vec<i32>, Decline>;
-    /// Rmath variate draws: 0 `rbinom(a, b)`, 1 `rpois(a)`, 2 `rexp(a)`, 3 `rlnorm(a, b)`
-    /// (one value each), 4 `rbeta(a, b)`, 5 `rgamma(a, scale = b)`, 6 `rgeom(a)`
+    /// Rmath variate draws: 0 `rbinom(a, b)`, 1 `rpois(a)`, 2 `rexp(a)`, 3 `rlnorm(a, b)`,
+    /// 4 `rbeta(a, b)`, 5 `rgamma(a, scale = b)`, 6 `rgeom(a)`, 7 `runif(a, b)`, 8 `rnorm(a, b)`
     /// (parameters recycled over the `n` draws, as R recycles them).
     fn rdist(&mut self, kind: u8, a: &[f64], b: &[f64], n: usize)
         -> Result<Vals<'static>, Decline>;
@@ -1455,13 +1455,13 @@ fn eval_stmt<'a>(
             Ok(())
         }
         Node::SetLocalElem(slot, i, v) => {
-            let iv = eval_with(i, inputs, n, h, cse.as_deref_mut(), locals)?;
-            let vv = eval_with(v, inputs, n, h, cse, locals)?;
+            let vv = eval_with(v, inputs, n, h, cse.as_deref_mut(), locals)?;
+            let iv = eval_with(i, inputs, n, h, cse, locals)?;
             set_local_elem(locals, *slot, &iv, vv, h)
         }
         Node::SetLocalIdx(slot, i, v) => {
-            let iv = eval_with(i, inputs, n, h, cse.as_deref_mut(), locals)?;
-            let vv = eval_with(v, inputs, n, h, cse, locals)?;
+            let vv = eval_with(v, inputs, n, h, cse.as_deref_mut(), locals)?;
+            let iv = eval_with(i, inputs, n, h, cse, locals)?;
             set_local_idx(locals, *slot, &iv, vv, h)
         }
         _ => {
@@ -1519,15 +1519,15 @@ fn eval_fr8<'a>(
             .cloned()
             .ok_or(Decline("unbound local")),
         Node::SetLocalElem(slot, i, v) => {
-            let iv = eval_with(i, inputs, n, h, cse.as_deref_mut(), locals)?;
-            let vv = eval_with(v, inputs, n, h, cse, locals)?;
+            let vv = eval_with(v, inputs, n, h, cse.as_deref_mut(), locals)?;
+            let iv = eval_with(i, inputs, n, h, cse, locals)?;
             let ret = vv.clone();
             set_local_elem(locals, *slot, &iv, vv, h)?;
             Ok(ret)
         }
         Node::SetLocalIdx(slot, i, v) => {
-            let iv = eval_with(i, inputs, n, h, cse.as_deref_mut(), locals)?;
-            let vv = eval_with(v, inputs, n, h, cse, locals)?;
+            let vv = eval_with(v, inputs, n, h, cse.as_deref_mut(), locals)?;
+            let iv = eval_with(i, inputs, n, h, cse, locals)?;
             let ret = vv.clone();
             set_local_idx(locals, *slot, &iv, vv, h)?;
             Ok(ret)
@@ -1757,14 +1757,6 @@ fn eval_fr8<'a>(
         }
         Node::RDist(kind, one, a, b) => {
             let k = if *one { 1 } else { n };
-            if *kind < 4 {
-                let a = scalar_dbl(eval_with(a, inputs, n, h, cse.as_deref_mut(), locals)?, h)?;
-                let b = match b {
-                    Some(bn) => scalar_dbl(eval_with(bn, inputs, n, h, cse, locals)?, h)?,
-                    None => 0.0,
-                };
-                return h.rdist(*kind, &[a], &[b], k);
-            }
             let a = as_dbl(
                 eval_with(a, inputs, n, h, cse.as_deref_mut(), locals)?,
                 h.na_real(),
@@ -3370,17 +3362,30 @@ pub fn singletons(key: &Vals) -> bool {
     }
 }
 
+/// A double key of whole numbers (an id column after a join) as integers, R's `NA`
+/// (the `NaN` whose low word is 1954) staying `NA`. `None`: another type, a fraction,
+/// a number no integer holds, or another `NaN`, which R keeps apart from `NA`.
+pub fn whole_key(key: &Vals) -> Option<Vals<'static>> {
+    let Vals::Dbl(v) = key else { return None };
+    let whole = |&x: &f64| {
+        let i = x as i32;
+        if x.is_nan() {
+            (x.to_bits() as u32 == 1954).then_some(NA_INT)
+        } else {
+            (f64::from(i) == x && i != NA_INT).then_some(i)
+        }
+    };
+    v.iter().map(whole).collect::<Option<_>>().map(Vals::Int)
+}
+
 /// [`group_rows`] flattened: the rows listed group after group, and the group
-/// sizes; the same groups in the same order, `None` in the same cases. Integer
+/// sizes; the same groups in the same order, `None` in the same cases but for a
+/// double `NA` among whole numbers, grouped as an integer key's ([`whole_key`]). Integer
 /// and logical keys of bounded span use a counting sort (no hashing, no sort, no
 /// allocation per group); anything else is built from `group_rows`.
 pub fn group_csr(key: &Vals) -> Option<(Vec<usize>, Vec<usize>)> {
-    // whole numbers held as doubles (an id column after a join) group as integers do
-    if let Vals::Dbl(v) = key {
-        let whole = |x: f64| f64::from(x as i32) == x && x as i32 != NA_INT;
-        if v.iter().all(|&x| whole(x)) {
-            return group_csr(&Vals::Int(v.iter().map(|&x| x as i32).collect()));
-        }
+    if let Some(v) = whole_key(key) {
+        return group_csr(&v);
     }
     if let Vals::Int(v) | Vals::Lgl(v) = key {
         // already sorted, no NA: the counting sort would return the identity
@@ -3445,11 +3450,8 @@ pub fn group_csr(key: &Vals) -> Option<(Vec<usize>, Vec<usize>)> {
 /// Group ID (`0..sizes.len() as u32`) per row in [`group_csr`]'s exact group order
 /// (sorted keys, `NA` last), plus `sizes`, without building a row-permutation `order`.
 pub fn group_ids(key: &Vals) -> Option<(Vec<u32>, Vec<usize>)> {
-    if let Vals::Dbl(v) = key {
-        let whole = |x: f64| f64::from(x as i32) == x && x as i32 != NA_INT;
-        if v.iter().all(|&x| whole(x)) {
-            return group_ids(&Vals::Int(v.iter().map(|&x| x as i32).collect()));
-        }
+    if let Some(v) = whole_key(key) {
+        return group_ids(&v);
     }
     if let Vals::Int(v) | Vals::Lgl(v) = key {
         let n = v.len();
@@ -5004,7 +5006,7 @@ pub(crate) mod tests {
     #[test]
     fn group3_draws_recycle_vector_parameters() {
         let mut h = Plain {
-            draws: vec![0.5, 0.5, 0.5, 0.5],
+            draws: vec![0.5, 0.5, 0.5, 0.5, 0.5],
         };
         // rgamma(n(), shape = c(1, 2)): the stand-in adds the recycled parameter
         let e = Node::RDist(
@@ -5017,13 +5019,24 @@ pub(crate) mod tests {
             panic!()
         };
         assert_eq!(*v, [1.5, 2.5, 1.5]);
-        let e = Node::RDist(
+        // rbinom/rexp (kind < 4) now also recycle vector parameters natively; string params decline
+        let e2 = Node::RDist(
             2,
             false,
             Box::new(Node::ConstVec(Vals::Dbl(Cow::Owned(vec![1.0, 2.0])))),
             None,
         );
-        assert!(eval(&e, &[], 1, &mut h).is_err());
+        let Vals::Dbl(v2) = eval(&e2, &[], 2, &mut h).unwrap() else {
+            panic!()
+        };
+        assert_eq!(*v2, [1.5, 2.5]);
+        let bad_str = Node::RDist(
+            0,
+            false,
+            Box::new(Node::ConstVec(Vals::Str(Cow::Owned(vec![1])))),
+            Some(num(0.5)),
+        );
+        assert!(eval(&bad_str, &[], 1, &mut h).is_err());
     }
 
     #[test]
@@ -5142,6 +5155,16 @@ pub(crate) mod tests {
                 let n = k.len();
                 assert_eq!(want, Some(((0..n).collect(), vec![1; n])));
             }
+        }
+        // whole doubles with R's `NA` group as the integers do; with another `NaN`, not
+        let r_na = f64::from_bits(0x7FF0_0000_0000_07A2);
+        let dbls = Vals::Dbl(Cow::Owned(vec![5.0, r_na, 3.0, -0.0, 5.0, r_na]));
+        let want = ints(&[5, na, 3, 0, 5, na]);
+        assert!(group_csr(&dbls).is_some());
+        assert_eq!(group_csr(&dbls), group_csr(&want));
+        assert_eq!(group_ids(&dbls), group_ids(&want));
+        for x in [f64::NAN, 2.5, 1e12, -2_147_483_648.0] {
+            assert!(whole_key(&Vals::Dbl(Cow::Owned(vec![1.0, r_na, x]))).is_none());
         }
         assert!(singletons(&cases[2]) && !singletons(&cases[3]) && !singletons(&cases[0]));
         assert!(!singletons(&cases[6]) && !singletons(&cases[5]));

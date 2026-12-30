@@ -58,6 +58,7 @@ figure, and a script that reproduces all three.
 | 24 | [2-D Voter Model Coarsening](sp-24-voter-lattice.md) | L0 | logarithmic coarsening of active interfaces `0.439 → 0.220` over 300 ticks |
 | 25 | [Slime Mold Aggregation](sp-25-slime-mold.md) | L2 | peak cAMP rises `5.51 → 28.56` as cell count increases `50 → 500` |
 | 26 | [Lévy Flight Foraging](sp-26-levy-foraging.md) | L2+ | search efficiency peaks at the Lévy optimum $\mu = 2.0$ (`0.0259`) above ballistic and Brownian walks |
+| 27 | [Bilinguals and Language Competition](sp-27-bilingual-ab.md) | L0 | interface decays as $t^{-0.45}$ (curvature-driven limit $t^{-1/2}$) against $t^{-0.08}$ for the voter model on the same lattice |
 
 The numbering follows the design probe, which is why 7 and 12 are missing.
 Models 7 (Flocking) and 12 (Traffic) are **continuous-space** and need nothing

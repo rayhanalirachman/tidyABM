@@ -211,7 +211,9 @@ rx_compile <- function(expr, own = FALSE, global = FALSE) {
   }
   syms <- character()
   heads <- if (boxed) "list" else character()
-  locals <- character()
+  n_slots <- 0L
+  env_slots <- integer()
+  frame_vars <- character()
   in_branch <- FALSE
   named <- FALSE
   no <- function(r) stop(structure(class = c("rx_stop", "error", "condition"),
@@ -222,6 +224,19 @@ rx_compile <- function(expr, own = FALSE, global = FALSE) {
     on.exit(in_branch <<- old, add = TRUE)
     walk(x)
   }
+  walk_scoped <- function(x) {
+    old_env <- env_slots
+    old_frame <- frame_vars
+    old_br <- in_branch
+    frame_vars <<- character()
+    in_branch <<- FALSE
+    on.exit({
+      env_slots <<- old_env
+      frame_vars <<- old_frame
+      in_branch <<- old_br
+    }, add = TRUE)
+    walk(x)
+  }
   walk <- function(e) {
     if (is.atomic(e) && length(e) == 1L && is.null(attributes(e)) &&
         typeof(e) %in% c("logical", "integer", "double", "character")) {
@@ -230,7 +245,7 @@ rx_compile <- function(expr, own = FALSE, global = FALSE) {
     if (is.symbol(e)) {
       nm <- as.character(e)
       if (!nzchar(nm)) no("an empty argument")
-      if (nm %in% locals) return(list("local", match(nm, locals) - 1L))
+      if (nm %in% names(env_slots)) return(list("local", env_slots[[nm]]))
       syms <<- c(syms, nm)
       return(list("sym", nm))
     }
@@ -259,13 +274,15 @@ rx_compile <- function(expr, own = FALSE, global = FALSE) {
         nm <- as.character(lhs)
         if (!nzchar(nm)) no("an empty argument")
         rhs <- walk(args[[2]])
-        if (nm %in% locals) {
-          slot <- match(nm, locals) - 1L
+        if (nm %in% frame_vars) {
+          slot <- env_slots[[nm]]
         } else if (in_branch && !grepl("^[.]f[0-9]+_", nm)) { # (a helper's own stay in its body)
           no("new local binding inside a branch")
         } else {
-          slot <- length(locals)
-          locals <<- c(locals, nm)
+          slot <- n_slots
+          n_slots <<- n_slots + 1L
+          env_slots[[nm]] <<- slot
+          frame_vars <<- c(frame_vars, nm)
         }
         return(list("let", slot, rhs))
       }
@@ -274,7 +291,7 @@ rx_compile <- function(expr, own = FALSE, global = FALSE) {
           length(lhs) == 3L && is.symbol(lhs[[2]])) {
         op <- as.character(lhs[[1]])
         nm <- as.character(lhs[[2]])
-        if (!nm %in% locals) no("indexed assignment to non-local")
+        if (!nm %in% frame_vars) no("indexed assignment to non-local")
         if (!is.null(names(lhs)) && any(nzchar(names(lhs)))) {
           no(paste0("named arguments to `", op, "<-`"))
         }
@@ -282,7 +299,7 @@ rx_compile <- function(expr, own = FALSE, global = FALSE) {
         idx <- walk(lhs[[3]])
         val <- walk(args[[2]])
         return(list(if (op == "[[") "set_local_elem" else "set_local_idx",
-                    match(nm, locals) - 1L, idx, val))
+                    env_slots[[nm]], idx, val))
       }
       no("unsupported assignment target")
     }
@@ -295,18 +312,22 @@ rx_compile <- function(expr, own = FALSE, global = FALSE) {
     if (fn == "for") {
       # a name the body assigns is local throughout: read before its first value
       # (as a column may be) it declines
-      new <- setdiff(rx_assigned(e), locals)
+      new <- setdiff(rx_assigned(e), frame_vars)
       if (in_branch && !all(grepl("^[.]f[0-9]+_", new))) no("new local binding inside a branch")
       seq <- walk(args[[2]])
-      locals <<- c(locals, new)
-      return(list("for", match(as.character(args[[1]]), locals) - 1L, seq, walk(args[[3]])))
+      for (vnm in new) {
+        env_slots[[vnm]] <<- n_slots
+        n_slots <<- n_slots + 1L
+        frame_vars <<- c(frame_vars, vnm)
+      }
+      return(list("for", env_slots[[as.character(args[[1]])]], seq, walk(args[[3]])))
     }
     if (fn == "[[") {
       if (length(args) != 2L || any(nzchar(nms))) no("`[[` with unsupported arguments")
       if (is.symbol(args[[1]])) {
         nm <- as.character(args[[1]])
         if (!nzchar(nm)) no("an empty argument")
-        if (!nm %in% locals &&
+        if (!nm %in% names(env_slots) &&
             is.character(args[[2]]) && length(args[[2]]) == 1L &&
             !is.na(args[[2]]) && is.null(attributes(args[[2]])) &&
             !startsWith(args[[2]], "#") && !grepl("\x1f", nm, fixed = TRUE) && !grepl("\x1f", args[[2]], fixed = TRUE)) {
@@ -328,10 +349,10 @@ rx_compile <- function(expr, own = FALSE, global = FALSE) {
         if (!(is.call(f) && identical(f[[1]], as.name("~")) && length(f) == 3L)) {
           no("`case_when()` argument that is not a two-sided formula")
         }
-        list(walk_branch(f[[2]]), walk_branch(f[[3]]))
+        list(walk_scoped(f[[2]]), walk_scoped(f[[3]]))
       })
       if (!length(pairs)) no("`case_when()` without cases")
-      def <- if (any(nms == ".default")) walk_branch(args[[which(nms == ".default")]])
+      def <- if (any(nms == ".default")) walk(args[[which(nms == ".default")]])
       return(list("case_when", pairs, def))
     }
     if (fn == "if_else") {
@@ -339,7 +360,7 @@ rx_compile <- function(expr, own = FALSE, global = FALSE) {
       if (length(args) != 3L || any(nzchar(nms) & nms != want)) {
         no("`if_else()` with other than its three arguments")
       }
-      return(list("if_else", walk(args[[1]]), walk_branch(args[[2]]), walk_branch(args[[3]])))
+      return(list("if_else", walk(args[[1]]), walk(args[[2]]), walk(args[[3]])))
     }
     if (fn == "if") {
       # base `if (c) t` or `if (c) t else f`: lazy, one condition value (FR8; R errs otherwise)

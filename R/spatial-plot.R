@@ -17,8 +17,16 @@
 #' colours pass `colours` rather than adding a second `scale_colour_*()`,
 #' which would replace it with a message.
 #'
+#' The default colours keep the cells in the background: a logical `fill` is
+#' grey where `FALSE` and blue where `TRUE`, a number goes from near-white to
+#' blue, and all of them are paler under agents. A level keeps its colour
+#' whichever tick is drawn. (With ggplot2 before 4.0.0 the cells get ggplot2's
+#' own colours.) A `scale_fill_*()` replaces them.
+#'
 #' Several ticks are drawn as one facet each, in a single row when there are
-#' six or fewer: a strip showing how the world evolved.
+#' six or fewer: a strip showing how the world evolved. Several runs or
+#' scenarios in one result get a facet each too; add your own `facet_*()` to
+#' split them another way.
 #'
 #' @param result An [abm_run()] result (its `$agents` is drawn), or any data frame carrying `.x` and
 #'   `.y` (for example several final frames bound together with a column
@@ -40,7 +48,7 @@
 #' @param colours The agents' colours: for a discrete `colour`, a vector of
 #'   colours named by level (an unnamed one is taken in level order); for a
 #'   numeric `colour`, the two ends of the gradient. `NULL` picks Okabe-Ito
-#'   colours, or a light-to-dark blue gradient.
+#'   colours (a hue wheel past eight levels), or an orange-to-brown gradient.
 #'
 #' @return A ggplot object. Needs the ggplot2 package.
 #' @seealso [abm_view_lattice()] for the same frames as an interactive
@@ -74,14 +82,37 @@ abm_plot_lattice <- function(result, fill = NULL, tick = NULL, agents = FALSE,
   cells <- frames$cells
   movers <- frames$movers
 
+  # The levels, `NULL` for a number: those of the whole run, so that one keeps
+  # its colour at a tick where another has died out, or only those drawn.
+  levels_of <- function(quo, part, whole = TRUE) {
+    values <- rlang::eval_tidy(quo, frames[[part]])
+    if (is.numeric(values)) return(NULL)
+    if (whole && !is.factor(values)) {
+      values <- rlang::eval_tidy(quo, lattice_frames(result, all = TRUE)[[part]])
+    }
+    as.character(if (is.factor(values)) levels(values) else sort(unique(values)))
+  }
+
   p <- ggplot2::ggplot(cells, ggplot2::aes(x = .data$.x, y = .data$.y))
+  palette <- NULL
   if (rlang::quo_is_null(fill)) {
-    p <- p + ggplot2::geom_raster(fill = "grey88")
+    p <- p + ggplot2::geom_raster(fill = "#F2F2F2")
   } else {
     # A cell whose fill the scale maps to NA (an empty cell under
     # `na.translate = FALSE`) is left blank, quietly: it is not a missing value
     # but a cell with nothing on it.
     p <- p + ggplot2::geom_raster(ggplot2::aes(fill = !!fill), na.rm = TRUE)
+    # In the theme rather than a scale, so that a `scale_fill_*()` added to the
+    # plot replaces it without a message.
+    if (utils::packageVersion("ggplot2") >= "4.0.0") {
+      levels <- levels_of(fill, "cells")
+      cols <- cell_colours(levels, agents)
+      palette <- if (is.null(levels)) {
+        ggplot2::theme(palette.fill.continuous = cols)
+      } else {
+        ggplot2::theme(palette.fill.discrete = function(n) cols)
+      }
+    }
   }
   if (agents && nrow(movers)) {
     by_group <- rlang::quo_is_null(colour)
@@ -91,38 +122,52 @@ abm_plot_lattice <- function(result, fill = NULL, tick = NULL, agents = FALSE,
     p <- p + ggplot2::geom_point(data = movers, aes, size = size)
     # The scale carries no name of its own, so `labs(colour = ...)` sets or
     # drops the legend's title as it would for any ggplot.
-    values <- rlang::eval_tidy(colour, movers)
-    if (is.numeric(values)) {
-      ends <- colours %||% c("#DEEBF7", "#08306B")
+    drawn <- levels_of(colour, "movers", whole = FALSE)
+    if (is.null(drawn)) {
+      ends <- colours %||% default_colours(NULL)
       p <- p + ggplot2::scale_colour_gradient(low = ends[[1]],
                                               high = ends[[length(ends)]])
     } else {
-      levels <- if (is.factor(values)) levels(values) else sort(unique(values))
-      levels <- as.character(levels)
+      levels <- if (is.null(colours)) levels_of(colour, "movers") else drawn
       p <- p + ggplot2::scale_colour_manual(
-        values = level_colours(levels, colours), limits = levels,
+        values = level_colours(levels, colours), limits = drawn,
         na.value = "grey50")
     }
     if (by_group) p <- p + ggplot2::labs(colour = NULL)
   }
-  if (length(frames$tick) > 1L) {
-    p <- p + ggplot2::facet_wrap(~tick, labeller = ggplot2::label_both,
-                                 nrow = if (length(frames$tick) <= 6L) 1L)
+  # runs drawn in one panel would hide all but the last
+  by <- several_runs(cells)
+  if (length(by) && length(frames$tick) > 1L) {
+    p <- p + ggplot2::facet_grid(rows = ggplot2::vars(!!!rlang::syms(by)),
+                                 cols = ggplot2::vars(.data$tick),
+                                 labeller = label_plain)
+  } else if (length(by) || length(frames$tick) > 1L) {
+    if (!length(by)) by <- "tick"
+    p <- p + ggplot2::facet_wrap(by, labeller = label_plain,
+                                 nrow = if (nrow(unique(cells[by])) <= 6L) 1L)
   }
+  # a colour bar is five keys long: small keys would crowd its labels
+  bar <- is.numeric(rlang::eval_tidy(fill, cells)) ||
+    agents && is.numeric(rlang::eval_tidy(colour, movers))
   p +
     ggplot2::coord_fixed(xlim = c(0.5, frames$w + 0.5),
                          ylim = c(0.5, frames$h + 0.5), expand = FALSE) +
     ggplot2::theme_void() +
+    theme_quiet() +
     ggplot2::theme(
-      legend.position = "right",
-      plot.title.position = "plot",
-      plot.title = ggplot2::element_text(margin = ggplot2::margin(b = 4)),
-      plot.subtitle = ggplot2::element_text(margin = ggplot2::margin(b = 10)),
-      strip.text = ggplot2::element_text(face = "bold",
-                                         margin = ggplot2::margin(4, 0, 6, 0)),
-      panel.spacing = ggplot2::unit(10, "pt"),
-      legend.key = ggplot2::element_rect(colour = "grey75", fill = NA),
-      plot.margin = ggplot2::margin(8, 8, 8, 8))
+      # a pale or empty edge would otherwise run into the page
+      panel.border = ggplot2::element_rect(colour = quiet[["line"]], fill = NA,
+                                           linewidth = 0.3),
+      legend.key = ggplot2::element_rect(colour = quiet[["line"]], fill = NA),
+      legend.key.height = if (bar) ggplot2::unit(17, "pt")) +
+    palette
+}
+
+#' The columns telling several runs in one table apart, if it holds several
+#' @noRd
+several_runs <- function(d) {
+  Filter(function(id) length(unique(d[[id]])) > 1L,
+         intersect(c(".scenario", ".run"), names(d)))
 }
 
 #' The frames of a lattice result: its cells and its mobile agents, by tick
@@ -186,13 +231,47 @@ lattice_frames <- function(result, tick = NULL, all = FALSE,
 okabe_ito <- c("#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7",
                "#56B4E9", "#F0E442", "#000000")
 
-#' One colour per level: the user's, by name or in order, or Okabe-Ito
+#' The default colours: one per level, or for a number (`levels = NULL`) the
+#' ends of a gradient
+#'
+#' A ninth level has no Okabe-Ito colour left, so from there a hue wheel: a
+#' repeated colour would make two levels one. The agents' gradient is orange
+#' because the cells' is blue.
 #' @noRd
-level_colours <- function(levels, colours = NULL, call = rlang::caller_env()) {
-  levels <- as.character(levels)
-  if (is.null(colours)) {
-    return(stats::setNames(rep_len(okabe_ito, length(levels)), levels))
+default_colours <- function(levels) {
+  n <- length(levels)
+  if (is.null(levels)) return(c("#FD8D3C", "#7F2704"))
+  if (n > length(okabe_ito)) return(grDevices::hcl.colors(n, "Dark 3"))
+  okabe_ito[seq_len(n)]
+}
+
+#' The same for the cells, which are the background: `FALSE` is a quiet grey,
+#' and under agents every colour is mixed with white
+#' @noRd
+cell_colours <- function(levels, agents = FALSE) {
+  cols <- if (is.null(levels)) {
+    c("#F7FBFF", "#0072B2")
+  } else if (all(levels %in% c("FALSE", "TRUE"))) {
+    unname(c(`FALSE` = "#EBEBEB", `TRUE` = "#0072B2")[levels])
+  } else {
+    default_colours(levels)
   }
+  if (agents) {
+    # any paler and three categories look alike, to the colour-blind first
+    strength <- if (length(levels) > 2L) 0.6 else 0.4
+    cols <- grDevices::rgb(t(255 - strength * (255 - grDevices::col2rgb(cols))),
+                           maxColorValue = 255)
+  }
+  if (is.null(levels)) cols else stats::setNames(cols, levels)
+}
+
+#' One colour per level: the user's, by name or in order, or the default
+#' @noRd
+level_colours <- function(levels, colours = NULL, default = default_colours(levels),
+                          call = rlang::caller_env()) {
+  levels <- as.character(levels)
+  out <- stats::setNames(default, levels)
+  if (is.null(colours)) return(out)
   if (!is.character(colours)) {
     abm_abort("{.arg colours} must be a character vector of colours.",
               class = "tidyABM_bad_arg", call = call)
@@ -200,7 +279,6 @@ level_colours <- function(levels, colours = NULL, call = rlang::caller_env()) {
   if (is.null(names(colours))) {
     return(stats::setNames(rep_len(colours, length(levels)), levels))
   }
-  out <- stats::setNames(rep_len(okabe_ito, length(levels)), levels)
   known <- intersect(names(colours), levels)
   out[known] <- colours[known]
   out

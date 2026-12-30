@@ -73,4 +73,4 @@ sweep <- abm_run(
 
 ---
 
-← [25. Slime Mold Aggregation](sp-25-slime-mold.md) · [all spatial models](README.md)
+← [25. Slime Mold Aggregation](sp-25-slime-mold.md) · [all spatial models](README.md) · [27. Bilinguals and Language Competition](sp-27-bilingual-ab.md) →

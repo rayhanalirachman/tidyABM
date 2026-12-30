@@ -308,11 +308,80 @@ fn try_tell_sparse_groups(
         None
     };
 
+    // Static `when = .group == "<name>"` check: when `when` restricts senders to a single
+    // group and every remaining rule (`to`, messages) is purely infallible selection/inputs
+    // (cannot warn or error on excluded groups' rows), non-matching groups are provably silent
+    // even if they share column names like `firm` (e.g. Gross 2022).
+    let static_when_group: Option<usize> = if has_when && !has_order {
+        use tidyabm_core::expr::{Bin, Konst, Node};
+        let nc = gp.cols.len();
+        let nm = more.len();
+        let is_infallible_silent = |nd: &Node| -> bool {
+            fn scalar_cond(mut n: &Node, nc: usize, nm: usize) -> bool {
+                while let Node::Cse(_, _, inner) = n {
+                    n = inner;
+                }
+                match n {
+                    Node::Const(_) => true,
+                    Node::Input(j) => *j >= nc && *j < nc + nm,
+                    Node::Bin(_, a, b) => scalar_cond(a, nc, nm) && scalar_cond(b, nc, nm),
+                    _ => false,
+                }
+            }
+            fn ok(mut n: &Node, nc: usize, nm: usize) -> bool {
+                while let Node::Cse(_, _, inner) = n {
+                    n = inner;
+                }
+                match n {
+                    Node::Const(_) | Node::Input(_) => true,
+                    Node::If(c, t, Some(f)) => {
+                        scalar_cond(c, nc, nm) && ok(t, nc, nm) && ok(f, nc, nm)
+                    }
+                    _ => false,
+                }
+            }
+            ok(nd, nc, nm)
+        };
+        let mut w0 = &prog.rules()[0];
+        while let Node::Cse(_, _, inner) = w0 {
+            w0 = inner;
+        }
+        let target_str = match w0 {
+            Node::Bin(Bin::Eq, a, b) => match (a.as_ref(), b.as_ref()) {
+                (Node::Input(ci), Node::Const(Konst::Str(s)))
+                | (Node::Const(Konst::Str(s)), Node::Input(ci))
+                    if gp.cols.get(*ci).is_some_and(|&c| bytes(c) == b".group") =>
+                {
+                    Some(*s)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        target_str.filter(|_| (1..total_rules).all(|r| is_infallible_silent(&prog.rules()[r])))
+    } else {
+        None
+    };
+
     let mut is_uniform = vec![false; ng];
     let mut uniform_group_str: Vec<Option<usize>> = vec![None; ng];
     for k in 0..ng {
         let g = elt(groups, k);
         let gn = names_of(g)?;
+        if let Some(want_s) = static_when_group {
+            if let Some(j) = find_str(g, b".group")? {
+                let col = elt(g, j);
+                if st_all_bare(&[col])? && unsafe { rapi::TYPEOF(col) } == STRSXP && sizes[k] > 0 {
+                    let ch = store::chars_of(col)?;
+                    let first = ch[0];
+                    if first as usize != want_s && ch.iter().all(|&s| s == first) {
+                        uniform_group_str[k] = Some(first as usize);
+                        is_uniform[k] = true;
+                        continue;
+                    }
+                }
+            }
+        }
         if has_cell_mcols && find_str(g, b".cell")?.is_some() {
             continue;
         }

@@ -106,6 +106,25 @@ occasionally a simplification of it.
 | 67 | Galam Majority Rule | Galam, S. (2002). Minority opinion spreading in random geometry. *European Physical Journal B* 25(4): 403–406. |
 | 68 | Maslov Limit Order Book | Maslov, S. (2000). Simple model of a limit order-driven market. *Physica A* 278(3–4): 571–578. |
 
+## Part 8: established models, five at a time (non-spatial)
+
+| # | Model | Source |
+|---|---|---|
+| 69 | DeGroot Learning | DeGroot, M. H. (1974). Reaching a consensus. *Journal of the American Statistical Association* 69(345): 118–121. |
+| 70 | Friedkin–Johnsen Influence | Friedkin, N. E., & Johnsen, E. C. (1990). Social influence and opinions. *Journal of Mathematical Sociology* 15(3–4): 193–206. |
+| 71 | Relative Agreement and Extremism | Deffuant, G., Amblard, F., Weisbuch, G., & Faure, T. (2002). How can extremism prevail? A study based on the relative agreement interaction model. *Journal of Artificial Societies and Social Simulation* 5(4): 1. |
+| 72 | Nonlinear q-Voter Model | Castellano, C., Muñoz, M. A., & Pastor-Satorras, R. (2009). Nonlinear q-voter model. *Physical Review E* 80(4): 041129. |
+| 73 | Voter Model with Zealots | Mobilia, M., Petersen, A., & Redner, S. (2007). On the role of zealotry in the voter model. *Journal of Statistical Mechanics: Theory and Experiment* 2007(08): P08029. |
+| 74 | CODA Opinion Dynamics | Martins, A. C. R. (2008). Continuous opinions and discrete actions in opinion dynamics problems. *International Journal of Modern Physics C* 19(4): 617–624. |
+| 75 | Assimilation and Contrast | Jager, W., & Amblard, F. (2005). Uniformity, bipolarization and pluriformity captured as generic stylized behavior with an agent-based simulation model of attitude change. *Computational & Mathematical Organization Theory* 10(4): 295–303. |
+| 76 | Three-State Constrained Voter | Vazquez, F., Krapivsky, P. L., & Redner, S. (2003). Constrained opinion dynamics: freezing and slow evolution. *Journal of Physics A: Mathematical and General* 36(3): L61–L68. |
+| 77 | Language Death | Abrams, D. M., & Strogatz, S. H. (2003). Modelling the dynamics of language death. *Nature* 424: 900. |
+| 78 | Complex Contagion | Centola, D., & Macy, M. (2007). Complex contagions and the weakness of long ties. *American Journal of Sociology* 113(3): 702–734. |
+| 79 | Word of Mouth | Goldenberg, J., Libai, B., & Muller, E. (2001). Talk of the network: a complex systems look at the underlying process of word-of-mouth. *Marketing Letters* 12(3): 211–223. |
+| 80 | Influence Maximisation | Kempe, D., Kleinberg, J., & Tardos, É. (2003). Maximizing the spread of influence through a social network. *Proceedings of the 9th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*: 137–146. |
+| 81 | Majority Rule in Groups of Three | Krapivsky, P. L., & Redner, S. (2003). Dynamics of majority rule in two-state interacting spin systems. *Physical Review Letters* 90(23): 238701. |
+| 82 | Epistemic Networks | Zollman, K. J. S. (2007). The communication structure of epistemic communities. *Philosophy of Science* 74(5): 574–587. |
+
 ## Spatial additions
 
 | # | Model | Source |
@@ -123,3 +142,4 @@ occasionally a simplification of it.
 | 24 | 2-D Voter Model Coarsening | Clifford, P., & Sudbury, A. (1973). A model for spatial conflict. *Biometrika* 60(3): 581–588. Holley, R. A., & Liggett, T. M. (1975). Ergodic theorems for weakly interacting infinite systems and the voter model. *Annals of Probability* 3(4): 643–663. |
 | 25 | Slime Mold Aggregation | Resnick, M. (1994). *Turtles, Termites, and Traffic Jams*. MIT Press. Wilensky, U. (1997). NetLogo Slime model. <http://ccl.northwestern.edu/netlogo/models/Slime>. |
 | 26 | Lévy Flight Foraging | Viswanathan, G. M., Buldyrev, S. V., Havlin, S., da Luz, M. G. E., Raposo, E. P., & Stanley, H. E. (1999). Optimizing the success of random searches. *Nature* 401: 911–914. |
+| 27 | Bilinguals and Language Competition | Castelló, X., Eguíluz, V. M., & San Miguel, M. (2006). Ordering dynamics with two non-excluding options: bilingualism in language competition. *New Journal of Physics* 8: 308. |

@@ -92,7 +92,7 @@ reference:
   desc: Changing globals partway through a run, for `abm_run(scenarios =)`.
   contents: [abm_shock]
 - title: Working with results
-  contents: [abm_edges, abm_relations, n_agents]
+  contents: [plot.abm_result, abm_edges, abm_relations, n_agents]
 - title: Describing a model
   desc: >
     Writing the model up. A tidyABM model is data, so the mechanical half of

@@ -259,6 +259,9 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   need <- rep(FALSE, ticks + 1L)
   glog <- vector("list", ticks + 1L)
   mlog <- vector("list", ticks + 1L)
+  if (has_m && ticks > 0L && all(mnat) && !length(mrest)) {
+    mlog[[1L]] <- stats::setNames(unclass(measure_log[[1L]])[-1L], names(measures))
+  }
   has <- c(has_m, has_c, has_u,
            identical(record, "globals"), length(mrest) > 0L || !is.null(bar),
            identical(rng_resolve(), "fast"))
@@ -299,7 +302,15 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   globals_tbl <- rl_globals_fast(glog, global_log, state0_globals)
   # every tick closed natively, every measure native: their rows as they stand
   rows_ready <- !is.null(globals_tbl) && all(mnat)
-  if (rows_ready && has_m) measure_log[-1L] <- mlog[-1L]
+  measures_tbl <- if (rows_ready && has_m && ran_ticks > 0L && is.null(mlog[[2L]]) && !is.null(mlog[[1L]])) {
+    new_tbl(c(list(tick = seq.int(0L, ran_ticks)), mlog[[1L]]), ran_ticks + 1L)
+  }
+  if (rows_ready && has_m && is.null(measures_tbl)) measure_log[-1L] <- mlog[-1L]
+  if (!rows_ready && has_m && ran_ticks > 0L && is.null(mlog[[2L]]) && !is.null(mlog[[1L]])) {
+    # the measures came back as columns, but the globals did not: back to rows
+    cols <- mlog[[1L]]
+    mlog <- lapply(seq_len(ran_ticks + 1L), function(i) lapply(cols, `[`, i))
+  }
   for (i in if (!rows_ready) (function(w) w[w != 1L])(which(!need))) {
     # closed natively (else the R callback has filled the logs)
     if (!is.null(global_log[[i]])) next
@@ -315,7 +326,7 @@ run_once_loop <- function(model, go, ticks, seed, keep, measures, checks = NULL,
   list(
     population = rl_stack(slog, empty_fn),
     globals    = globals_tbl %||% global_table(global_log),
-    measures   = if (is.null(measure_log)) NULL else rl_measures_table(measure_log, names(measures)),
+    measures   = measures_tbl %||% if (is.null(measure_log)) NULL else rl_measures_table(measure_log, names(measures)),
     network    = strip_draws(state$edges),
     relations  = relation_tables(state$relations),
     ticks      = ran_ticks

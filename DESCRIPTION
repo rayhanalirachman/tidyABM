@@ -21,8 +21,8 @@ Encoding: UTF-8
 SystemRequirements: Cargo (Rust's package manager), rustc >= 1.81
 Roxygen: list(markdown = TRUE)
 Depends: R (>= 4.2)
-Imports: cli, dplyr (>= 1.1.0), igraph, parallel, rlang (>= 1.1.0), stats,
-        tibble, utils, vctrs
+Imports: cli, dplyr (>= 1.1.0), grDevices, igraph, parallel,
+        rlang (>= 1.1.0), stats, tibble, utils, vctrs
 Suggests: ggplot2, knitr, rmarkdown, testthat (>= 3.0.0), withr
 Config/testthat/edition: 3
 VignetteBuilder: knitr

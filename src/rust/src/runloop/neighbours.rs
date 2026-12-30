@@ -268,11 +268,12 @@ pub(super) fn exec_nb1(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     if n == 0 {
         return Ok(Some(keep(st)?));
     }
-    let (Some(Vals::Int(focal)), Some(Vals::Int(cand))) = (
-        stacked_pad(groups, nb.focal, &sizes)?,
-        stacked_pad(groups, nb.cand, &sizes)?,
-    ) else {
-        return decline("join columns that are not integers");
+    let key = |name| -> savvy::Result<Option<Vals>> {
+        let v = stacked_pad(groups, name, &sizes)?;
+        Ok(v.map(|v| tidyabm_core::expr::whole_key(&v).unwrap_or(v)))
+    };
+    let (Some(Vals::Int(focal)), Some(Vals::Int(cand))) = (key(nb.focal)?, key(nb.cand)?) else {
+        return decline("join columns that are not whole numbers");
     };
     // detect whether non-NA candidate keys repeat (`nb_one` vs `equijoin_view`);
     // when candidate key is `.id` (unique non-NA), use O(1) `IdIndex` instead of hashing
@@ -4399,7 +4400,7 @@ fn side_agg(
 /// Keys `0..nk` for two columns joined by `==`: `NO_ROW` where missing, or for a focal
 /// value that no candidate has. `None` where the types differ or strings are not ASCII.
 pub(super) fn join_keys(focal: &Vals, cand: &Vals) -> Option<(Vec<u32>, Vec<u32>, usize)> {
-    use tidyabm_core::sample::NA_INT;
+    use tidyabm_core::{expr::whole_key, sample::NA_INT};
     fn code<T: Copy>(
         f: &[T],
         c: &[T],
@@ -4460,6 +4461,8 @@ pub(super) fn join_keys(focal: &Vals, cand: &Vals) -> Option<(Vec<u32>, Vec<u32>
     };
     // (`+ 0.0`: -0 equals 0)
     let dbl = |x: f64| (!x.is_nan()).then(|| (x + 0.0).to_bits());
+    let (wf, wc) = (whole_key(focal), whole_key(cand));
+    let (focal, cand) = (wf.as_ref().unwrap_or(focal), wc.as_ref().unwrap_or(cand));
     Some(match (focal, cand) {
         (Vals::Int(f) | Vals::Lgl(f), Vals::Int(c) | Vals::Lgl(c)) => code_table(f, c)
             .unwrap_or_else(|| code(f, c, |x| (x != NA_INT).then_some(x as u32 as u64))),
@@ -4683,7 +4686,7 @@ fn exec_nb_anyall(plan: &Plan, nb: &NbPlan, st: SEXP) -> savvy::Result<Option<H>
             if private_contains(dst)
                 && len(dst) == n
                 && st_all_bare(&[dst])?
-                && try_fused_grid_cmp_anyall(f, &prog.rules()[0], &ins, gs, dst)
+                && try_fused_grid_cmp(f, &prog.rules()[0], &ins, gs, dst)
             {
                 return Ok(Some(finish_nb_cache(
                     keep(st)?,
@@ -5693,6 +5696,36 @@ fn grid_stencil_into(f: u8, x: &Vals, gs: GridSpec, dst_s: SEXP) -> bool {
             stencil_2d_into(xs, out, gs, 0i32, |v| v, |a, b| a + b, |v| v);
             true
         }
+        (2, Vals::Int(xs) | Vals::Lgl(xs), rapi::REALSXP) => {
+            if any_of(xs, |v| v <= -268_435_455 || v >= 268_435_455) {
+                return false;
+            }
+            let p = unsafe { rapi::DATAPTR_OR_NULL(dst_s) as *mut f64 };
+            if p.is_null() {
+                return false;
+            }
+            let out = unsafe { std::slice::from_raw_parts_mut(p, n) };
+            if gs.tx && gs.ty {
+                let inv = if gs.diag { 0.125 } else { 0.25 };
+                stencil_2d_into(
+                    xs,
+                    out,
+                    gs,
+                    0i32,
+                    |v| v,
+                    |a, b| a + b,
+                    |s| f64::from(s) * inv,
+                );
+            } else {
+                stencil_2d_into(xs, out, gs, 0i32, |v| v, |a, b| a + b, f64::from);
+                for y in 0..gs.h {
+                    for ix in 0..gs.w {
+                        out[y * gs.w + ix] /= gs.degree(ix, y) as f64;
+                    }
+                }
+            }
+            true
+        }
         (3 | 4, Vals::Lgl(xs), rapi::LGLSXP) => {
             if any_of(xs, |v| v == NA_INT) {
                 return false;
@@ -5745,9 +5778,9 @@ fn grid_stencil_into(f: u8, x: &Vals, gs: GridSpec, dst_s: SEXP) -> bool {
     }
 }
 
-/// Zero-allocation fused 2-D grid `any(col == k)` / `any(col != k)` / `all(col == k)` / `all(col != k)`
-/// directly into a private bare `LGLSXP` target column `dst_s` (e.g. Fire `hot ~ any(state == 2L)`).
-fn try_fused_grid_cmp_anyall(
+/// Zero-allocation fused 2-D grid `sum`/`mean`/`any`/`all` of `col == k` or `col != k`
+/// directly into a private bare target column `dst_s` (`Fire`, `sp-27`, `Voter`, etc.).
+fn try_fused_grid_cmp(
     f: u8,
     rule: &tidyabm_core::expr::Node,
     ins: &[Vals<'_>],
@@ -5756,7 +5789,12 @@ fn try_fused_grid_cmp_anyall(
 ) -> bool {
     use tidyabm_core::expr::{Bin, Konst, Node};
     use tidyabm_core::sample::NA_INT;
-    if !matches!(f, 3 | 4) || unsafe { rapi::TYPEOF(dst_s) } != rapi::LGLSXP {
+    let ty = unsafe { rapi::TYPEOF(dst_s) };
+    let ty_ok = matches!(
+        (f, ty),
+        (1, INTSXP) | (2, rapi::REALSXP) | (3 | 4, rapi::LGLSXP)
+    );
+    if !ty_ok {
         return false;
     }
     let mut r = rule;
@@ -5766,35 +5804,334 @@ fn try_fused_grid_cmp_anyall(
     let Node::Bin(op @ (Bin::Eq | Bin::Ne), a, b) = r else {
         return false;
     };
-    let (idx, k_val) = match (a.as_ref(), b.as_ref()) {
-        (Node::Input(j), Node::Const(Konst::Int(k) | Konst::Lgl(k))) if *k != NA_INT => (*j, *k),
-        (Node::Const(Konst::Int(k) | Konst::Lgl(k)), Node::Input(j)) if *k != NA_INT => (*j, *k),
+    let (idx, c) = match (a.as_ref(), b.as_ref()) {
+        (Node::Input(j), Node::Const(c)) | (Node::Const(c), Node::Input(j)) => (*j, *c),
         _ => return false,
     };
-    let Some(Vals::Int(xs) | Vals::Lgl(xs)) = ins.get(idx) else {
-        return false;
-    };
     let n = gs.w * gs.h;
-    if xs.len() != n || any_of(xs, |v| v == NA_INT) {
+    let p_raw = unsafe { rapi::DATAPTR_OR_NULL(dst_s) };
+    if p_raw.is_null() {
         return false;
     }
-    let p = unsafe { rapi::DATAPTR_OR_NULL(dst_s) as *mut i32 };
-    if p.is_null() || std::ptr::eq(p as *const i32, xs.as_ptr()) {
-        return false;
-    }
-    let out = unsafe { std::slice::from_raw_parts_mut(p, n) };
     let is_eq = *op == Bin::Eq;
-    // bytes, four times as many at a time; one loop per combination, so that none
-    // tests which it is
-    let (eq, ne) = (|v| u8::from(v == k_val), |v| u8::from(v != k_val));
-    let (or, and) = (|a: u8, b: u8| a | b, |a: u8, b: u8| a & b);
-    match (f == 3, is_eq) {
-        (true, true) => stencil_2d_into(xs, out, gs, 0, eq, or, i32::from),
-        (true, false) => stencil_2d_into(xs, out, gs, 0, ne, or, i32::from),
-        (false, true) => stencil_2d_into(xs, out, gs, 1, eq, and, i32::from),
-        (false, false) => stencil_2d_into(xs, out, gs, 1, ne, and, i32::from),
+
+    fn apply<X: Copy>(
+        xs: &[X],
+        gs: GridSpec,
+        f: u8,
+        p_raw: *const std::os::raw::c_void,
+        m_fn: impl Fn(X) -> u8 + Copy,
+    ) {
+        let n = gs.w * gs.h;
+        match f {
+            1 => {
+                let out = unsafe { std::slice::from_raw_parts_mut(p_raw as *mut i32, n) };
+                stencil_2d_into(xs, out, gs, 0u8, m_fn, |a, b| a + b, i32::from);
+            }
+            2 => {
+                let out = unsafe { std::slice::from_raw_parts_mut(p_raw as *mut f64, n) };
+                if gs.tx && gs.ty {
+                    let inv = if gs.diag { 0.125 } else { 0.25 };
+                    stencil_2d_into(xs, out, gs, 0u8, m_fn, |a, b| a + b, |s| f64::from(s) * inv);
+                } else {
+                    stencil_2d_into(xs, out, gs, 0u8, m_fn, |a, b| a + b, f64::from);
+                    for y in 0..gs.h {
+                        for ix in 0..gs.w {
+                            out[y * gs.w + ix] /= gs.degree(ix, y) as f64;
+                        }
+                    }
+                }
+            }
+            3 => {
+                let out = unsafe { std::slice::from_raw_parts_mut(p_raw as *mut i32, n) };
+                stencil_2d_into(xs, out, gs, 0u8, m_fn, |a, b| a | b, i32::from);
+            }
+            _ => {
+                let out = unsafe { std::slice::from_raw_parts_mut(p_raw as *mut i32, n) };
+                stencil_2d_into(xs, out, gs, 1u8, m_fn, |a, b| a & b, i32::from);
+            }
+        }
     }
-    true
+
+    match (ins.get(idx), c) {
+        (Some(Vals::Int(xs) | Vals::Lgl(xs)), Konst::Int(k) | Konst::Lgl(k)) if k != NA_INT => {
+            if xs.len() != n
+                || std::ptr::eq(p_raw as *const i32, xs.as_ptr())
+                || any_of(xs, |v| v == NA_INT)
+            {
+                return false;
+            }
+            if is_eq {
+                apply(xs, gs, f, p_raw, |v| u8::from(v == k));
+            } else {
+                apply(xs, gs, f, p_raw, |v| u8::from(v != k));
+            }
+            true
+        }
+        (Some(Vals::Str(xs)), Konst::Str(k)) => {
+            let na_str = unsafe { rapi::R_NaString } as usize;
+            if k == na_str || xs.len() != n || any_of(xs, |v| v == na_str) {
+                return false;
+            }
+            if is_eq {
+                apply(xs, gs, f, p_raw, |v| u8::from(v == k));
+            } else {
+                apply(xs, gs, f, p_raw, |v| u8::from(v != k));
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// 2-D grid stencil for focal-vs-neighbour `sum`/`mean`/`any`/`all` of `col == own_col` or
+/// `col != own_col` over an NA-free bare column (`Int`/`Lgl`/`Dbl`/`Str`). Writes straight
+/// into `dst_opt` when private (returning `Some(None)`), or allocates the `n`-element output
+/// `Vals` (`Some(Some(vals))`) without expanding the `2 * m` edge view.
+fn eval_grid_own_cmp(
+    f: u8,
+    rule: &tidyabm_core::expr::Node,
+    vkind: &[i32],
+    cols: &[SEXP],
+    groups: SEXP,
+    gs: GridSpec,
+    dst_opt: Option<SEXP>,
+) -> savvy::Result<Option<Option<Vals<'static>>>> {
+    use std::borrow::Cow;
+    use tidyabm_core::expr::{Bin, Node};
+    use tidyabm_core::sample::NA_INT;
+    if !matches!(f, 1..=4) {
+        return Ok(None);
+    }
+    let mut r = rule;
+    while let Node::Cse(_, _, inner) = r {
+        r = inner;
+    }
+    let Node::Bin(op @ (Bin::Eq | Bin::Ne), a, b) = r else {
+        return Ok(None);
+    };
+    let (Node::Input(ia), Node::Input(ib)) = (a.as_ref(), b.as_ref()) else {
+        return Ok(None);
+    };
+    let (Some(&vka), Some(&vkb)) = (vkind.get(*ia), vkind.get(*ib)) else {
+        return Ok(None);
+    };
+    if !matches!((vka, vkb), (0, 1) | (1, 0)) || cols.get(*ia) != cols.get(*ib) {
+        return Ok(None);
+    }
+    let n = gs.w * gs.h;
+    let Some(col) = stacked_pad(groups, cols[*ia], &[n])? else {
+        return Ok(None);
+    };
+    if col.len() != n {
+        return Ok(None);
+    }
+    let is_ne = *op == Bin::Ne;
+
+    fn count_matches<T: Copy + PartialEq>(
+        xs: &[T],
+        gs: GridSpec,
+        is_ne: bool,
+        mut emit: impl FnMut(usize, u8, u8),
+    ) {
+        let GridSpec { w, h, tx, ty, diag } = gs;
+        let cmp = |a: T, b: T| u8::from((a != b) == is_ne);
+        for y in 0..h {
+            let row = &xs[y * w..(y + 1) * w];
+            let dn = if y > 0 {
+                Some(&xs[(y - 1) * w..y * w])
+            } else if ty {
+                Some(&xs[(h - 1) * w..h * w])
+            } else {
+                None
+            };
+            let up = if y + 1 < h {
+                Some(&xs[(y + 1) * w..(y + 2) * w])
+            } else if ty {
+                Some(&xs[0..w])
+            } else {
+                None
+            };
+            let cell_edge = |x: usize| -> (u8, u8) {
+                let me = row[x];
+                let xl = if x > 0 {
+                    Some(x - 1)
+                } else if tx {
+                    Some(w - 1)
+                } else {
+                    None
+                };
+                let xr = if x + 1 < w {
+                    Some(x + 1)
+                } else if tx {
+                    Some(0)
+                } else {
+                    None
+                };
+                let mut c = 0u8;
+                let mut d = 0u8;
+                if let Some(l) = xl {
+                    c += cmp(row[l], me);
+                    d += 1;
+                }
+                if let Some(r) = xr {
+                    c += cmp(row[r], me);
+                    d += 1;
+                }
+                for nb_row in [dn, up].into_iter().flatten() {
+                    c += cmp(nb_row[x], me);
+                    d += 1;
+                    if diag {
+                        if let Some(l) = xl {
+                            c += cmp(nb_row[l], me);
+                            d += 1;
+                        }
+                        if let Some(r) = xr {
+                            c += cmp(nb_row[r], me);
+                            d += 1;
+                        }
+                    }
+                }
+                (c, d)
+            };
+            let base = y * w;
+            let (c0, d0) = cell_edge(0);
+            emit(base, c0, d0);
+            let deg_mid = 2
+                + u8::from(dn.is_some()) * (1 + 2 * u8::from(diag))
+                + u8::from(up.is_some()) * (1 + 2 * u8::from(diag));
+            match (diag, dn, up) {
+                (false, Some(d), Some(u)) => {
+                    for x in 1..w - 1 {
+                        let me = row[x];
+                        let c = cmp(row[x - 1], me)
+                            + cmp(row[x + 1], me)
+                            + cmp(d[x], me)
+                            + cmp(u[x], me);
+                        emit(base + x, c, 4);
+                    }
+                }
+                (true, Some(d), Some(u)) => {
+                    for x in 1..w - 1 {
+                        let me = row[x];
+                        let c = cmp(row[x - 1], me)
+                            + cmp(row[x + 1], me)
+                            + cmp(d[x - 1], me)
+                            + cmp(d[x], me)
+                            + cmp(d[x + 1], me)
+                            + cmp(u[x - 1], me)
+                            + cmp(u[x], me)
+                            + cmp(u[x + 1], me);
+                        emit(base + x, c, 8);
+                    }
+                }
+                _ => {
+                    for x in 1..w - 1 {
+                        let me = row[x];
+                        let mut c = cmp(row[x - 1], me) + cmp(row[x + 1], me);
+                        for nb_row in [dn, up].into_iter().flatten() {
+                            c += cmp(nb_row[x], me);
+                            if diag {
+                                c += cmp(nb_row[x - 1], me) + cmp(nb_row[x + 1], me);
+                            }
+                        }
+                        emit(base + x, c, deg_mid);
+                    }
+                }
+            }
+            let (cw, dw) = cell_edge(w - 1);
+            emit(base + w - 1, cw, dw);
+        }
+    }
+
+    fn run_typed<T: Copy + PartialEq>(
+        xs: &[T],
+        src_ptr: *const u8,
+        gs: GridSpec,
+        f: u8,
+        is_ne: bool,
+        dst_opt: Option<SEXP>,
+    ) -> Option<Vals<'static>> {
+        let n = gs.w * gs.h;
+        if let Some(d) = dst_opt {
+            let ty = unsafe { rapi::TYPEOF(d) };
+            let p = unsafe { rapi::DATAPTR_OR_NULL(d) };
+            if !p.is_null() && !std::ptr::eq(p as *const u8, src_ptr) {
+                match (f, ty) {
+                    (1, INTSXP) => {
+                        let out = unsafe { std::slice::from_raw_parts_mut(p as *mut i32, n) };
+                        count_matches(xs, gs, is_ne, |i, c, _| out[i] = i32::from(c));
+                        return None;
+                    }
+                    (2, rapi::REALSXP) => {
+                        let out = unsafe { std::slice::from_raw_parts_mut(p as *mut f64, n) };
+                        count_matches(xs, gs, is_ne, |i, c, deg| {
+                            out[i] = f64::from(c) / f64::from(deg);
+                        });
+                        return None;
+                    }
+                    (3, rapi::LGLSXP) => {
+                        let out = unsafe { std::slice::from_raw_parts_mut(p as *mut i32, n) };
+                        count_matches(xs, gs, is_ne, |i, c, _| out[i] = i32::from(c > 0));
+                        return None;
+                    }
+                    (4, rapi::LGLSXP) => {
+                        let out = unsafe { std::slice::from_raw_parts_mut(p as *mut i32, n) };
+                        count_matches(xs, gs, is_ne, |i, c, deg| out[i] = i32::from(c == deg));
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(match f {
+            1 => {
+                let mut out = vec![0i32; n];
+                count_matches(xs, gs, is_ne, |i, c, _| out[i] = i32::from(c));
+                Vals::Int(Cow::Owned(out))
+            }
+            2 => {
+                let mut out = vec![0.0f64; n];
+                count_matches(xs, gs, is_ne, |i, c, deg| {
+                    out[i] = f64::from(c) / f64::from(deg);
+                });
+                Vals::Dbl(Cow::Owned(out))
+            }
+            3 => {
+                let mut out = vec![0i32; n];
+                count_matches(xs, gs, is_ne, |i, c, _| out[i] = i32::from(c > 0));
+                Vals::Lgl(Cow::Owned(out))
+            }
+            _ => {
+                let mut out = vec![0i32; n];
+                count_matches(xs, gs, is_ne, |i, c, deg| out[i] = i32::from(c == deg));
+                Vals::Lgl(Cow::Owned(out))
+            }
+        })
+    }
+
+    let out = match &col {
+        Vals::Int(xs) | Vals::Lgl(xs) => {
+            if any_of(xs, |v| v == NA_INT) {
+                return Ok(None);
+            }
+            run_typed(xs, xs.as_ptr().cast(), gs, f, is_ne, dst_opt)
+        }
+        Vals::Dbl(xs) => {
+            if any_of(xs, f64::is_nan) {
+                return Ok(None);
+            }
+            run_typed(xs, xs.as_ptr().cast(), gs, f, is_ne, dst_opt)
+        }
+        Vals::Str(xs) => {
+            let na_str = unsafe { rapi::R_NaString } as usize;
+            if any_of(xs, |v| v == na_str) {
+                return Ok(None);
+            }
+            run_typed(xs, std::ptr::null(), gs, f, is_ne, dst_opt)
+        }
+    };
+    Ok(Some(out))
 }
 
 /// Fast 2-D grid stencil for NA-free commutative/associative aggregates in `exec_nb_view`.
@@ -5995,7 +6332,7 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
             if dsts.len() == nbv.fns.len()
                 && rules.len() == dsts.len()
                 && nbv.fns.iter().zip(rules).zip(&dsts).all(|((&f, r), &d)| {
-                    try_fused_grid_cmp_anyall(f, r, &ins, gs, d)
+                    try_fused_grid_cmp(f, r, &ins, gs, d)
                         || matches!(r, tidyabm_core::expr::Node::Input(k)
                             if ins.get(*k).is_some_and(|x| grid_stencil_into(f, x, gs, d)))
                 })
@@ -6096,6 +6433,62 @@ pub(super) fn exec_nb_view(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
         };
         (vals, seen_any)
     } else {
+        if !has_expr
+            && !is_rel
+            && !gp.prog.is_null()
+            && plan.nb_default.is_none()
+            && sizes.len() == 1
+            && nbv.vkind.iter().all(|&vk| vk <= 1)
+            && ids_are_rows(groups)?.is_some()
+            && more.iter().all(|v| v.len() == 1)
+        {
+            if let Some(gs) = grid_stencil_info(st, ef_bytes, ec_f, ec_t, ef, et, n)? {
+                let rules = unsafe { &*gp.prog }.rules();
+                if rules.len() == nbv.fns.len() {
+                    let g0 = elt(groups, 0);
+                    let nms = names_of(g0)?;
+                    // Only attempt in-place writes when no later rule reads an earlier rule's target.
+                    let can_inplace = gp.targets.iter().all(|t| !gp.cols.contains(t));
+                    let mut out_writes = Vec::new();
+                    let mut all_ok = true;
+                    for (idx_r, (&f, r)) in nbv.fns.iter().zip(rules).enumerate() {
+                        let t = gp.targets[idx_r];
+                        let dst_opt = if can_inplace && !gp.targets[..idx_r].contains(&t) {
+                            find(nms, t).map(|j| elt(g0, j)).filter(|&d| {
+                                private_contains(d)
+                                    && len(d) == n
+                                    && st_all_bare(&[d]).unwrap_or(false)
+                            })
+                        } else {
+                            None
+                        };
+                        match eval_grid_own_cmp(f, r, &nbv.vkind, &gp.cols, groups, gs, dst_opt)? {
+                            Some(None) => {}
+                            Some(Some(v)) => out_writes.push((0usize, t, v, n)),
+                            None => {
+                                all_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_ok {
+                        let st2 = if out_writes.is_empty() {
+                            keep(st)?
+                        } else {
+                            commit_nb_cols(st, gi, groups, out_writes)?
+                        };
+                        return Ok(Some(finish_nb_cache(
+                            st2,
+                            cache_state,
+                            e,
+                            ef,
+                            et,
+                            nbv.cache_name,
+                        )?));
+                    }
+                }
+            }
+        }
         let total_rows = if is_rel { m } else { 2 * m };
         // map endpoints to stacked row indices 0..n
         let mut fi: Vec<usize> = Vec::with_capacity(total_rows);

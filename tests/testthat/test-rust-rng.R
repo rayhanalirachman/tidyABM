@@ -358,3 +358,46 @@ test_that("draws after a match or by group are one per row, at their rows", {
   run <- function() abm_run(world, go, ticks = 2, seed = 3, record = "final", progress = FALSE)$agents
   expect_identical(run(), run())
 })
+
+test_that("fast rbinom (inversion, popcount, BTRS, and vector recycling) matches Binomial(n, p)", {
+  withr::local_options(tidyABM.engine = "rust", tidyABM.rng = "fast")
+  n <- 30000L
+  m <- abm_setup(agents = abm_agents(
+    n = n,
+    sz = ~rep(c(0L, 12L, 80L), length.out = n),
+    pr = ~rep(c(0.5, 0.25, 0.7), length.out = n),
+    b_inv = 0L, b_half = 0L, b_btrs = 0L, b_flip = 0L, b_zero = 0L, b_one = 0L, b_vec = 0L
+  ))
+  go <- abm_go(abm_rules(
+    b_inv  ~ rbinom(n(), 8, 0.3),
+    b_half ~ rbinom(n(), 16, 0.5),
+    b_btrs ~ rbinom(n(), 60, 0.35),
+    b_flip ~ rbinom(n(), 60, 0.8),
+    b_zero ~ rbinom(n(), 10, 0),
+    b_one  ~ rbinom(n(), 10, 1),
+    b_vec  ~ rbinom(n(), sz, pr)
+  ))
+  a <- abm_run(m, go, ticks = 1, seed = 11, record = "final", progress = FALSE)$agents
+  expect_identical(unique(a$b_zero), 0L)
+  expect_identical(unique(a$b_one), 10L)
+  expect_identical(unique(a$b_vec[a$sz == 0L]), 0L)
+
+  check_binom <- function(x, size, prob) {
+    expect_true(all(x >= 0L & x <= size))
+    probs <- stats::dbinom(0:size, size, prob)
+    keep <- probs * length(x) >= 20
+    obs <- c(tabulate(x + 1L, size + 1L)[keep], sum(!((x + 1L) %in% which(keep))))
+    exp_p <- c(probs[keep], 1 - sum(probs[keep]))
+    if (tail(exp_p, 1L) * length(x) < 5) {
+      obs <- c(head(obs, -2L), sum(tail(obs, 2L)))
+      exp_p <- c(head(exp_p, -2L), sum(tail(exp_p, 2L)))
+    }
+    expect_gt(stats::chisq.test(obs, p = exp_p)$p.value, 1e-4)
+  }
+  check_binom(a$b_inv, 8L, 0.3)
+  check_binom(a$b_half, 16L, 0.5)
+  check_binom(a$b_btrs, 60L, 0.35)
+  check_binom(a$b_flip, 60L, 0.8)
+  check_binom(a$b_vec[a$sz == 12L], 12L, 0.25)
+  check_binom(a$b_vec[a$sz == 80L], 80L, 0.7)
+})

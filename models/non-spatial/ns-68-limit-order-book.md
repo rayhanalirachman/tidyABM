@@ -86,4 +86,4 @@ and $O(M)$ linear scans rather than a native priority queue.*
 
 ---
 
-← [67. Galam Majority Rule](ns-67-galam-majority.md) · [all models](README.md)
+← [67. Galam Majority Rule](ns-67-galam-majority.md) · [all models](README.md) · [69. DeGroot Learning](ns-69-degroot.md) →

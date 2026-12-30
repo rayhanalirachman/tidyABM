@@ -42,7 +42,7 @@
 #' @param fill_colours,agent_colours,mark_colours The colours of the fill,
 #'   the agents and the marks, as `colours` in [abm_plot_lattice()]: a vector
 #'   named by level, or the stops of a gradient for a numeric value. `NULL`
-#'   picks Okabe-Ito colours, or a light-to-blue gradient.
+#'   picks the colours [abm_plot_lattice()] would.
 #' @param fps Frames per second at speed 1.
 #'
 #' @return The path of the file, invisibly.
@@ -93,10 +93,12 @@ abm_view_lattice <- function(result, fill = NULL, file = NULL, agents = FALSE,
     abm_abort("{.arg fps} must be a single positive number.",
               class = "tidyABM_bad_arg")
   }
-  if (".run" %in% names(result) && length(unique(result$.run)) > 1L) {
+  by <- several_runs(result)
+  if (length(by)) {
+    id <- by[[1]]
     abm_abort(
-      c("{.arg result} holds {length(unique(result$.run))} runs.",
-        "i" = "A viewer plays one run back; filter {.code .run} first."),
+      c("{.arg result} holds {length(unique(result[[id]]))} {if (id == '.run') 'runs' else 'scenarios'}.",
+        "i" = "A viewer plays one run back; filter {.code {by}} first."),
       class = "tidyABM_bad_arg"
     )
   }
@@ -130,7 +132,8 @@ abm_view_lattice <- function(result, fill = NULL, file = NULL, agents = FALSE,
   cell_pos <- cell_idx + 1L + (cell_t - 1L) * (wh + 1L)
   cell_layers <- list()
   add_cell_layer <- function(values, role, name, colours) {
-    enc <- encode_values(values, colours, name = name)
+    enc <- encode_values(values, colours, name = name,
+                         default = function(levels) cell_colours(levels, agents))
     strings <- rle_encode_frames(enc$codes, cell_pos, wh, n_ticks)
     cell_layers[[length(cell_layers) + 1L]] <<-
       list(spec = c(enc$spec, list(role = role)), frames = as.list(strings))
@@ -183,24 +186,12 @@ abm_view_lattice <- function(result, fill = NULL, file = NULL, agents = FALSE,
       lapply(hov, function(hv) fmt_col(hv$codes))
     )
     stride <- length(rows_chr)
-    cm <- do.call(rbind, rows_chr)
+    cm <- matrix(unlist(rows_chr, use.names = FALSE), nrow = stride, byrow = TRUE)
     mov_t <- match(movers$tick, ticks)
-    if (is.unsorted(mov_t)) {
-      ord_m <- order(mov_t)
-      cm <- cm[, ord_m, drop = FALSE]
-      mov_t <- mov_t[ord_m]
-    }
-    cnts <- tabulate(mov_t, nbins = n_ticks)
-    nz <- which(cnts > 0L)
-    frame_strs <- rep("[]", n_ticks)
-    if (length(nz)) {
-      seps <- rep(",", length(cm))
-      ends <- cumsum(cnts[nz]) * stride
-      if (length(ends) > 1L) seps[ends[-length(ends)]] <- "]|["
-      seps[ends[length(ends)]] <- "]"
-      joined_ag <- paste0("[", paste0(cm, seps, collapse = ""))
-      frame_strs[nz] <- if (length(nz) == 1L) joined_ag else strsplit(joined_ag, "|", fixed = TRUE)[[1L]]
-    }
+    by_tick <- split(seq_len(nrow(movers)), factor(mov_t, levels = seq_len(n_ticks)))
+    frame_strs <- vapply(by_tick, function(j) {
+      if (!length(j)) "[]" else paste0("[", paste0(cm[, j, drop = FALSE], collapse = ","), "]")
+    }, "", USE.NAMES = FALSE)
     agent_data <- list(
       groups = group$spec$levels,
       colour = col$spec,
@@ -256,14 +247,15 @@ eval_over <- function(quo, rows, arg, call = rlang::caller_env()) {
 #' order; a number is quantised onto at most 64 steps from its minimum (an
 #' exact step of 1 when the values are whole and the range allows). With
 #' `exact = TRUE` a number is kept as itself, rounded to four significant
-#' figures, which is what an agent's readout wants.
+#' figures, which is what an agent's readout wants. `default` gives the colours
+#' `colours` leaves out, from the levels (`NULL` for a number).
 #'
 #' @return A list: `spec` (what the viewer needs to decode and colour the
 #'   codes) and `codes` (an integer, or with `exact = TRUE` a double, per
 #'   value; `NA` stays `NA`).
 #' @noRd
 encode_values <- function(values, colours = NULL, name, exact = FALSE,
-                          call = rlang::caller_env()) {
+                          default = default_colours, call = rlang::caller_env()) {
   if (is.logical(values) || is.character(values) || is.factor(values)) {
     if (is.logical(values)) {
       has_f <- any(!values, na.rm = TRUE)
@@ -284,7 +276,7 @@ encode_values <- function(values, colours = NULL, name, exact = FALSE,
         class = "tidyABM_bad_arg", call = call
       )
     }
-    cols <- css_colours(level_colours(levels, colours, call = call))
+    cols <- css_colours(level_colours(levels, colours, default(levels), call = call))
     return(list(
       spec = list(name = name, type = "discrete", levels = as.list(levels),
                   colours = as.list(unname(cols))),
@@ -313,7 +305,7 @@ encode_values <- function(values, colours = NULL, name, exact = FALSE,
     abm_abort("{.arg colours} must be a character vector of colours.",
               class = "tidyABM_bad_arg", call = call)
   }
-  stops <- css_colours(colours %||% c("#F7FBFF", "#0072B2"))
+  stops <- css_colours(colours %||% default(NULL))
   if (length(stops) < 2L) stops <- c("#F7FBFF", stops)
   list(
     spec = list(name = name, type = "continuous", min = rng[[1]], max = rng[[2]],

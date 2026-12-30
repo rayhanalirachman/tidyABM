@@ -732,3 +732,52 @@ test_that("helpers that draw and two-key order(x, y) compile and agree with R", 
     }
   }
 })
+
+test_that("`x[i] <- value` works out the value before the index, as R does", {
+  setup <- abm_setup(agents = abm_agents(n = 6, x = ~as.numeric(1:6)))
+  fs <- list(
+    function(x) { i <- 1; x[i] <- (i <- i + 1); x },
+    function(x) { i <- 1; x[[i]] <- (i <- i + 1); x },
+    function(x) { i <- 5; x[(i <- 2)] <- i; x },
+    function(x) { x[sample.int(6, 3)] <- x[sample.int(6, 3)]; x },
+    function(x) { for (k in 1:3) x[sample.int(6, 2)] <- sample.int(9, 2); x })
+  for (f in fs) {
+    go <- abm_go(abm_rules(x ~ f(x)))
+    expect_equal(rx_coverage(go)$path, "rust")
+    one <- function(engine) {
+      withr::local_options(tidyABM.engine = engine)
+      abm_run(setup, go, ticks = 3, seed = 1)$agents$x
+    }
+    expect_equal(one("rust"), one("r"))
+  }
+})
+
+test_that("a key of whole numbers held as doubles, with `NA`, groups and joins natively", {
+  firm <- c(11, NA, 13, 11, 13, NA, 11, 12)
+  world <- function(key) abm_setup(agents = list(
+    hh = abm_agents(n = 10, firm = c(key, key[1:2]), x = ~runif(n), seat = 0, size = 0),
+    firms = abm_agents(n = 3, staff = c(5, 6, 7))))
+  go <- abm_go(
+    abm_rules(seat ~ rank(.id), .by = firm),
+    abm_rules(x ~ x + runif(n()) + sum(x), .by = firm),
+    abm_neighbours(size ~ sum(staff), within = .id == own_firm),
+    abm_neighbours(staff ~ n(), within = firm == own_.id),
+    abm_neighbours(x ~ mean(x), within = firm == own_firm))
+  one <- function(engine, key) {
+    withr::local_options(tidyABM.engine = engine)
+    abm_run(world(key), go, ticks = 3, seed = 1)$agents
+  }
+  want <- one("r", firm)
+  in_r <- 0L
+  step <- run_step
+  local_mocked_bindings(run_step = function(...) {
+    in_r <<- in_r + 1L
+    step(...)
+  })
+  expect_equal(one("rust", firm), want)
+  expect_identical(in_r, 0L)
+  # a fraction, or a `NaN` beside the `NA`s, may take either path: the result is R's
+  for (odd in list(replace(firm, 1, 11.5), replace(firm, 2, NaN), replace(firm, 1, 1e12))) {
+    expect_equal(one("rust", odd), one("r", odd))
+  }
+})

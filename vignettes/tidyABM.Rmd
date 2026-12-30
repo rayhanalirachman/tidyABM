@@ -663,6 +663,13 @@ final <- subset(swept$model, tick == 200)
 aggregate(cbind(spread, broke) ~ step, data = final, FUN = mean)
 ```
 
+`plot()` draws those columns over the ticks: a panel for each number that
+changes, a line for each run, a colour for each setting.
+
+```{r sweep-plot, eval = requireNamespace("ggplot2", quietly = TRUE), fig.width = 7, fig.height = 3.2, fig.alt = "Two panels over 200 ticks. The spread of money rises in all fifteen runs, fastest for a step of 10. The share of agents who are broke stays at zero for a step of 1 and reaches about a tenth for a step of 10."}
+plot(swept)
+```
+
 Fifteen runs, and nothing kept but two numbers a tick. Writing those two
 summaries as `abm_global()` steps would have worked too, and would have been
 wrong in a way that is easy to miss: a global is model state, so every rule in

@@ -17,6 +17,32 @@
 * The Rust loop uses two threads by default, not up to eight, and one in each worker of
   a sweep on several `cores`, so a run stays within the two cores CRAN allows. Set
   `options(tidyABM.threads = 8)` for more; results do not depend on it.
+* Fixed: in a rule's own function or `{ }` block, the Rust engine worked out the index
+  of `x[i] <- value` before the value, and R does it the other way round. A value that
+  changes `i` went to the wrong place, and where both sides draw, as in
+  `x[sample(n, k)] <- sample(m, k)`, a seeded run gave other numbers than the R engine
+  (from the same distribution). Seeded results of such models change.
+* New `plot()` method for the result of `abm_run()`: a panel for each global and
+  measure that changes, a line for each run, and a colour for each setting of a sweep
+  or scenario. `plot(result, c("gini", "output"))` picks the columns.
+* Fixed: `abm_plot_lattice()` drew the runs of a sweep, of `reps` or of `scenarios` on
+  top of each other, so only the last was seen. Each now has its own panel.
+  `abm_view_lattice()` mixed scenarios in the same way; it now asks for one, as it
+  already did for runs.
+* `abm_plot_lattice()` and `abm_view_lattice()` share their default colours, and keep
+  the cells behind the agents: a logical `fill` is grey and blue, a number near-white to
+  blue, both paler under agents, and agents coloured by a number are orange to brown.
+  A level keeps its colour at a tick where another has died out, and a ninth level no
+  longer repeats the first one's. Colours you set yourself are unchanged. (The cells'
+  defaults in `abm_plot_lattice()` need ggplot2 4.0.0.)
+* The plots share one quiet style with the viewer: small legends, hairlines, plain grey
+  labels (`tick 10`, not **tick: 10**), and a thin edge around a lattice. A `theme()`
+  of your own still wins.
+* `abm_view_lattice()` fits the lattice to the window, so the controls stay on screen,
+  and its page is plainer: no boxes, and icons for the playback buttons.
+  Space plays after the slider was used, and presses a button that has the focus.
+* Whole-number keys held as decimals, with `NA` for "none", now run natively in
+  `abm_rules(.by =)` and `abm_neighbours(within = .id == own_key)`, as integer keys do.
 * On Windows the Rust engine no longer uses its own memory allocator, which could end
   the R session on Intel/AMD machines. `cor()` in a rule now gives R's last digit on
   Intel/AMD machines too.

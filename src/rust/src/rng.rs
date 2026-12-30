@@ -9,13 +9,117 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use tidyabm_core::sample::RDraws;
 use tidyabm_core::xoshiro::Xoshiro;
 
+/// Exact Binomial(`size`, `prob`) variate from `Xoshiro` (caller validated
+/// `0 <= size <= i32::MAX`, `size.fract() == 0`, `0 <= prob <= 1`):
+/// exact chop-down inversion for `n * min(p, 1 - p) < 10`, and Hörmann (1993,
+/// J. Statist. Comput. Simul. 46: 101-110) Algorithm BTRS transformed rejection
+/// for `n * min(p, 1 - p) >= 10`.
+fn fast_rbinom(g: &mut Xoshiro, size: f64, prob: f64) -> f64 {
+    const LN_FACT_SMALL: [f64; 10] = [
+        0.0,
+        0.0,
+        std::f64::consts::LN_2,
+        1.791_759_469_228_055,
+        3.178_053_830_347_945_8,
+        4.787_491_742_782_046,
+        6.579_251_212_010_101,
+        8.525_161_361_065_415,
+        10.604_602_902_745_25,
+        12.801_827_480_081_469,
+    ];
+    #[inline]
+    fn ln_fact(k: i64) -> f64 {
+        if (k as usize) < LN_FACT_SMALL.len() {
+            return LN_FACT_SMALL[k as usize];
+        }
+        let kf = k as f64;
+        let r = 1.0 / kf;
+        let r2 = r * r;
+        (kf + 0.5) * kf.ln() - kf
+            + 0.918_938_533_204_672_7
+            + (1.0 / 12.0 - (1.0 / 360.0 - (1.0 / 1260.0) * r2) * r2) * r
+    }
+
+    let n = size as i64;
+    if n <= 0 || prob <= 0.0 {
+        return 0.0;
+    }
+    if prob >= 1.0 {
+        return size;
+    }
+    let flip = prob > 0.5;
+    let p = if flip { 1.0 - prob } else { prob };
+    if p == 0.5 && n <= 64 {
+        let mask = if n == 64 { u64::MAX } else { (1u64 << n) - 1 };
+        return f64::from((g.next_u64() & mask).count_ones());
+    }
+    let q = 1.0 - p;
+    let np = (n as f64) * p;
+    let k = if np < 10.0 {
+        let p0 = q.powi(n as i32);
+        let ratio = p / q;
+        let mut u = g.unif();
+        let mut pk = p0;
+        let mut k = 0i64;
+        while u > pk && k < n {
+            u -= pk;
+            pk *= ((n - k) as f64 / (k + 1) as f64) * ratio;
+            if pk <= 0.0 {
+                break;
+            }
+            k += 1;
+        }
+        k
+    } else {
+        let nf = n as f64;
+        let spq = (np * q).sqrt();
+        let b = 1.15 + 2.53 * spq;
+        let a = -0.0873 + 0.0248 * b + 0.01 * p;
+        let c = np + 0.5;
+        let v_r = 0.92 - 4.2 / b;
+        let alpha = (2.83 + 5.1 / b) * spq;
+        let lpq = (p / q).ln();
+        let m = ((nf + 1.0) * p).floor() as i64;
+        let h = ln_fact(m) + ln_fact(n - m);
+        loop {
+            let mut v = g.unif();
+            if v <= 0.86 * v_r {
+                let u = v / v_r - 0.43;
+                break ((2.0 * a / (0.5 - u.abs()) + b) * u + c).floor() as i64;
+            }
+            let u = if v >= v_r {
+                g.unif() - 0.5
+            } else {
+                let u0 = v / v_r - 0.93;
+                let s = if u0 < 0.0 { -0.5 } else { 0.5 };
+                v = g.unif() * v_r;
+                s - u0
+            };
+            let us = 0.5 - u.abs();
+            let k = ((2.0 * a / us + b) * u + c).floor() as i64;
+            if k < 0 || k > n {
+                continue;
+            }
+            let v_scaled = v * alpha / (a / (us * us) + b);
+            if v_scaled.ln() <= h - ln_fact(k) - ln_fact(n - k) + ((k - m) as f64) * lpq {
+                break k;
+            }
+        }
+    };
+    (if flip { n - k } else { k }) as f64
+}
+
 /// Draws of `d` into `out` from tidyABM's own generator; `false` (nothing drawn)
 /// for an Rmath variate it does not make, which then comes from R's stream.
 fn fast_fill(g: &mut Xoshiro, out: &mut [f64], d: Draw) -> bool {
     // the same Rmath function (fn pointers compared by address)
     let is = |f: usize, h: usize| f == h;
-    let (runif, rnorm, rlnorm): (Rmath2, Rmath2, Rmath2) =
-        (rapi::Rf_runif, rapi::Rf_rnorm, rapi::Rf_rlnorm);
+    let (runif, rnorm, rlnorm, rbinom): (Rmath2, Rmath2, Rmath2, Rmath2) = (
+        rapi::Rf_runif,
+        rapi::Rf_rnorm,
+        rapi::Rf_rlnorm,
+        rapi::Rf_rbinom,
+    );
     let rexp: Rmath1 = rapi::Rf_rexp;
     let bulk = out.len() >= tidyabm_core::xoshiro::LANES_MIN;
     match d {
@@ -33,7 +137,7 @@ fn fast_fill(g: &mut Xoshiro, out: &mut [f64], d: Draw) -> bool {
         Draw::Norm => g.fill_norm(out),
         Draw::Exp => out.iter_mut().for_each(|o| *o = -g.unif().ln()),
         Draw::Index(dn) => out.iter_mut().for_each(|o| *o = g.index(dn as u64) as f64),
-        // `?runif`, `?rnorm`, `?rlnorm`: callers have checked the parameters
+        // `?runif`, `?rnorm`, `?rlnorm`, `?rbinom`: callers have checked the parameters
         Draw::Rmath2(f, a, b) if is(f as usize, runif as usize) => out
             .iter_mut()
             .for_each(|o| *o = if a == b { a } else { a + (b - a) * g.unif() }),
@@ -43,6 +147,9 @@ fn fast_fill(g: &mut Xoshiro, out: &mut [f64], d: Draw) -> bool {
         }
         Draw::Rmath2(f, a, b) if is(f as usize, rlnorm as usize) => {
             out.iter_mut().for_each(|o| *o = (a + b * g.norm()).exp())
+        }
+        Draw::Rmath2(f, a, b) if is(f as usize, rbinom as usize) => {
+            out.iter_mut().for_each(|o| *o = fast_rbinom(g, a, b))
         }
         // `Rf_rexp()` takes the scale
         Draw::Rmath1(f, scale) if is(f as usize, rexp as usize) => {
@@ -55,12 +162,29 @@ fn fast_fill(g: &mut Xoshiro, out: &mut [f64], d: Draw) -> bool {
 thread_local! {
     /// The run loop's own generator while a fast run is active (taken by `with_rng`).
     static FAST: Cell<Option<Xoshiro>> = const { Cell::new(None) };
+    /// True while R's `.Random.seed` is unchanged since `RunLoop::save_seed()` bound `ctx$saved`.
+    static FAST_SEED_CLEAN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether a [`FastScope`] (`tidyABM.rng = "fast"`) is currently active.
 #[inline]
 pub(crate) fn is_fast_active() -> bool {
     FAST.with(|f| f.get().is_some())
+}
+
+#[inline]
+pub(crate) fn is_r_seed_clean() -> bool {
+    FAST_SEED_CLEAN.with(Cell::get)
+}
+
+#[inline]
+pub(crate) fn mark_r_seed_clean() {
+    FAST_SEED_CLEAN.with(|c| c.set(true));
+}
+
+#[inline]
+pub(crate) fn mark_r_seed_dirty() {
+    FAST_SEED_CLEAN.with(|c| c.set(false));
 }
 
 /// While alive, draws inside `with_rng` come from tidyABM's own generator, seeded
@@ -71,6 +195,7 @@ pub(crate) struct FastScope(Option<Xoshiro>);
 impl FastScope {
     pub(crate) fn begin() -> savvy::Result<Self> {
         let prev = FAST.with(Cell::take);
+        mark_r_seed_dirty();
         let mut u = [0.0; 4];
         with_rng(|r| r.fill(&mut u, Draw::Unif))?;
         let w = |k: usize| (u[k] * 4_294_967_296.0) as u64;
@@ -81,6 +206,7 @@ impl FastScope {
 
 impl Drop for FastScope {
     fn drop(&mut self) {
+        mark_r_seed_dirty();
         FAST.with(|f| f.set(self.0.take()));
     }
 }
@@ -143,6 +269,7 @@ pub enum Draw {
 impl RRng {
     fn load_r(&mut self) -> savvy::Result<()> {
         if !self.r_loaded {
+            mark_r_seed_dirty();
             // SAFETY: R main thread, as every entry point; no panic inside.
             unsafe { rapi::protect(|| rapi::GetRNGstate()) }?;
             self.r_loaded = true;
@@ -261,19 +388,35 @@ impl RRng {
         b: &[f64],
     ) -> savvy::Result<()> {
         let is = |h: Rmath2| f as usize == h as usize;
-        if let Some(g) = self
-            .fast
-            .as_mut()
-            .filter(|_| is(rapi::Rf_rnorm) || is(rapi::Rf_runif))
-        {
+        let fast_kind = if is(rapi::Rf_runif) {
+            Some(0u8)
+        } else if is(rapi::Rf_rnorm) {
+            Some(1)
+        } else if is(rapi::Rf_rlnorm) {
+            Some(2)
+        } else if is(rapi::Rf_rbinom) {
+            Some(3)
+        } else if is(crate::expr::rexp_rate2) {
+            Some(4)
+        } else {
+            None
+        };
+        if let (Some(g), Some(fk)) = (self.fast.as_mut(), fast_kind) {
             // (callers have checked the parameters)
-            let norm = is(rapi::Rf_rnorm);
             for (i, o) in out.iter_mut().enumerate() {
                 let (a, b) = (a[i % a.len()], b[i % b.len()]);
-                *o = if norm {
-                    a + b * g.norm()
-                } else {
-                    a + (b - a) * g.unif()
+                *o = match fk {
+                    0 => {
+                        if a == b {
+                            a
+                        } else {
+                            a + (b - a) * g.unif()
+                        }
+                    }
+                    1 => a + b * g.norm(),
+                    2 => (a + b * g.norm()).exp(),
+                    3 => fast_rbinom(g, a, b),
+                    _ => -g.unif().ln() / a,
                 };
             }
             return Ok(());

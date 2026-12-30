@@ -106,3 +106,57 @@ test_that("abm_plot_lattice() refuses what it cannot draw", {
   expect_error(abm_plot_lattice(rg, fill = z, tick = 3), class = "tidyABM_bad_arg")
   expect_error(abm_plot_lattice(rg, fill = z, agents = "yes"), class = "tidyABM_bad_arg")
 })
+
+test_that("abm_plot_lattice() gives every run and scenario its own panel", {
+  skip_if_not_installed("ggplot2")
+  m <- abm_setup(agents = abm_grid(dims = c(4, 4), on = ~runif(n) < 0.5), globals = list(p = 0))
+  go <- abm_go(abm_rules(on ~ runif(n()) < p))
+  cells <- function(p) {
+    d <- ggplot2::ggplot_build(p)$data[[1]]
+    expect_equal(anyDuplicated(d[c("PANEL", "x", "y")]), 0L)
+    nlevels(d$PANEL)
+  }
+  reps <- abm_run(m, go, ticks = 2, seed = 1, reps = 3)
+  expect_equal(cells(abm_plot_lattice(reps, fill = on)), 3L)
+  expect_equal(cells(abm_plot_lattice(reps, fill = on, tick = 1:2)), 6L)
+  scen <- abm_run(m, go, ticks = 2, seed = 1,
+                  scenarios = list(a = NULL, b = abm_shock(p ~ 1, start = 1)))
+  expect_equal(cells(abm_plot_lattice(scen, fill = on)), 2L)
+  # said in words, without the column's dot
+  expect_equal(unlist(label_plain(data.frame(.run = 1:3)), use.names = FALSE), paste("run", 1:3))
+  # one's own facets still win
+  expect_equal(cells(abm_plot_lattice(reps, fill = on) + ggplot2::facet_wrap(~.rep)), 3L)
+})
+
+test_that("a level keeps its colour at a tick where another has died out", {
+  skip_if_not_installed("ggplot2", "4.0.0")
+  d <- data.frame(tick = rep(1:2, each = 3), .x = 1:3, .y = 1L,
+                  s = c("I", "R", "S", "R", "R", "S"))
+  fills <- function(t) {
+    b <- ggplot2::ggplot_build(abm_plot_lattice(d, fill = s, tick = t))$data[[1]]
+    stats::setNames(b$fill, d$s[d$tick == t])
+  }
+  expect_equal(fills(2)[["R"]], fills(1)[["R"]])
+  expect_equal(fills(2)[["S"]], fills(1)[["S"]])
+  # the agents too, but unnamed colours of one's own go to the levels drawn
+  a <- rbind(cbind(d, .cell = NA, .group = "land"), cbind(d, .cell = 1L, .group = d$s))
+  dots <- function(...) {
+    ggplot2::ggplot_build(abm_plot_lattice(a, tick = 2, agents = TRUE, ...))$data[[2]]$colour
+  }
+  expect_equal(dots(), okabe_ito[c(2, 2, 3)])
+  expect_equal(dots(colours = c("red", "blue")), c("red", "red", "blue"))
+  # a scale of one's own replaces the default ones without a message
+  expect_no_message(abm_plot_lattice(d, fill = s) + ggplot2::scale_fill_grey())
+})
+
+test_that("the default colours tell levels apart and keep cells in the background", {
+  expect_equal(anyDuplicated(level_colours(letters[1:12])), 0L)
+  expect_equal(names(level_colours(letters[1:12])), letters[1:12])
+  # a level is the same colour alone as with the other
+  expect_equal(cell_colours("TRUE"), cell_colours(c("FALSE", "TRUE"))["TRUE"])
+  light <- function(x) colSums(grDevices::col2rgb(x))
+  expect_true(all(light(cell_colours(NULL, agents = TRUE)) >= light(cell_colours(NULL))))
+  # three categories stay stronger under agents than two: paler, they look alike
+  expect_true(light(cell_colours(letters[1:3], TRUE))[1] < light(cell_colours(letters[1:2], TRUE))[1])
+  expect_length(cell_colours(character(), agents = TRUE), 0L)
+})

@@ -996,86 +996,72 @@ impl Host for RHost<'_> {
         let Some(r) = self.rng.as_deref_mut() else {
             return Err(Decline("a draw outside the RNG scope"));
         };
-        if kind >= 4 {
-            // R recycles the parameters; a zero-length one gives NA (R warns)
-            if n > 0 && (av.is_empty() || bv.is_empty()) {
-                return Err(Decline("rdist() with a zero-length parameter (R warns)"));
-            }
-            // where R warns (NaN), decline before any draw (measured against R: a
-            // zero shape or scale gives rgamma() 0 whatever the other's sign)
-            let (f, ok): (crate::rng::Rmath2, fn(f64, f64) -> bool) = match kind {
-                4 => (rapi::Rf_rbeta, |a, b| a >= 0.0 && b >= 0.0),
-                5 => (rapi::Rf_rgamma, |a, s| {
-                    !a.is_nan() && !s.is_nan() && ((a >= 0.0 && s >= 0.0) || a == 0.0 || s == 0.0)
-                }),
-                6 => (rgeom2, |p, _| {
-                    p > 0.0 && p <= 1.0 && ((1.0 - p) / p).is_finite()
-                }),
-                // `runif()`, `rnorm()` with a parameter per row
-                7 => (rapi::Rf_runif, |a, b| {
-                    a.is_finite() && b.is_finite() && a <= b
-                }),
-                8 => (rapi::Rf_rnorm, |a, b| {
-                    a.is_finite() && b.is_finite() && b >= 0.0
-                }),
-                _ => return Err(Decline("unknown rdist kind")),
-            };
-            let mut v = vec![0.0; n];
-            let drawn = if let ([a], [b]) = (av, bv) {
-                // one value each (the usual form): checked once, no recycling
-                if n > 0 && !ok(*a, *b) {
-                    return Err(Decline("rdist() parameter out of range (R warns)"));
-                }
-                r.fill(&mut v, Draw::Rmath2(f, *a, *b))
-            } else {
-                if (0..n).any(|i| !ok(av[i % av.len()], bv[i % bv.len()])) {
-                    return Err(Decline("rdist() parameter out of range (R warns)"));
-                }
-                r.fill_vec(&mut v, f, av, bv)
-            };
-            if let Err(e) = drawn {
-                self.err = Some(e);
-                return Err(Decline("an R condition while drawing"));
-            }
-            // R warns "NAs produced" for any NaN (an invalid parameter); the loop
-            // replays from the saved `.Random.seed`
-            if any_of(&v, f64::is_nan) {
-                return Err(Decline("rdist() made NaN (R warns)"));
-            }
-            return Ok(rdist_out(v, kind == 6));
+        // R recycles the parameters; a zero-length one gives NA (R warns)
+        if n > 0 && (av.is_empty() || bv.is_empty()) {
+            return Err(Decline("rdist() with a zero-length parameter (R warns)"));
         }
-        let (a, b) = (av[0], bv[0]);
-        let fin = a.is_finite() && b.is_finite();
-        let (d, ok, as_int) = match kind {
-            0 => {
-                let sz_ok = a >= 0.0 && a <= i32::MAX as f64 && a.fract() == 0.0;
-                (
-                    Draw::Rmath2(rapi::Rf_rbinom, a, b),
-                    fin && sz_ok && (0.0..=1.0).contains(&b),
-                    true,
-                )
-            }
-            1 => (Draw::Rmath1(rapi::Rf_rpois, a), fin && a >= 0.0, true),
-            2 => (
-                Draw::Rmath1(rapi::Rf_rexp, 1.0 / a),
-                fin && a > 0.0 && (1.0 / a).is_finite(),
-                false,
-            ),
-            3 => (Draw::Rmath2(rapi::Rf_rlnorm, a, b), fin && b >= 0.0, false),
+        // where R warns (NaN), decline before any draw (measured against R: a
+        // zero shape or scale gives rgamma() 0 whatever the other's sign)
+        let (f, ok): (crate::rng::Rmath2, fn(f64, f64) -> bool) = match kind {
+            0 => (rapi::Rf_rbinom, |a, b| {
+                a.is_finite()
+                    && b.is_finite()
+                    && a >= 0.0
+                    && a <= i32::MAX as f64
+                    && a.fract() == 0.0
+                    && (0.0..=1.0).contains(&b)
+            }),
+            1 => (rpois2, |a, _| a.is_finite() && a >= 0.0),
+            2 => (rexp_rate2, |a, _| {
+                a.is_finite() && a > 0.0 && (1.0 / a).is_finite()
+            }),
+            3 => (rapi::Rf_rlnorm, |a, b| {
+                a.is_finite() && b.is_finite() && b >= 0.0
+            }),
+            4 => (rapi::Rf_rbeta, |a, b| a >= 0.0 && b >= 0.0),
+            5 => (rapi::Rf_rgamma, |a, s| {
+                !a.is_nan() && !s.is_nan() && ((a >= 0.0 && s >= 0.0) || a == 0.0 || s == 0.0)
+            }),
+            6 => (rgeom2, |p, _| {
+                p > 0.0 && p <= 1.0 && ((1.0 - p) / p).is_finite()
+            }),
+            // `runif()`, `rnorm()` with a parameter per row
+            7 => (rapi::Rf_runif, |a, b| {
+                a.is_finite() && b.is_finite() && a <= b
+            }),
+            8 => (rapi::Rf_rnorm, |a, b| {
+                a.is_finite() && b.is_finite() && b >= 0.0
+            }),
             _ => return Err(Decline("unknown rdist kind")),
         };
-        if !ok {
-            return Err(Decline("rdist() parameter out of range (R warns)"));
-        }
         let mut v = vec![0.0; n];
-        if let Err(e) = r.fill(&mut v, d) {
+        let drawn = if let ([a], [b]) = (av, bv) {
+            // one value each (the usual form): checked once, no recycling
+            if n > 0 && !ok(*a, *b) {
+                return Err(Decline("rdist() parameter out of range (R warns)"));
+            }
+            let d = match kind {
+                1 => Draw::Rmath1(rapi::Rf_rpois, *a),
+                2 => Draw::Rmath1(rapi::Rf_rexp, 1.0 / *a),
+                _ => Draw::Rmath2(f, *a, *b),
+            };
+            r.fill(&mut v, d)
+        } else {
+            if (0..n).any(|i| !ok(av[i % av.len()], bv[i % bv.len()])) {
+                return Err(Decline("rdist() parameter out of range (R warns)"));
+            }
+            r.fill_vec(&mut v, f, av, bv)
+        };
+        if let Err(e) = drawn {
             self.err = Some(e);
             return Err(Decline("an R condition while drawing"));
         }
-        if v.iter().any(|x| x.is_nan()) {
+        // R warns "NAs produced" for any NaN (an invalid parameter); the loop
+        // replays from the saved `.Random.seed`
+        if any_of(&v, f64::is_nan) {
             return Err(Decline("rdist() made NaN (R warns)"));
         }
-        Ok(rdist_out(v, as_int))
+        Ok(rdist_out(v, matches!(kind, 0 | 1 | 6)))
     }
     fn nan(&self) -> f64 {
         // SAFETY: reading a static of R's.
@@ -2474,7 +2460,17 @@ fn rs_rx_reason() -> savvy::Result<Sexp> {
     })
 }
 
-/// `rgeom(p)` in the two-parameter shape `fill_vec()` takes (`b` unused).
+/// `rpois(lam)`, `rexp(1 / rate)` and `rgeom(p)` in the two-parameter shape `fill_vec()` takes.
+unsafe extern "C" fn rpois2(lam: f64, _b: f64) -> f64 {
+    // SAFETY: called only from `RRng::fill_vec()`, inside `protect` with the RNG loaded.
+    unsafe { rapi::Rf_rpois(lam) }
+}
+
+pub(crate) unsafe extern "C" fn rexp_rate2(rate: f64, _b: f64) -> f64 {
+    // SAFETY: as above.
+    unsafe { rapi::Rf_rexp(1.0 / rate) }
+}
+
 unsafe extern "C" fn rgeom2(p: f64, _b: f64) -> f64 {
     // SAFETY: called only from `RRng::fill_vec()`, inside `protect` with the RNG loaded.
     unsafe { rapi::Rf_rgeom(p) }

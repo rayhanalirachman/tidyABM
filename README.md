@@ -100,7 +100,8 @@ result$model
 #> # i 998 more rows
 ```
 
-A result holds two plain tibbles, so the analysis is ordinary dplyr and ggplot2.
+`plot(result)` draws `result$model` over the ticks, a panel for each global. A
+result holds two plain tibbles, so any other analysis is ordinary dplyr and ggplot2.
 `result$agents` has one row per agent per tick, and `result$model` one row per
 tick with every global: here `inequality`, which climbs from 0 to about 32 by
 tick 1,000. The network and relations at the end of the run are read with

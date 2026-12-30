@@ -57,6 +57,7 @@ unsafe fn eval_r_raw(fun: SEXP, p: *const i32, n: usize) -> SEXP {
 /// environment (the state callbacks bind what they return).
 unsafe fn eval_r(fun: SEXP, ints: &[i32]) -> savvy::Result<SEXP> {
     private_clear();
+    crate::rng::mark_r_seed_dirty();
     let (p, n) = (ints.as_ptr(), ints.len());
     // SAFETY: caller's contract; every object allocated in `eval_r_raw` is protected
     // until evaluation returns; `p` points at `n` ints alive for this call.
@@ -66,6 +67,7 @@ unsafe fn eval_r(fun: SEXP, ints: &[i32]) -> savvy::Result<SEXP> {
 /// `f(ints...)` evaluated in R, its value kept.
 fn call_r(f: &H, ints: &[i32]) -> savvy::Result<H> {
     private_clear();
+    crate::rng::mark_r_seed_dirty();
     let fun = f.get();
     let ints = ints.to_vec();
     let (p, n) = (ints.as_ptr(), ints.len());
@@ -2626,6 +2628,7 @@ fn call0(f: SEXP) -> savvy::Result<()> {
 
 /// `rule_fn(g, globals, i, multi, tick)` (`rl_rule_fns()`): one rule's value from R.
 fn call_rule(f: SEXP, g: SEXP, gl: SEXP, i: i32, multi: i32, tick: i32) -> savvy::Result<H> {
+    crate::rng::mark_r_seed_dirty();
     // SAFETY: main thread; `f` kept by the descriptor, `g` and `gl` by the state;
     // everything allocated is protected until the call has run; the value is
     // kept inside the same protected call.
@@ -5032,7 +5035,10 @@ impl GlobalCols {
         let Some(gi) = find_str(st, b"globals")? else {
             return Ok(None);
         };
-        let gl = elt(st, gi);
+        Self::try_init_list(elt(st, gi), cap)
+    }
+
+    fn try_init_list(gl: SEXP, cap: usize) -> savvy::Result<Option<Self>> {
         // SAFETY: reading type tag and names attribute of protected list.
         if unsafe { rapi::TYPEOF(gl) } != VECSXP {
             return Ok(None);
@@ -5163,6 +5169,46 @@ impl GlobalCols {
                     private_remove_tree(e);
                     list.set_value(row_idx, Sexp(e))?;
                 }
+            }
+        }
+        self.nrows += 1;
+        Ok(true)
+    }
+
+    /// Append native scalar/boxed measure values directly into `self.cols` without
+    /// allocating per-tick R `SEXP`s.
+    fn try_push_vals(&mut self, res: &[Vals<'static>], boxed: &[i32]) -> savvy::Result<bool> {
+        if res.len() != self.cols.len() {
+            return Ok(false);
+        }
+        for (j, (col, v)) in self.cols.iter().zip(res).enumerate() {
+            let is_box = boxed.get(j) == Some(&1);
+            let ok = match (col, v, is_box) {
+                (GCol::Dbl(_), Vals::Dbl(x), false) => x.len() == 1,
+                (GCol::Int(_), Vals::Int(x), false) => x.len() == 1,
+                (GCol::Lgl(_), Vals::Lgl(x), false) => x.len() == 1,
+                (GCol::Str(_), Vals::Str(x), false) => x.len() == 1,
+                (GCol::List1(_), _, true) => true,
+                _ => false,
+            };
+            if !ok {
+                return Ok(false);
+            }
+        }
+        let row_idx = self.nrows;
+        for (j, (col, v)) in self.cols.iter_mut().zip(res).enumerate() {
+            match (col, v) {
+                (GCol::Dbl(dst), Vals::Dbl(x)) => dst.push(x[0]),
+                (GCol::Int(dst), Vals::Int(x)) | (GCol::Lgl(dst), Vals::Lgl(x)) => dst.push(x[0]),
+                (GCol::Str(dst), Vals::Str(x)) => {
+                    let ch = x[0] as SEXP;
+                    self.chars.ensure(ch)?;
+                    dst.push(ch);
+                }
+                (GCol::List1(list), _) if boxed.get(j) == Some(&1) => {
+                    list.set_value(row_idx, expr::to_r(v, v.len())?)?;
+                }
+                _ => unreachable!("validated above"),
             }
         }
         self.nrows += 1;
@@ -5849,6 +5895,9 @@ impl RunLoop {
     /// context environment, where `seg()` restores it from after a decline. The
     /// object itself, not a copy: R's generator writes a new one when it draws.
     fn save_seed(&self) -> savvy::Result<()> {
+        if crate::rng::is_fast_active() && crate::rng::is_r_seed_clean() {
+            return Ok(());
+        }
         let env = self.ctx.get();
         let (seed_sym, saved_sym) = (self.syms.seed_sym.get(), self.syms.saved_sym.get());
         // SAFETY: main thread; `env`, `seed_sym`, `saved_sym` kept; eval/defineVar
@@ -5864,7 +5913,11 @@ impl RunLoop {
                 };
                 rapi::Rf_defineVar(saved_sym, v, env);
             })
+        }?;
+        if crate::rng::is_fast_active() {
+            crate::rng::mark_r_seed_clean();
         }
+        Ok(())
     }
 
     /// Run R callback `f(ints...)` that reads `ctx$st` and binds the new state
@@ -5965,15 +6018,15 @@ impl RunLoop {
         }
     }
 
-    /// The measures (`k = 0`) or checks (`k = 1`) of the state natively: a list
-    /// of their values, or `None` (not native for this schema, or declined).
-    fn try_tick(
+    /// The measures (`k = 0`), checks (`k = 1`), or `until` (`k = 2`) of the state
+    /// natively as raw `Vals` (zero R allocations), or `None`.
+    fn try_tick_vals(
         &mut self,
         k: usize,
         st: SEXP,
         ctx_st: &mut SEXP,
         schema_dirty: &mut bool,
-    ) -> savvy::Result<Option<H>> {
+    ) -> savvy::Result<Option<(Vec<Vals<'static>>, Vec<i32>)>> {
         if !self.ensure_schema_key(st, schema_dirty)? {
             return Ok(None);
         }
@@ -6002,7 +6055,7 @@ impl RunLoop {
         let Slot::Ready(_, plan) = &self.mslots[k] else {
             return Ok(None);
         };
-        exec_global(plan, st, true)
+        rules::eval_tick_vals(plan, st)
     }
 
     /// A recorded tick's groups into `scols` (streaming column buffers, keeping `PRIVATE_SEXPS`
@@ -6288,6 +6341,21 @@ impl RunLoop {
             } else {
                 None
             };
+            let mut mcols = if glog_ok && ticks > 0 && has_m && !r_close {
+                let m0 = elt(mlog.0, 0);
+                // SAFETY: `mlog` is the run's own list of length `ticks + 1 >= 2`.
+                unsafe { rapi::SET_VECTOR_ELT(mlog.0, 0, rapi_nil()) };
+                if m0 != rapi_nil() {
+                    GlobalCols::try_init_list(m0, ticks as usize + 1)?
+                } else {
+                    None
+                }
+            } else {
+                if glog_ok {
+                    unsafe { rapi::SET_VECTOR_ELT(mlog.0, 0, rapi_nil()) };
+                }
+                None
+            };
             let n_keep = keep_t.iter().filter(|&&b| b).count();
             let mut scols = if glog_ok
                 && ticks > 0
@@ -6303,9 +6371,11 @@ impl RunLoop {
                 None
             };
             for t in 1..=ticks {
-                // SAFETY: main thread; `R_CheckUserInterrupt` longjmps on Ctrl-C,
-                // caught by `protect` so Rust frames drop cleanly.
-                unsafe { rapi::protect(|| rapi::R_CheckUserInterrupt()) }?;
+                if (t & 63) == 1 {
+                    // SAFETY: main thread; `R_CheckUserInterrupt` longjmps on Ctrl-C,
+                    // caught by `protect` so Rust frames drop cleanly.
+                    unsafe { rapi::protect(|| rapi::R_CheckUserInterrupt()) }?;
+                }
                 let mut i = 0;
                 while i < n {
                     let k = self.kinds[i];
@@ -6427,16 +6497,20 @@ impl RunLoop {
                     i = j + 1;
                 }
                 let stop_now = if has_u {
-                    let nat =
-                        match self.try_tick(2, cur_st.get(), &mut ctx_st, &mut schema_dirty)? {
-                            Some(v) if len(v.get()) == 1 => {
-                                let x = elt(v.get(), 0);
-                                // SAFETY: reading a type tag, then a logical of length 1.
-                                (unsafe { rapi::TYPEOF(x) } == rapi::LGLSXP && len(x) == 1)
-                                    .then(|| r_flag(x))
+                    let nat = match self.try_tick_vals(
+                        2,
+                        cur_st.get(),
+                        &mut ctx_st,
+                        &mut schema_dirty,
+                    )? {
+                        Some((res, boxed)) if res.len() == 1 && boxed.first() != Some(&1) => {
+                            match &res[0] {
+                                Vals::Lgl(b) if b.len() == 1 => Some(b[0] == 1),
+                                _ => None,
                             }
-                            _ => None,
-                        };
+                        }
+                        _ => None,
+                    };
                     match nat {
                         Some(b) => b,
                         None => {
@@ -6454,20 +6528,31 @@ impl RunLoop {
                 // a check that is not TRUE) closes the tick through R, which
                 // computes them itself and raises what it raises
                 let mvals = if glog_ok && !need[t as usize] && has_m {
-                    self.try_tick(0, cur_st.get(), &mut ctx_st, &mut schema_dirty)?
+                    self.try_tick_vals(0, cur_st.get(), &mut ctx_st, &mut schema_dirty)?
                 } else {
                     None
                 };
                 let mut native = glog_ok && !need[t as usize] && (!has_m || mvals.is_some());
                 if native && has_c {
-                    native = match self.try_tick(1, cur_st.get(), &mut ctx_st, &mut schema_dirty)? {
-                        Some(c) => (0..len(c.get())).all(|i| r_flag(elt(c.get(), i))),
+                    native = match self.try_tick_vals(
+                        1,
+                        cur_st.get(),
+                        &mut ctx_st,
+                        &mut schema_dirty,
+                    )? {
+                        Some((res, boxed)) => res.iter().enumerate().all(|(i, v)| {
+                            boxed.get(i) != Some(&1)
+                                && matches!(v, Vals::Lgl(b) if b.len() == 1 && b[0] == 1)
+                        }),
                         None => false,
                     };
                 }
                 if !native {
                     if let Some(gc) = gcols.take() {
                         gc.spill(glog.0)?;
+                    }
+                    if let Some(mc) = mcols.take() {
+                        mc.spill(mlog.0)?;
                     }
                     self.run_r_state(
                         tick,
@@ -6488,11 +6573,23 @@ impl RunLoop {
                 }
                 let st = cur_st.get();
                 self.log_groups(keep_now, &slog, &mut scols, t, st)?;
-                if let Some(m) = &mvals {
-                    // SAFETY: main thread; `mlog` is the run's own log list (no
-                    // other R value aliases it), `t <= ticks` is in range, `m` is
-                    // kept.
-                    unsafe { rapi::SET_VECTOR_ELT(mlog.0, t as isize, m.get()) };
+                if let Some((ref res, ref boxed)) = mvals {
+                    let pushed_m = if let Some(ref mut mc) = mcols {
+                        if mc.try_push_vals(res, boxed)? {
+                            true
+                        } else {
+                            mc.spill(mlog.0)?;
+                            mcols = None;
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !pushed_m {
+                        let m = rules::tick_vals_to_r_list(res, boxed)?;
+                        // SAFETY: main thread; `mlog` is the run's own log list, `t <= ticks`.
+                        unsafe { rapi::SET_VECTOR_ELT(mlog.0, t as isize, m.get()) };
+                    }
                 }
                 // `global_log[[t + 1]]`'s globals, then `st$match <- NULL;
                 // st$tick <- next` (as the R callback does)
@@ -6528,6 +6625,9 @@ impl RunLoop {
             }
             if let Some(gc) = gcols.take() {
                 gc.finish(glog.0)?;
+            }
+            if let Some(mc) = mcols.take() {
+                mc.finish(mlog.0)?;
             }
             if let Some(sc) = scols.take() {
                 sc.finish(slog.0)?;

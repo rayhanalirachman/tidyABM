@@ -8,60 +8,60 @@
 <style>
 :root {
   color-scheme: light dark;
-  --bg: #fbfbf9; --panel: #ffffff; --ink: #1f2328; --muted: #6b7280;
-  --line: #d9dcdf; --accent: #0072b2; --accent-ink: #ffffff; --cell: #e3e3e0;
-  --control: #f1f2f0; --control-hover: #e4e6e3; --shadow: 0 1px 2px rgba(0,0,0,.06);
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --bg: #ffffff; --ink: #1f2328; --muted: #6b7280; --line: #e3e5e8;
+  --accent: #0072b2; --accent-ink: #ffffff; --cell: #f2f2f2; --hover: #f1f3f5;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #16181c; --panel: #1f2227; --ink: #e6e7ea; --muted: #9aa0a8;
-    --line: #363b43; --accent: #56b4e9; --accent-ink: #0b1118; --cell: #3a3e45;
-    --control: #272b31; --control-hover: #31363d; --shadow: 0 1px 2px rgba(0,0,0,.4);
+    --bg: #16181c; --ink: #e6e7ea; --muted: #9aa0a8; --line: #30343b;
+    --accent: #56b4e9; --accent-ink: #0b1118; --cell: #2a2e34; --hover: #24282e;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #16181c; --panel: #1f2227; --ink: #e6e7ea; --muted: #9aa0a8;
-  --line: #363b43; --accent: #56b4e9; --accent-ink: #0b1118; --cell: #3a3e45;
-  --control: #272b31; --control-hover: #31363d; --shadow: 0 1px 2px rgba(0,0,0,.4);
+  --bg: #16181c; --ink: #e6e7ea; --muted: #9aa0a8; --line: #30343b;
+  --accent: #56b4e9; --accent-ink: #0b1118; --cell: #2a2e34; --hover: #24282e;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font); }
-body { padding: 20px 16px 32px; line-height: 1.4; }
+body {
+  margin: 0; padding: 28px 24px; background: var(--bg); color: var(--ink);
+  font: 0.875rem/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
 .page { max-width: 1040px; margin: 0 auto; }
-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-h1 { font-size: 1.25rem; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
-.subtitle { margin: 2px 0 0; color: var(--muted); font-size: 0.9rem; }
-.theme { flex: none; }
-.layout { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 20px; align-items: start; }
-@media (max-width: 720px) { .layout { grid-template-columns: minmax(0, 1fr); } }
-.view { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; box-shadow: var(--shadow); }
-canvas { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; border-radius: 4px; }
-.tip { position: absolute; pointer-events: none; display: none; background: var(--ink); color: var(--bg); padding: 6px 9px; border-radius: 6px; font-size: 0.78rem; line-height: 1.35; max-width: 260px; white-space: pre-line; z-index: 2; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
-.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-button, select { font: inherit; color: var(--ink); background: var(--control); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; min-height: 36px; }
-button:hover, select:hover { background: var(--control-hover); }
+header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+h1 { font-size: 1.15rem; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+.subtitle { margin: 2px 0 0; color: var(--muted); }
+.layout { display: flex; gap: 28px; align-items: flex-start; }
+@media (max-width: 720px) { body { padding: 20px 16px; } .layout { flex-direction: column; } }
+.view { position: relative; }
+canvas { display: block; touch-action: none; cursor: crosshair; box-shadow: 0 0 0 1px var(--line); }
+.tip { position: absolute; pointer-events: none; display: none; background: var(--ink); color: var(--bg); padding: 6px 9px; border-radius: 6px; font-size: 0.78rem; max-width: 260px; white-space: pre-line; z-index: 2; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 12px; color: var(--muted); }
+button, select { font: inherit; color: inherit; background: none; border: 0; border-radius: 8px; height: 36px; cursor: pointer; }
+button { display: grid; place-items: center; width: 36px; padding: 0; color: var(--muted); }
+button:hover, select:hover { background: var(--hover); color: var(--ink); }
 button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-button.play { background: var(--accent); color: var(--accent-ink); border-color: transparent; min-width: 76px; font-weight: 600; }
-.step { min-width: 36px; padding: 6px 8px; }
-.tick { font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 0.85rem; color: var(--muted); white-space: nowrap; }
-.slider { flex: 1 1 140px; display: flex; align-items: center; min-width: 120px; }
-input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
-.speed { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--muted); }
-.readout { margin-top: 10px; min-height: 1.4em; font-family: var(--mono); font-size: 0.8rem; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
-aside { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; box-shadow: var(--shadow); font-size: 0.85rem; }
-aside h2 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 6px; font-weight: 600; }
-aside section + section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
-.key { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
-.sw { width: 14px; height: 14px; border-radius: 3px; flex: none; border: 1px solid rgba(0,0,0,.15); }
-.dot { width: 12px; height: 12px; border-radius: 50%; flex: none; margin: 0 1px; }
-.lab { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.n { font-variant-numeric: tabular-nums; font-family: var(--mono); color: var(--muted); font-size: 0.78rem; }
-.ramp { height: 12px; border-radius: 3px; border: 1px solid rgba(0,0,0,.15); margin: 4px 0 2px; }
-.ends { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--muted); font-family: var(--mono); }
-.hint { margin-top: 10px; font-size: 0.75rem; color: var(--muted); }
-kbd { font-family: var(--mono); font-size: 0.72rem; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; }
+svg { width: 16px; height: 16px; fill: currentColor; }
+#play, #play:hover { background: var(--accent); color: var(--accent-ink); border-radius: 50%; margin: 0 4px; }
+#play .pause, #play.on .go { display: none; }
+#play.on .pause { display: inline; }
+#slider { flex: 1 1 120px; min-width: 100px; margin: 0 10px; height: 36px; background: none; cursor: pointer; appearance: none; -webkit-appearance: none; }
+#slider::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: var(--line); }
+#slider::-moz-range-track { height: 3px; border-radius: 2px; background: var(--line); }
+#slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5.5px; border-radius: 50%; background: var(--accent); }
+#slider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--accent); }
+.tick { white-space: nowrap; }
+.readout { margin-top: 6px; min-height: 1.45em; font-size: 0.8rem; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+aside { flex: none; width: 180px; }
+aside h2 { font-size: 0.8rem; font-weight: 600; margin: 0 0 6px; }
+aside section + section { margin-top: 20px; }
+.key { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.sw { width: 11px; height: 11px; flex: none; box-shadow: 0 0 0 1px var(--line); }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; margin: 0 1px; }
+.lab { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.n { color: var(--muted); }
+.ramp { height: 8px; margin: 6px 0 4px; box-shadow: 0 0 0 1px var(--line); }
+.ends { display: flex; justify-content: space-between; font-size: 0.78rem; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -71,32 +71,30 @@ kbd { font-family: var(--mono); font-size: 0.72rem; border: 1px solid var(--line
       <h1 id="title"></h1>
       <p class="subtitle" id="subtitle"></p>
     </div>
-    <button class="theme" id="theme" type="button" title="Switch light / dark" aria-label="Switch light or dark theme">&#9681;</button>
+    <button id="theme" type="button" title="Switch light / dark" aria-label="Switch light or dark theme"><svg viewBox="0 0 16 16"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 1.5v11a5.5 5.5 0 0 1 0-11Z"/></svg></button>
   </header>
   <div class="layout">
-    <div>
+    <div id="stage">
       <div class="view">
         <canvas id="c" aria-label="The lattice" role="img"></canvas>
         <div class="tip" id="tip"></div>
       </div>
       <div class="controls">
-        <button class="step" id="first" type="button" title="First tick" aria-label="First tick">&#9198;</button>
-        <button class="step" id="prev" type="button" title="Previous tick" aria-label="Previous tick">&#9664;</button>
-        <button class="play" id="play" type="button">Play</button>
-        <button class="step" id="next" type="button" title="Next tick" aria-label="Next tick">&#9654;</button>
-        <button class="step" id="last" type="button" title="Last tick" aria-label="Last tick">&#9197;</button>
-        <div class="slider"><input type="range" id="slider" min="0" max="0" value="0" step="1" aria-label="Tick"></div>
+        <button id="first" type="button" title="First tick" aria-label="First tick"><svg viewBox="0 0 16 16"><path d="M3 3h1.6v10H3zM13 3v10L5.8 8z"/></svg></button>
+        <button id="prev" type="button" title="Previous tick" aria-label="Previous tick"><svg viewBox="0 0 16 16"><path d="M11.5 3v10L4.5 8z"/></svg></button>
+        <button id="play" type="button" title="Play" aria-label="Play"><svg viewBox="0 0 16 16"><path class="go" d="M5 3v10l8-5z"/><path class="pause" d="M4 3h2.8v10H4zM9.2 3H12v10H9.2z"/></svg></button>
+        <button id="next" type="button" title="Next tick" aria-label="Next tick"><svg viewBox="0 0 16 16"><path d="M4.5 3v10l7-5z"/></svg></button>
+        <button id="last" type="button" title="Last tick" aria-label="Last tick"><svg viewBox="0 0 16 16"><path d="M11.4 3H13v10h-1.6zM3 3v10l7.2-5z"/></svg></button>
+        <input type="range" id="slider" min="0" max="0" value="0" step="1" aria-label="Tick">
         <span class="tick" id="tick"></span>
-        <label class="speed">speed
-          <select id="speed" aria-label="Playback speed">
-            <option value="0.25">&#188;&#215;</option>
-            <option value="0.5">&#189;&#215;</option>
-            <option value="1" selected>1&#215;</option>
-            <option value="2">2&#215;</option>
-            <option value="4">4&#215;</option>
-            <option value="8">8&#215;</option>
-          </select>
-        </label>
+        <select id="speed" title="Playback speed" aria-label="Playback speed">
+          <option value="0.25">&#188;&#215;</option>
+          <option value="0.5">&#189;&#215;</option>
+          <option value="1" selected>1&#215;</option>
+          <option value="2">2&#215;</option>
+          <option value="4">4&#215;</option>
+          <option value="8">8&#215;</option>
+        </select>
       </div>
       <div class="readout" id="readout"></div>
     </div>
@@ -191,10 +189,16 @@ const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
 let cssW = 0, cs = 0, ex = [], ey = [];   // cell edges snapped to device pixels
 function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 function size() {
-  const box = canvas.parentElement.getBoundingClientRect();
-  cssW = Math.max(120, box.width - 20);
+  // as wide as the page allows beside the legend, but short enough to keep the
+  // controls on screen; the controls are as wide as the lattice, if they fit
+  const wide = window.innerWidth > 720, stage = document.getElementById("stage");
+  const across = stage.parentElement.clientWidth - (wide ? 208 : 0);
+  const room = Math.max(240, window.innerHeight - 210);
+  cssW = Math.max(120, Math.min(across, room * W / H));
+  stage.style.width = Math.min(across, Math.max(cssW, 460)) + "px";
   cs = cssW / W;
   const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = cssW + "px";
   canvas.style.height = (cs * H) + "px";
   canvas.width = Math.round(cssW * dpr);
   canvas.height = Math.round(cs * H * dpr);
@@ -205,7 +209,7 @@ function size() {
 }
 function draw() {
   const t = state.t;
-  ctx.fillStyle = css("--panel");
+  ctx.fillStyle = css("--bg");
   ctx.fillRect(0, 0, cssW, cs * H);
   const cell = css("--cell");
   const fill = fillIx >= 0 ? frame(t, fillIx) : null;
@@ -230,7 +234,7 @@ function draw() {
     const stroke = cs >= 6;
     const seen = new Map();
     ctx.lineWidth = Math.max(0.6, cs * 0.06);
-    ctx.strokeStyle = css("--panel");
+    ctx.strokeStyle = css("--bg");
     for (let j = 0; j < a.length; j += k) {
       const idx = a[j], code = a[j + 3];
       const n = seen.get(idx) || 0; seen.set(idx, n + 1);
@@ -280,8 +284,6 @@ if (fillIx >= 0) block(layers[fillIx], "Cells", false, "fill");
 if (markIx >= 0) block(layers[markIx], "Marks", false, "mark");
 if (agents) block(agents.colour, "Agents", true, "agents");
 if (!legend.children.length) legend.innerHTML = "<section><h2>Cells</h2><div class='key'><span class='sw' style='background:var(--cell)'></span><span class='lab'>cell</span></div></section>";
-legend.insertAdjacentHTML("beforeend",
-  '<div class="hint"><kbd>space</kbd> play · <kbd>←</kbd> <kbd>→</kbd> step · <kbd>shift</kbd> + <kbd>→</kbd> ten · hover a cell to read it</div>');
 function counts() {
   const t = state.t;
   for (const c of counters) {
@@ -310,8 +312,9 @@ function setTick(t, fromSlider) {
 }
 function updateChrome() {
   tickLabel.textContent = "tick " + D.ticks[state.t] + " / " + D.ticks[T - 1];
-  playBtn.textContent = state.playing ? "Pause" : "Play";
-  playBtn.setAttribute("aria-pressed", state.playing);
+  playBtn.className = state.playing ? "on" : "";
+  playBtn.title = state.playing ? "Pause" : "Play";
+  playBtn.setAttribute("aria-label", playBtn.title);
   counts();
 }
 let last = 0, acc = 0;
@@ -339,9 +342,11 @@ document.getElementById("next").addEventListener("click", () => { play(false); s
 slider.addEventListener("input", () => { play(false); setTick(+slider.value, true); });
 document.getElementById("speed").addEventListener("change", e => { state.speed = +e.target.value; });
 document.addEventListener("keydown", e => {
-  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+  // the slider and the menu keep their arrow keys, a focused button its space
+  const on = e.target.tagName, space = e.key === " ";
+  if (on === "SELECT" || (on === "INPUT" && !space) || (on === "BUTTON" && space)) return;
   const k = e.shiftKey ? 10 : 1;
-  if (e.key === " ") { e.preventDefault(); play(); }
+  if (space) { e.preventDefault(); play(); }
   else if (e.key === "ArrowRight") { e.preventDefault(); play(false); setTick(state.t + k); }
   else if (e.key === "ArrowLeft") { e.preventDefault(); play(false); setTick(state.t - k); }
   else if (e.key === "Home") { play(false); setTick(0); }
@@ -392,7 +397,7 @@ function cellAt(e) {
   const px = e.clientX - r.left, py = e.clientY - r.top;
   const x = Math.floor(px / cs) + 1, y = H - Math.floor(py / cs);
   if (x < 1 || x > W || y < 1 || y > H) return null;
-  return { x, y, px: px + 10, py: py + 10 };
+  return { x, y, px: px + canvas.offsetLeft, py: py + canvas.offsetTop };
 }
 canvas.addEventListener("pointermove", e => {
   const c = cellAt(e);
@@ -419,7 +424,7 @@ window.addEventListener("resize", () => { size(); draw(); });
 document.getElementById("title").textContent = D.title;
 document.getElementById("subtitle").textContent = D.subtitle || (W + " × " + H + " lattice, " + T + (T === 1 ? " frame" : " frames"));
 if (!D.subtitle) document.getElementById("subtitle").textContent += agents ? ", " + agents.groups.join(" and ") + " on it" : "";
-out.textContent = "hover a cell to read it";
+out.textContent = "Hover a cell to read it. Space plays, \u2190 \u2192 step, with shift by ten.";
 size();
 setTick(0);
 </script>

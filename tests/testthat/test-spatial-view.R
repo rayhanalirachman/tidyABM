@@ -123,6 +123,10 @@ test_that("abm_view_lattice() refuses what it cannot play", {
   many <- rbind(cbind(.run = 1L, some$agents), cbind(.run = 2L, some$agents))
   expect_error(abm_view_lattice(many, fill = z), class = "tidyABM_bad_arg",
                regexp = "2 runs")
+  scen <- cbind(.scenario = rep(c("a", "b"), each = nrow(some$agents)),
+                rbind(some$agents, some$agents))
+  expect_error(abm_view_lattice(scen, fill = z), class = "tidyABM_bad_arg",
+               regexp = "2 scenarios")
 })
 
 test_that("to_json() writes what the viewer reads", {

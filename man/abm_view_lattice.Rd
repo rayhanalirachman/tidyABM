@@ -60,7 +60,7 @@ example \code{c(fill = "grass height")} when \code{fill} is an expression.}
 \item{fill_colours, agent_colours, mark_colours}{The colours of the fill,
 the agents and the marks, as \code{colours} in \code{\link[=abm_plot_lattice]{abm_plot_lattice()}}: a vector
 named by level, or the stops of a gradient for a numeric value. \code{NULL}
-picks Okabe-Ito colours, or a light-to-blue gradient.}
+picks the colours \code{\link[=abm_plot_lattice]{abm_plot_lattice()}} would.}
 
 \item{fps}{Frames per second at speed 1.}
 }

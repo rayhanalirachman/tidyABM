@@ -1668,6 +1668,41 @@ fn exec_global_direct(plan: &Plan, st: SEXP) -> savvy::Result<Option<H>> {
     Ok(Some(replace_elt(st, li, cur.get())?))
 }
 
+/// Value-only global program (`measures`, `checks`, `until`) returning raw `Vals`
+/// without allocating R `SEXP`s on every tick.
+pub(super) fn eval_tick_vals(
+    plan: &Plan,
+    st: SEXP,
+) -> savvy::Result<Option<(Vec<Vals<'static>>, Vec<i32>)>> {
+    let gp = plan.groups.first().ok_or_else(|| bad("no program"))?;
+    if !gp.direct.is_empty() {
+        return Ok(None);
+    }
+    let Some((_, _, res)) = eval_global_prog(plan, st, usize::from(gp.boxed.is_empty()))? else {
+        return Ok(None);
+    };
+    for (i, v) in res.iter().enumerate() {
+        if gp.boxed.get(i) != Some(&1) && v.len() != 1 {
+            return decline("a result of the wrong length");
+        }
+    }
+    Ok(Some((res, gp.boxed.clone())))
+}
+
+pub(super) fn tick_vals_to_r_list(res: &[Vals<'static>], boxed: &[i32]) -> savvy::Result<H> {
+    let mut out = List::new(res.len())?;
+    for (i, v) in res.iter().enumerate() {
+        if boxed.get(i) == Some(&1) {
+            let mut one = List::new(1)?;
+            one.set_value(0, expr::to_r(v, v.len())?)?;
+            out.set_value(i, savvy::Sexp(one.inner()))?;
+        } else {
+            out.set_value(i, expr::to_r(v, 1)?)?;
+        }
+    }
+    keep(out.inner())
+}
+
 /// `abm_global()` natively (also for one group): each
 /// rule over all groups stacked, the later rules seeing the earlier writes.
 pub(super) fn exec_global(plan: &Plan, st: SEXP, values_only: bool) -> savvy::Result<Option<H>> {

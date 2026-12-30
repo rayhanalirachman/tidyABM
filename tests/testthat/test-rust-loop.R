@@ -1581,3 +1581,91 @@ test_that("go blocks whose neighbour rules differ in target or function only are
   }))
   expect_equal(run("auto"), run("r"))
 })
+
+test_that("case_when scoped blocks, vector rdist, MeasureCols, and grid own-cmp stencils match R", {
+  # 1. Scoped `{ u <- ... }` inside case_when (sp-27 Bilingual AB shape + outer-local shadowing)
+  # and 2-D grid `mean(col == k)` + `mean(col != own_col)` / `sum(col == own_col)` across torus & non-torus
+  for (torus in c(TRUE, FALSE)) {
+    for (diag in c(FALSE, TRUE)) {
+      m_ab <- abm_setup(
+        agents = abm_agents(lang = ~sample(c("A", "B", "AB"), n, replace = TRUE),
+                            k = ~sample(1:3, n, replace = TRUE),
+                            v = ~sample(c(0.5, 1.5, 2.5), n, replace = TRUE),
+                            a = 0, b = 0, border = 0, same_k = 0L, any_v = FALSE, all_k = FALSE),
+        space  = abm_space(type = "grid", dims = c(7, 6), torus = torus, diagonals = diag),
+        seed   = 31
+      )
+      go_ab <- abm_go(
+        abm_neighbours(a ~ mean(lang == "A"), b ~ mean(lang == "B")),
+        abm_rules(
+          lang ~ {
+            u <- rep(0.25, n())
+            out <- case_when(
+              lang == "A"  & runif(n()) < b / 2 ~ "AB",
+              lang == "B"  & runif(n()) < a / 2 ~ "AB",
+              lang == "AB" ~ {
+                u <- runif(n())
+                if_else(u < (1 - a) / 2, "B", if_else(u > 1 - (1 - b) / 2, "A", "AB"))
+              },
+              .default = lang
+            )
+            if_else(u == 0.25, out, "ERR")
+          },
+          k ~ if_else(runif(n()) < 0.3, sample(1:3, n(), replace = TRUE), k)
+        ),
+        abm_neighbours(
+          border ~ mean(lang != own_lang),
+          same_k ~ sum(k == own_k),
+          any_v  ~ any(v == own_v),
+          all_k  ~ all(k != own_k)
+        )
+      )
+      expect_engines_agree(
+        m_ab, go_ab, ticks = 4, seed = 33, record = "globals",
+        measures = list(m_border = ~mean(border), m_bi = ~mean(lang == "AB"), tag = ~if (.tick %% 2L == 0L) "e" else "o"),
+        checks   = list(ok = ~all(border >= 0 & border <= 1)),
+        what     = sprintf("sp-27 grid own-cmp torus=%s diag=%s", torus, diag)
+      )
+    }
+  }
+
+  # 2. Vector-recycled rbinom / rpois / rexp / rlnorm (ns-82 Epistemic Networks shape) + native `until`
+  m_ep <- abm_setup(
+    agents  = abm_agents(n = 9L, a = ~runif(n, 0, 4), b = ~runif(n, 0, 4),
+                         tries = 0, wins = 0L, pts = 0L, wait = 0, lnv = 0),
+    network = abm_network(type = "ring", degree = 2),
+    globals = list(edge = 0.001, trials = 50),
+    seed    = 41
+  )
+  go_ep <- abm_go(
+    abm_rules(tries ~ if_else(a / (a + b) > 0.5, trials, 0)),
+    abm_rules(
+      wins ~ rbinom(n(), tries, 0.5 + edge),
+      pts  ~ rpois(n(), tries * 0.1),
+      wait ~ rexp(n(), a + 0.5),
+      lnv  ~ rlnorm(n(), a * 0.1, b * 0.1)
+    ),
+    abm_rules(a ~ a + wins, b ~ b + tries - wins)
+  )
+  expect_engines_agree(
+    m_ep, go_ep, ticks = 6, seed = 42, record = "globals",
+    measures = list(using = ~mean(a / (a + b) > 0.5), tot_w = ~sum(wins)),
+    until    = ~!any(a / (a + b) > 0.5) | .tick >= 4L,
+    what     = "ns-82 vector rdist + MeasureCols + native until"
+  )
+
+  # 3. MeasureCols mid-run type-change spill (integer on tick 0..1, double on tick 2+)
+  go_mspill <- abm_go(abm_rules(tries ~ tries + 1))
+  expect_engines_agree(
+    m_ep, go_mspill, ticks = 4, seed = 43, record = "globals",
+    measures = list(m = ~if (.tick < 2L) 1L else 1.5),
+    what     = "MeasureCols type-widening spill"
+  )
+
+  # 4. a global that first appears during the run: the globals are rows, the measures columns
+  expect_engines_agree(
+    m_ep, abm_go(abm_global(late ~ sum(a)), abm_rules(a ~ a + 1)), ticks = 4, seed = 44,
+    record = "globals", measures = list(m = ~mean(a), big = ~max(a) > 5),
+    what = "MeasureCols with a late global"
+  )
+})

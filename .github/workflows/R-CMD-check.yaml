@@ -101,6 +101,41 @@ jobs:
               if (!is.null(status <- attr(out, "status"))) note(paste(basename(f), "ended with status", status), tail(out, 25))
             }
           }
+      # A session that dies says nothing: run the vignettes' code and an error inside the
+      # engine by themselves, and put the last output and gdb's backtrace in an annotation.
+      - name: Where does the session die (Windows x86_64)
+        if: failure() && matrix.config.os == 'windows-latest'
+        shell: Rscript {0}
+        run: |
+          note <- function(title, x) {
+            x <- substr(paste(x, collapse = "\n"), 1, 12000)
+            x <- gsub("\n", "%0A", gsub("\r", "", gsub("%", "%25", x, fixed = TRUE)), fixed = TRUE)
+            cat("::error title=", title, "::", x, "\n", sep = "")
+          }
+          run <- function(cmd, args) suppressWarnings(system2(cmd, args, stdout = TRUE, stderr = TRUE))
+          r <- file.path(R.home("bin"), "Rterm.exe")
+          dir.create("lib"); Sys.setenv(R_LIBS = paste(c(normalizePath("lib"), .libPaths()), collapse = ";"))
+          inst <- run(file.path(R.home("bin"), "R.exe"), c("CMD", "INSTALL", "--library=lib", "."))
+          gdb <- c(Sys.glob("C:/rtools4*/x86_64-w64-mingw32.static.posix/bin/gdb.exe"),
+                   Sys.glob("C:/rtools4*/usr/bin/gdb.exe"), Sys.which("gdb"))
+          gdb <- gdb[nzchar(gdb)]
+          note("versions", c(run("rustc", "--version"), gdb, tail(inst, 3)))
+          for (v in Sys.glob("vignettes/*.Rmd")) knitr::purl(v, sub("Rmd$", "R", basename(v)), quiet = TRUE)
+          writeLines(c("library(tidyABM)", "m <- abm_setup(agents = abm_agents(n = 4, x = 1:4))",
+                       "bad <- function(x) stop('on purpose')",
+                       "print(try(abm_run(m, abm_go(abm_rules(x ~ bad(x))), ticks = 1)))"), "error.R")
+          traced <- FALSE
+          for (f in c("error.R", sub("Rmd$", "R", basename(Sys.glob("vignettes/*.Rmd"))))) {
+            out <- run(r, c("--no-save", "--no-restore", "-f", f))
+            status <- attr(out, "status")
+            if (is.null(status)) next
+            note(paste(f, "ended with status", status), tail(out, 30))
+            if (length(gdb) && !traced) {
+              traced <- TRUE
+              note(paste("backtrace of", f), tail(run(gdb[1], c("-batch", "-ex", "run", "-ex", "bt", "-ex", shQuote("info registers rip rsp rbp"),
+                                                       "--args", r, "--no-save", "--no-restore", "-f", f)), 80))
+            }
+          }
       - name: Verify R reference engine and both-mode parity
         shell: Rscript {0}
         run: |

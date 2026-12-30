@@ -74,8 +74,8 @@
 - Whole-number keys held as decimals, with `NA` for “none”, now run
   natively in `abm_rules(.by =)` and
   `abm_neighbours(within = .id == own_key)`, as integer keys do.
-- On Windows the Rust engine no longer uses its own memory allocator,
-  which could end the R session on Intel/AMD machines.
+- Fixed: on Windows with an Intel/AMD processor, an R error inside the
+  Rust engine could end the R session.
   [`cor()`](https://rdrr.io/r/stats/cor.html) in a rule now gives R’s
   last digit on Intel/AMD machines too.
 - Fixed: `R CMD INSTALL` after

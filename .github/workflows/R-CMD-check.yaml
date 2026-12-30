@@ -137,13 +137,6 @@ jobs:
               note(paste("backtrace of", f), bt[max(1, grep("received signal|exited with", bt)[1], na.rm = TRUE):length(bt)])
             }
           }
-          # is it the compiler, or our code: the same with the Rust before this one
-          run("rustup", c("toolchain", "install", "1.100.0", "--profile", "minimal", "--target", "x86_64-pc-windows-gnu"))
-          Sys.setenv(RUSTUP_TOOLCHAIN = "1.100.0"); unlink("src/rust/target", recursive = TRUE); unlink("src/*.o"); unlink("src/*.dll")
-          inst <- run(file.path(R.home("bin"), "R.exe"), c("CMD", "INSTALL", "--preclean", "--library=lib", "."))
-          out <- run(r, c("--no-save", "--no-restore", "-f", "error.R"))
-          note(paste("error.R with Rust 1.100 ended with status", c(attr(out, "status"), 0)[1]),
-               c(grep("using Rust", inst, value = TRUE), tail(inst, 1), tail(out, 6)))
       - name: Verify R reference engine and both-mode parity
         shell: Rscript {0}
         run: |

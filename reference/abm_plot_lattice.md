@@ -70,8 +70,8 @@ abm_plot_lattice(
 
   The agents' colours: for a discrete `colour`, a vector of colours
   named by level (an unnamed one is taken in level order); for a numeric
-  `colour`, the two ends of the gradient. `NULL` picks Okabe-Ito
-  colours, or a light-to-dark blue gradient.
+  `colour`, the two ends of the gradient. `NULL` picks Okabe-Ito colours
+  (a hue wheel past eight levels), or an orange-to-brown gradient.
 
 ## Value
 
@@ -87,8 +87,16 @@ The point layer comes with its colour scale, so to change the agents'
 colours pass `colours` rather than adding a second `scale_colour_*()`,
 which would replace it with a message.
 
+The default colours keep the cells in the background: a logical `fill`
+is grey where `FALSE` and blue where `TRUE`, a number goes from
+near-white to blue, and all of them are paler under agents. A level
+keeps its colour whichever tick is drawn. (With ggplot2 before 4.0.0 the
+cells get ggplot2's own colours.) A `scale_fill_*()` replaces them.
+
 Several ticks are drawn as one facet each, in a single row when there
-are six or fewer: a strip showing how the world evolved.
+are six or fewer: a strip showing how the world evolved. Several runs or
+scenarios in one result get a facet each too; add your own `facet_*()`
+to split them another way.
 
 ## See also
 

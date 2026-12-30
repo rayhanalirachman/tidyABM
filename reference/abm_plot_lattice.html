@@ -120,7 +120,7 @@ agent's columns, or <code>NULL</code> for a filled circle.</p></dd>
 <dd><p>The agents' colours: for a discrete <code>colour</code>, a vector of
 colours named by level (an unnamed one is taken in level order); for a
 numeric <code>colour</code>, the two ends of the gradient. <code>NULL</code> picks Okabe-Ito
-colours, or a light-to-dark blue gradient.</p></dd>
+colours (a hue wheel past eight levels), or an orange-to-brown gradient.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -136,8 +136,15 @@ Okabe-Ito palette (colour-blind safe) unless <code>colours</code> says otherwise
 The point layer comes with its colour scale, so to change the agents'
 colours pass <code>colours</code> rather than adding a second <code>scale_colour_*()</code>,
 which would replace it with a message.</p>
+<p>The default colours keep the cells in the background: a logical <code>fill</code> is
+grey where <code>FALSE</code> and blue where <code>TRUE</code>, a number goes from near-white to
+blue, and all of them are paler under agents. A level keeps its colour
+whichever tick is drawn. (With ggplot2 before 4.0.0 the cells get ggplot2's
+own colours.) A <code>scale_fill_*()</code> replaces them.</p>
 <p>Several ticks are drawn as one facet each, in a single row when there are
-six or fewer: a strip showing how the world evolved.</p>
+six or fewer: a strip showing how the world evolved. Several runs or
+scenarios in one result get a facet each too; add your own <code>facet_*()</code> to
+split them another way.</p>
     </div>
     <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>

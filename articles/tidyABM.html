@@ -852,6 +852,12 @@ right-hand side is:</p>
 <span><span class="co">#&gt; 1    1 13.73362 0.000</span></span>
 <span><span class="co">#&gt; 2    5 61.83542 0.014</span></span>
 <span><span class="co">#&gt; 3   10 84.80601 0.056</span></span></code></pre></div>
+<p><code><a href="https://rdrr.io/r/graphics/plot.default.html" class="external-link">plot()</a></code> draws those columns over the ticks: a panel for
+each number that changes, a line for each run, a colour for each
+setting.</p>
+<div class="sourceCode" id="cb35"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/graphics/plot.default.html" class="external-link">plot</a></span><span class="op">(</span><span class="va">swept</span><span class="op">)</span></span></code></pre></div>
+<p><img src="tidyABM_files/figure-html/sweep-plot-1.png" class="r-plt" alt="Two panels over 200 ticks. The spread of money rises in all fifteen runs, fastest for a step of 10. The share of agents who are broke stays at zero for a step of 1 and reaches about a tenth for a step of 10." width="672"></p>
 <p>Fifteen runs, and nothing kept but two numbers a tick. Writing those
 two summaries as <code><a href="../reference/abm_global.html">abm_global()</a></code> steps would have worked too,
 and would have been wrong in a way that is easy to miss: a global is
@@ -912,7 +918,7 @@ yourself: each run then rebuilds its world from the swept globals, and
 <p>The model on the front page follows them: the Simple Economy again,
 with a global <code>inequality</code> that tracks the standard deviation
 of wealth.</p>
-<div class="sourceCode" id="cb35"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb36"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://rayhanalirachman.github.io/tidyABM/">tidyABM</a></span><span class="op">)</span></span>
 <span></span>
 <span><span class="co"># 1. The world: 500 agents with $100 each, and a global for inequality.</span></span>

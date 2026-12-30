@@ -463,6 +463,8 @@ Changing globals partway through a run, for `abm_run(scenarios =)`.
 
 ## Working with results
 
+- [`plot(`*`<abm_result>`*`)`](https://rayhanalirachman.github.io/tidyABM/reference/plot.abm_result.md)
+  : Plot what a run recorded, tick by tick
 - [`abm_edges()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_edges.md)
   : The network at the end of a run
 - [`abm_relations()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relations.md)

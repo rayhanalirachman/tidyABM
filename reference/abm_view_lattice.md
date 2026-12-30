@@ -94,7 +94,9 @@ abm_view_lattice(
   The colours of the fill, the agents and the marks, as `colours` in
   [`abm_plot_lattice()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_plot_lattice.md):
   a vector named by level, or the stops of a gradient for a numeric
-  value. `NULL` picks Okabe-Ito colours, or a light-to-blue gradient.
+  value. `NULL` picks the colours
+  [`abm_plot_lattice()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_plot_lattice.md)
+  would.
 
 - fps:
 

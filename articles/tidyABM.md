@@ -936,6 +936,20 @@ aggregate(cbind(spread, broke) ~ step, data = final, FUN = mean)
 #> 3   10 84.80601 0.056
 ```
 
+[`plot()`](https://rdrr.io/r/graphics/plot.default.html) draws those
+columns over the ticks: a panel for each number that changes, a line for
+each run, a colour for each setting.
+
+``` r
+
+plot(swept)
+```
+
+![Two panels over 200 ticks. The spread of money rises in all fifteen
+runs, fastest for a step of 10. The share of agents who are broke stays
+at zero for a step of 1 and reaches about a tenth for a step of
+10.](tidyABM_files/figure-html/sweep-plot-1.png)
+
 Fifteen runs, and nothing kept but two numbers a tick. Writing those two
 summaries as
 [`abm_global()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_global.md)

@@ -110,11 +110,11 @@ jobs:
           Sys.setenv(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
           Sys.setenv(TIDYABM_ENGINE = "r", NOT_CRAN = "true")
           options(tidyABM.engine = "r")
-          testthat::test_dir("tests/testthat", package = "tidyABM",
+          testthat::test_dir("tests/testthat", package = "tidyABM", load_package = "installed",
                              reporter = "summary", stop_on_failure = TRUE)
           Sys.setenv(TIDYABM_ENGINE = "both", NOT_CRAN = "true")
           options(tidyABM.engine = "both")
-          testthat::test_dir("tests/testthat", package = "tidyABM",
+          testthat::test_dir("tests/testthat", package = "tidyABM", load_package = "installed",
                              filter = "^rust-(engine|expr|grammar|loop)$",
                              reporter = "summary", stop_on_failure = TRUE)
       # The Rust differential tests (test-rust-rng.R, test-rust-reduce.R) name the

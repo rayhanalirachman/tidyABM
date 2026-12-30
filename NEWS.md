@@ -43,8 +43,8 @@
   Space plays after the slider was used, and presses a button that has the focus.
 * Whole-number keys held as decimals, with `NA` for "none", now run natively in
   `abm_rules(.by =)` and `abm_neighbours(within = .id == own_key)`, as integer keys do.
-* On Windows the Rust engine no longer uses its own memory allocator, which could end
-  the R session on Intel/AMD machines. `cor()` in a rule now gives R's last digit on
+* Fixed: on Windows with an Intel/AMD processor, an R error inside the Rust engine could
+  end the R session. `cor()` in a rule now gives R's last digit on
   Intel/AMD machines too.
 * Fixed: `R CMD INSTALL` after `pkgload::load_all()` installed the unoptimised
   debug build of the Rust engine.

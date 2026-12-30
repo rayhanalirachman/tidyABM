@@ -20,7 +20,13 @@
 
 #ifdef _WIN32
 typedef jmp_buf tabm_jmp;
+#ifdef __x86_64__
+/* no frame, so longjmp() only restores registers, as on Unix; with one it unwinds
+ * the stack and can end the session with STATUS_BAD_STACK */
+#define TABM_SETJMP(b) _setjmp(b, NULL)
+#else
 #define TABM_SETJMP(b) setjmp(b)
+#endif
 #define TABM_LONGJMP(b) longjmp(b, 1)
 #else
 typedef sigjmp_buf tabm_jmp;

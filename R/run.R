@@ -222,9 +222,9 @@
 #'   recorded output.
 #' @param seed Optional integer seed. Set locally, so the caller's random state
 #'   is left untouched. With more than one run this seeds the experiment and a
-#'   seed per run is derived from it, so the whole thing reproduces at once. See
-#'   the details above on why a random starting population also needs
-#'   [abm_setup()]'s `seed`.
+#'   seed per run is derived from it, so the whole thing reproduces at once. A
+#'   starting population drawn at random is drawn from it too, unless
+#'   [abm_setup()] has a `seed` of its own, which pins the population.
 #' @param record Which ticks' populations to keep. `"all"` (the default) keeps
 #'   every one; a positive whole number keeps every `record`-th tick, plus tick 0
 #'   and the last; `"final"` keeps only the last; `"globals"` keeps none, leaving
@@ -353,6 +353,9 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
   }
   cores <- as.integer(cores)
 
+  .tell_warned$targets <- NULL
+  # a world from a function is checked when its run builds it
+  if (!is.function(model)) check_go(model, go)
   runs <- param_grid(params, reps)
   n_runs <- length(runs)
   seeds <- run_seeds(seed, n_runs)
@@ -386,6 +389,7 @@ abm_run <- function(model, go, ticks, params = NULL, reps = 1, measures = NULL,
   one_run <- function(i) {
     o <- withCallingHandlers({
       start <- build_run(model, runs[[i]]$values, seeds[[i]], rebuild)
+      if (is.function(model)) check_go(start$model, go, call = NULL)
       run_fn(start$model, go, ticks, start$seed, keep, measures, checks,
              bar = if (by_run) NULL else bar, until = until, record = record)
     },

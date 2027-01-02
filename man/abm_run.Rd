@@ -53,9 +53,9 @@ recorded output.}
 
 \item{seed}{Optional integer seed. Set locally, so the caller's random state
 is left untouched. With more than one run this seeds the experiment and a
-seed per run is derived from it, so the whole thing reproduces at once. See
-the details above on why a random starting population also needs
-\code{\link[=abm_setup]{abm_setup()}}'s \code{seed}.}
+seed per run is derived from it, so the whole thing reproduces at once. A
+starting population drawn at random is drawn from it too, unless
+\code{\link[=abm_setup]{abm_setup()}} has a \code{seed} of its own, which pins the population.}
 
 \item{record}{Which ticks' populations to keep. \code{"all"} (the default) keeps
 every one; a positive whole number keeps every \code{record}-th tick, plus tick 0

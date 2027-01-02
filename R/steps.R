@@ -56,7 +56,12 @@ collect_rules <- function(dots, fn, call = rlang::caller_env()) {
 #' In a model with several agent groups, a rule is applied to a group only if
 #' every agent column it mentions exists in that group. That is how the market
 #' example routes `offer ~ ...` to buyers and `ask ~ ...` to sellers without
-#' any explicit test on agent type.
+#' any explicit test on agent type. `who = "firms"` names the group outright. A
+#' rule that fits no group is an error when the run starts.
+#'
+#' With no match standing, a rule is evaluated over a whole group at once, not
+#' agent by agent, so `runif(1)` is *one* draw that every agent shares. Write
+#' `runif(n())` for a draw each.
 #'
 #' While a match is standing, rules are evaluated group by group, per pair, per
 #' group, or per agent depending on the pairing mode. That is usually what you
@@ -96,6 +101,9 @@ collect_rules <- function(dots, fn, call = rlang::caller_env()) {
 #' @param when Optional row-level filter condition evaluated before the rules.
 #'   Rows where `when` is `FALSE` or `NA` are left unchanged, and `n()` reflects
 #'   the filtered subset.
+#' @param who Optional names of the agent groups the step is for, as strings:
+#'   `who = "firms"` is short for `when = .group == "firms"`. With `when` too,
+#'   both must hold.
 #' @param .scope `"match"` (the default) evaluates the rules within whatever
 #'   grouping the preceding [abm_match()] produced. `"population"` ignores it and
 #'   evaluates across all agents, so aggregates like `sum()` and draws like
@@ -124,13 +132,13 @@ collect_rules <- function(dots, fn, call = rlang::caller_env()) {
 #'
 #' # every member of a firm is paid an equal share of what the firm produces
 #' abm_rules(pay ~ output(sum(effort)) / n(), .by = firm)
-abm_rules <- function(..., when = NULL, .scope = c("match", "population"),
+abm_rules <- function(..., when = NULL, who = NULL, .scope = c("match", "population"),
                       .by = NULL) {
   check_rule_dots(rlang::enexprs(...), "abm_rules")
   .scope_given <- !missing(.scope)
   .scope <- rlang::arg_match(.scope)
   by <- enquo_or_null(rlang::enquo(.by))
-  when <- enquo_or_null(rlang::enquo(when))
+  when <- who_when(who, enquo_or_null(rlang::enquo(when)))
   if (!is.null(by) && .scope_given && .scope == "population") {
     abm_abort(
       c("{.arg .by} and {.code .scope = \"population\"} are different groupings.",
@@ -177,6 +185,9 @@ abm_rules <- function(..., when = NULL, .scope = c("match", "population"),
 #'   name either an agent column or a global.
 #' @param when Optional row-level filter condition; only matching agents run
 #'   this step.
+#' @param who Optional names of the agent groups the step is for, as strings:
+#'   `who = "firms"` is short for `when = .group == "firms"`. With `when` too,
+#'   both must hold.
 #' @param .order Optional expression, evaluated over the whole population,
 #'   whose ascending order is the order agents are processed in. The default is a
 #'   fresh shuffle every step, which is right when the order is meant to be
@@ -204,14 +215,14 @@ abm_rules <- function(..., when = NULL, .scope = c("match", "population"),
 #'   money       ~ money - got * partner_price,
 #'   partner_stock ~ partner_stock - got
 #' )
-abm_sequential <- function(..., when = NULL, .order = NULL,
+abm_sequential <- function(..., when = NULL, who = NULL, .order = NULL,
                            .scope = c("match", "population")) {
   check_rule_dots(rlang::enexprs(...), "abm_sequential")
   .scope <- rlang::arg_match(.scope)
   new_rule_step(collect_rules(rlang::list2(...), "abm_sequential"),
                 "abm_sequential", scope = .scope,
                 order = enquo_or_null(rlang::enquo(.order)),
-                when = enquo_or_null(rlang::enquo(when)))
+                when = who_when(who, enquo_or_null(rlang::enquo(when))))
 }
 
 #' Update a shared, population-level value
@@ -348,6 +359,9 @@ new_abm_birth <- function(when, n, times, cost, inherit, attach_via, links,
 #' @param group For `n =`: optional name of the agent group to add newborns to
 #'   in multi-group models (defaults to the single non-patch group when
 #'   unambiguous).
+#' @param who Optional name of the agent group the step is for, as a string:
+#'   the parents with `when =` (several names are allowed there), the group added
+#'   to with `n =`.
 #'
 #' @return An `abm_birth` step object.
 #' @seealso [abm_go()], which lists every step and fixes the order they run
@@ -372,8 +386,10 @@ new_abm_birth <- function(when, n, times, cost, inherit, attach_via, links,
 #' )
 abm_birth <- function(when = NULL, n = NULL, times = NULL, cost = NULL,
                       inherit = NULL, attach = NULL, attach_via = NULL,
-                      links = NULL, group = NULL) {
+                      links = NULL, group = NULL, who = NULL) {
   when <- enquo_or_null(rlang::enquo(when))
+  if (!is.null(when)) when <- who_when(who, when)
+  else if (!is.null(who)) group <- group %||% who
   times <- enquo_or_null(rlang::enquo(times))
 
   if (is.null(when) && is.null(n)) {
@@ -479,6 +495,9 @@ new_abm_death <- function(when, prune_edges) {
 #' @param prune_edges Whether to delete the removed agents' network edges.
 #'   Defaults to `TRUE`; set to `FALSE` only if you want a network whose node set
 #'   deliberately outlives its agents.
+#' @param who Optional names of the agent groups the step is for, as strings:
+#'   `who = "firms"` is short for `when = .group == "firms"`. With `when` too,
+#'   both must hold.
 #'
 #' @return An `abm_death` step object.
 #' @seealso [abm_go()], which lists every step and fixes the order they run
@@ -487,7 +506,7 @@ new_abm_death <- function(when, prune_edges) {
 #' @export
 #' @examples
 #' abm_death(when = resource <= 0)
-abm_death <- function(when, prune_edges = TRUE) {
+abm_death <- function(when, prune_edges = TRUE, who = NULL) {
   when <- enquo_or_null(rlang::enquo(when))
   if (is.null(when)) {
     abm_abort("{.arg when} is required.", class = "tidyABM_missing_arg")
@@ -496,7 +515,7 @@ abm_death <- function(when, prune_edges = TRUE) {
     abm_abort("{.arg prune_edges} must be {.code TRUE} or {.code FALSE}.",
               class = "tidyABM_bad_arg")
   }
-  new_abm_death(when, prune_edges)
+  new_abm_death(who_when(who, when), prune_edges)
 }
 
 # Printing ---------------------------------------------------------------

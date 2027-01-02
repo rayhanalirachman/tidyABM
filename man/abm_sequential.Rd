@@ -7,6 +7,7 @@
 abm_sequential(
   ...,
   when = NULL,
+  who = NULL,
   .order = NULL,
   .scope = c("match", "population")
 )
@@ -17,6 +18,10 @@ name either an agent column or a global.}
 
 \item{when}{Optional row-level filter condition; only matching agents run
 this step.}
+
+\item{who}{Optional names of the agent groups the step is for, as strings:
+\code{who = "firms"} is short for \code{when = .group == "firms"}. With \code{when} too,
+both must hold.}
 
 \item{.order}{Optional expression, evaluated over the whole population,
 whose ascending order is the order agents are processed in. The default is a

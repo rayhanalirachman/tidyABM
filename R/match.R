@@ -93,6 +93,9 @@ new_abm_match <- function(pair, size, by, role, eligible, from, among, cost,
 #'   dropped for this step. Rules then see `.role`.
 #' @param eligible A condition. Agents for which it is `FALSE` sit the step
 #'   out.
+#' @param who Optional names of the agent groups taking part, as strings:
+#'   `who = "firms"` is short for `eligible = .group == "firms"`. With `eligible` too,
+#'   both must hold.
 #' @param cost For `"nearest"`, an expression naming what the chooser is
 #'   minimising, used instead of `by`. It is evaluated once per (chooser,
 #'   candidate) pair: the candidate's columns are visible under their own names
@@ -173,7 +176,7 @@ abm_match <- function(pair = c("random", "one_of", "opposite_group", "nearest",
                                 "network"),
                       ..., size = NULL, by = NULL, sides = NULL, coords = NULL,
                       role = NULL, eligible = NULL, from = NULL, among = NULL,
-                      cost = NULL, weight = NULL, .by = NULL) {
+                      cost = NULL, weight = NULL, who = NULL, .by = NULL) {
   pair <- rlang::arg_match(pair)
 
   by        <- enquo_or_null(rlang::enquo(by))
@@ -182,7 +185,7 @@ abm_match <- function(pair = c("random", "one_of", "opposite_group", "nearest",
   dot_by    <- enquo_or_null(rlang::enquo(.by))
   cost      <- enquo_or_null(rlang::enquo(cost))
   role      <- enquo_or_null(rlang::enquo(role))
-  eligible  <- enquo_or_null(rlang::enquo(eligible))
+  eligible  <- who_when(who, enquo_or_null(rlang::enquo(eligible)))
   among     <- enquo_or_null(rlang::enquo(among))
   weight    <- enquo_or_null(rlang::enquo(weight))
 

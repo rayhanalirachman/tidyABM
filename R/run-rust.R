@@ -375,7 +375,7 @@ rng_set <- function(seed) {
 }
 
 # the package-level caches a step may fill, so both paths start from the same ones
-cache_envs <- function() list(.bound, .eval_env, .std_memo)
+cache_envs <- function() list(.bound, .eval_env, .std_memo, .tell_warned)
 caches_get <- function() lapply(cache_envs(), as.list, all.names = TRUE)
 caches_set <- function(saved) {
   Map(function(env, vals) {

@@ -1,8 +1,9 @@
 # Writing into other agents' rows ----------------------------------------
 
-new_abm_tell <- function(rules, to, to_quo, when, resolve, order, via = NULL) {
+new_abm_tell <- function(rules, to, to_quo, when, resolve, order, via = NULL,
+                         ask = FALSE) {
   structure(list(rules = rules, to = to, to_quo = to_quo, when = when,
-                 resolve = resolve, order = order, via = via),
+                 resolve = resolve, order = order, via = via, ask = ask),
             class = c("abm_tell", "abm_step"))
 }
 
@@ -36,7 +37,9 @@ new_abm_tell <- function(rules, to, to_quo, when, resolve, order, via = NULL) {
 #'
 #' Two senders can address the same recipient in one step, and `.resolve` says
 #' what happens then. The default, `"last"`, takes an arbitrary one of them,
-#' which is right for a persuasion rule where the senders all agree anyway;
+#' which is right for a persuasion rule where the senders all agree anyway; when
+#' they do not and you named no `.resolve`, the run warns that messages were lost.
+#' `"add"` is right for payments: four buyers paying 5 leave the shop 20 richer.
 #' `"sum"` is right for anything additive, like a dose or an order quantity;
 #' `"error"` says the collision is a modelling mistake and should stop the run.
 #'
@@ -55,6 +58,9 @@ new_abm_tell <- function(rules, to, to_quo, when, resolve, order, via = NULL) {
 #'   the sender writes to all of them.
 #' @param when Optional condition on the sender. Only agents for which it holds
 #'   send anything.
+#' @param who Optional names of the agent groups that send, as strings:
+#'   `who = "firms"` is short for `when = .group == "firms"`. With `when` too,
+#'   both must hold.
 #' @param .resolve What to do when several senders write to the same recipient
 #'   in one step: `"last"` (an arbitrary one wins), `"first"`, `"sum"` (replaces
 #'   the column with the sum of incoming messages), `"add"` (adds the sum of
@@ -91,11 +97,13 @@ new_abm_tell <- function(rules, to, to_quo, when, resolve, order, via = NULL) {
 #' # whoever got there first is the one the counter serves
 #' abm_tell(serving ~ .id, to = counter, when = queueing,
 #'          .resolve = "first", .order = arrived_at)
-abm_tell <- function(..., to, when = NULL,
+abm_tell <- function(..., to, when = NULL, who = NULL,
                      .resolve = c("last", "first", "sum", "add", "mean", "max", "min",
                                   "collect", "error"),
                      .order = NULL, via = NULL) {
   check_rule_dots(rlang::enexprs(...), "abm_tell")
+  # neither `.resolve` nor `.order` given: nobody said which message should win
+  ask <- missing(.resolve) && missing(.order)
   .resolve <- rlang::arg_match(.resolve)
   rules <- collect_rules(rlang::list2(...), "abm_tell")
 
@@ -130,8 +138,8 @@ abm_tell <- function(..., to, when = NULL,
   }
 
   new_abm_tell(rules, mode, if (mode == "id") to_quo else NULL,
-               enquo_or_null(rlang::enquo(when)), .resolve,
-               enquo_or_null(rlang::enquo(.order)), via = via)
+               who_when(who, enquo_or_null(rlang::enquo(when))), .resolve,
+               enquo_or_null(rlang::enquo(.order)), via = via, ask = ask)
 }
 
 #' Collapse several messages to the same recipient into one value
@@ -172,6 +180,20 @@ resolve_messages <- function(value, to, resolve, target, first, grp,
   )
   unname(out)
 }
+
+#' Say, once in a run, that a message was overwritten by a different one
+#'
+#' Senders who agree lose nothing, so they are not worth a warning.
+#' @noRd
+warn_lost_messages <- function(target, sent, kept) {
+  if (target %in% .tell_warned$targets || identical(sent, kept)) return(invisible())
+  .tell_warned$targets <- c(.tell_warned$targets, target)
+  cli::cli_warn(
+    c("Several agents wrote different values to {.field {target}} of the same agent, and {.fn abm_tell} kept only one.",
+      "i" = 'Say what should happen: {.code .resolve = "add"} adds them all to what the agent has; {.code .resolve = "last"} keeps one, without this warning.'),
+    class = c("tidyABM_lost_message", "tidyABM_warning"), call = NULL)
+}
+.tell_warned <- new.env(parent = emptyenv()) # emptied by each abm_run()
 
 #' @noRd
 run_tell <- function(step, state) {
@@ -292,6 +314,10 @@ run_tell <- function(step, state) {
     res_mode <- if (step$resolve == "add") "sum" else step$resolve
     msg <- resolve_messages(value[sender_row], recipient, res_mode,
                             r$target, first, grp)
+    if (isTRUE(step$ask) && !is.null(first)) {
+      sent <- unname(value[sender_row])
+      warn_lost_messages(r$target, sent, msg[match(recipient, recipient[first])])
+    }
     for (j in seq_along(state$groups)) {
       nm <- names(state$groups)[[j]]
       start <- if (j == 1L) 0L else ends[[j - 1L]]

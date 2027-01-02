@@ -1479,6 +1479,8 @@ struct MatchPlan {
 pub(super) struct TellPlan {
     pub when: bool,
     pub resolve: u8,
+    /// No `.resolve` was given and R has not yet warned that messages were lost
+    pub ask: Cell<bool>,
     pub to_nb: bool,
     pub has_order: bool,
     pub efield: SEXP,
@@ -2184,6 +2186,7 @@ fn parse_plan(desc: H) -> savvy::Result<Plan> {
             plan.tell = Some(TellPlan {
                 when: opt_flag(x, b"when")?,
                 resolve,
+                ask: Cell::new(opt_flag(x, b"ask")?),
                 to_nb: opt_flag(x, b"nb")?,
                 has_order: opt_flag(x, b"order")?,
                 efield: opt_char_or_nil(x, b"efield", "tell efield")?,

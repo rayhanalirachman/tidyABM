@@ -58,3 +58,15 @@ test_that("bad shocks and scenarios are refused", {
   expect_error(run(list(a = 1)), class = "tidyABM_bad_scenarios")
   expect_error(run(list(a = abm_shock(nope ~ 1, start = 1))), class = "tidyABM_bad_scenarios")
 })
+
+test_that("a shock that ends works with measures, whatever `end` is", {
+  m <- abm_setup(agents = abm_agents(n = 3, x = 1), globals = list(G = 20))
+  for (end in c(2, 3, 5, 6, 1e10)) {
+    res <- abm_run(m, abm_go(abm_rules(x ~ x + G)), ticks = 5, seed = 1,
+                   measures = list(g = ~G, mean_x = ~mean(x)),
+                   scenarios = list(pulse = abm_shock(G ~ 25, start = 2, end = end)))
+    g <- ifelse(0:5 >= 2 & 0:5 <= end, 25, 20)
+    expect_equal(res$model$g, g)
+    expect_equal(res$model$mean_x, 1 + cumsum(c(0, g[-1])))
+  }
+})

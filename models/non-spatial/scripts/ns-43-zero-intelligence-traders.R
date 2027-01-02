@@ -29,29 +29,25 @@ zi <- abm_setup(
       value = ~seq(max_price * 0.95, max_price * 0.15, length.out = n),
       cap   = ~if (constrained) value else rep(max_price, n),   # ZI-C vs ZI-U
       bid = 0, buy_cross = FALSE, buy_improves = FALSE,
-      traded = FALSE, price = NA_real_
+      traded = FALSE, price = NA_real_, other = NA_integer_
     ),
     sellers = abm_agents(
       n = 12,
       cost   = ~seq(max_price * 0.05, max_price * 0.85, length.out = n),
       floor_ = ~if (constrained) cost else rep(0, n),
       ask = 0, sell_cross = FALSE, sell_improves = FALSE,
-      traded = FALSE, price = NA_real_
+      traded = FALSE, price = NA_real_, other = NA_integer_
     )
   ),
   globals = list(constrained = TRUE, max_price = 200,
                  best_bid = -Inf, best_bid_id = NA_integer_,
-                 best_ask =  Inf, best_ask_id = NA_integer_,
-                 buyer_id = NA_integer_, seller_id = NA_integer_,
-                 trade_price = NA_real_)
+                 best_ask =  Inf, best_ask_id = NA_integer_)
 )
 
 shout <- abm_go(
-  # a fresh book each round, and no trade recorded yet
+  # a fresh book each round
   abm_global(best_bid ~ -Inf, best_bid_id ~ NA_integer_,
-             best_ask ~ Inf,  best_ask_id ~ NA_integer_,
-             buyer_id ~ NA_integer_, seller_id ~ NA_integer_,
-             trade_price ~ NA_real_),
+             best_ask ~ Inf,  best_ask_id ~ NA_integer_),
 
   # everybody shouts once, in a shuffled order. Each rule below reads what the
   # rule above it wrote, which is what makes "draw, then check the book"
@@ -60,9 +56,8 @@ shout <- abm_go(
     bid          ~ if (traded) 0 else runif(1, 0, cap),
     buy_cross    ~ !traded & bid >= best_ask,
     buy_improves ~ !traded & !buy_cross & bid > best_bid,
-    trade_price  ~ if (buy_cross) best_ask else trade_price,
-    seller_id    ~ if (buy_cross) best_ask_id else seller_id,
-    buyer_id     ~ if (buy_cross) .id else buyer_id,
+    price        ~ if (buy_cross) best_ask else price,
+    other        ~ if (buy_cross) best_ask_id else NA_integer_,
     best_bid     ~ if (buy_cross) -Inf else if (buy_improves) bid else best_bid,
     best_bid_id  ~ if (buy_cross) NA_integer_ else if (buy_improves) .id else best_bid_id,
     best_ask     ~ if (buy_cross) Inf else best_ask,
@@ -71,20 +66,18 @@ shout <- abm_go(
     ask           ~ if (traded) 0 else runif(1, floor_, max_price),
     sell_cross    ~ !traded & ask <= best_bid,
     sell_improves ~ !traded & !sell_cross & ask < best_ask,
-    trade_price   ~ if (sell_cross) best_bid else trade_price,
-    buyer_id      ~ if (sell_cross) best_bid_id else buyer_id,
-    seller_id     ~ if (sell_cross) .id else seller_id,
+    price         ~ if (sell_cross) best_bid else price,
+    other         ~ if (sell_cross) best_bid_id else NA_integer_,
     best_ask      ~ if (sell_cross) Inf else if (sell_improves) ask else best_ask,
     best_ask_id   ~ if (sell_cross) NA_integer_ else if (sell_improves) .id else best_ask_id,
     best_bid      ~ if (sell_cross) -Inf else best_bid,
     best_bid_id   ~ if (sell_cross) NA_integer_ else best_bid_id
   ),
 
-  # the trade itself: each side of it reaches across and fills the other
-  abm_tell(traded ~ TRUE, price ~ trade_price,
-           to = buyer_id,  when = .id == seller_id),
-  abm_tell(traded ~ TRUE, price ~ trade_price,
-           to = seller_id, when = .id == buyer_id)
+  # the trades: whoever crossed holds the price and whose quote it took, so a
+  # round can have several, and each is filled on both sides
+  abm_tell(traded ~ TRUE, price ~ price, to = other, when = !is.na(other)),
+  abm_rules(traded ~ TRUE, when = !is.na(other))
 )
 
 if (sys.nframe() == 0L) {

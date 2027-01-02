@@ -51,18 +51,18 @@ to `abm_setup()`, and every other `abm_*()` function is a *step* handed to
 
 | step | one line | key arguments |
 |---|---|---|
-| `abm_match(pair =, ...)` | who meets whom this tick (optional child steps in `...` scope the match) | `"random"`, `"one_of"`, `"opposite_group"`, `"nearest"`, `"network"`; `size`, `sides`, `coords`, `role`, `eligible`, `among`, `weight`, `cost`, `.by` |
-| `abm_rules(col ~ expr)` | update agent columns, all at once | `when`, `.scope = "population"`, `.by = firm` |
-| `abm_sequential(col ~ expr)` | update agents one at a time; later agents see earlier writes | `when`, `.order = place`, `.scope = "population"` |
+| `abm_match(pair =, ...)` | who meets whom this tick (optional child steps in `...` scope the match) | `"random"`, `"one_of"`, `"opposite_group"`, `"nearest"`, `"network"`; `size`, `sides`, `coords`, `role`, `eligible`, `among`, `weight`, `cost`, `who`, `.by` |
+| `abm_rules(col ~ expr)` | update agent columns, all at once | `when`, `who = "firms"`, `.scope = "population"`, `.by = firm` |
+| `abm_sequential(col ~ expr)` | update agents one at a time; later agents see earlier writes | `when`, `who`, `.order = place`, `.scope = "population"` |
 | `abm_neighbours(col ~ aggregate)` | summarise the agents around each agent | `within = <condition>`, `.where = "north"`, `.default = 0`, `via = "space" \| "network"` |
-| `abm_tell(col ~ expr, to =)` | write into *another* agent's row | `to = .partner`, `to = "neighbours"`, `to = .cell`, `when`, `.resolve = "add" \| "sum" \| ...`, `.order`, `via` |
+| `abm_tell(col ~ expr, to =)` | write into *another* agent's row | `to = .partner`, `to = "neighbours"`, `to = .cell`, `when`, `who`, `.resolve = "add" \| "sum" \| ...`, `.order`, `via` |
 | `abm_global(name ~ aggregate)` | update a shared value | `.by = task` for a table of them |
 | `abm_move(to =)` | move an agent in grid or continuous space | `"random_neighbour"`, `"random_empty"`, `"random_cell"`, `uphill(expr)`, `offset(dx, dy)`, `forward(by, heading)`, `along`, `who`, `when`, `direction`, `range`, `axes_only`, `avoid_occupied` |
 | `abm_link()` / `abm_unlink()` | add or remove edges between matched agents | `when`; `via = "R"` for a relation |
 | `abm_draw(name ~ expr)` | attach a fresh value to every edge | `.each = "endpoint"`, `via = "space" \| "network"` |
 | `abm_pairs(via = "R", v ~ expr)` | update every pair of a relation | `when` |
 | `abm_birth(when =)` | clone agents | `times`, `cost`, `inherit`, `attach = "parent" \| "random_edge" \| "neighbour"`, `links`; or `n =, group =` for strangers |
-| `abm_death(when =)` | remove agents | `prune_edges` |
+| `abm_death(when =)` | remove agents | `who`, `prune_edges` |
 | `abm_repeat(..., until =, max =)` | replay a block inside the tick | |
 
 A bare `abm_match()` stands until the next match or the end of the tick; two
@@ -107,10 +107,11 @@ Package-managed columns are dot-prefixed (`cell_` is also reserved); yours never
    `.scope = "population"`, or wrap the matched steps in a scoped
    `abm_match(..., <steps>)` block so the match ends automatically.
 4. **Two seeds — and replicates of a stochastic world.** `abm_setup(seed =)`
-   fixes who the agents are (any `~runif(n)` column); `abm_run(seed =)` fixes
-   what happens to them. `abm_run(..., reps = k)` builds the world again for
-   every replicate: with a setup seed all `k` start from the same population,
-   without one each draws its own starting columns and random network.
+   pins who the agents are (any `~runif(n)` column); `abm_run(seed =)` fixes
+   what happens to them, and who they are too when setup has no seed.
+   `abm_run(..., reps = k)` builds the world again for every replicate: with a
+   setup seed all `k` start from the same population, without one each draws its
+   own starting columns and random network.
 5. **A parameter is a global.** `abm_run(params = list(price = c(1, 2)))`
    builds each run's world with that value in the globals, so setup formulas
    follow it. To sweep `n`, `degree` or `dims`, make it a global and name it in

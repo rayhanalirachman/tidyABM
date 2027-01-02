@@ -194,6 +194,25 @@ enquo_or_null <- function(quo) {
   if (rlang::quo_is_null(quo) || rlang::quo_is_missing(quo)) NULL else quo
 }
 
+#' `when`, narrowed to the groups named by `who`
+#'
+#' Written as an ordinary condition on `.group`, so every engine runs it as it
+#' runs a hand-written one. That the groups exist is checked by [check_go()].
+#' @noRd
+who_when <- function(who, when, call = rlang::caller_env()) {
+  if (is.null(who)) return(when)
+  if (!is.character(who) || !length(who) || anyNA(who)) {
+    abm_abort("{.arg who} must be a character vector of group names.",
+              class = "tidyABM_bad_arg", call = call)
+  }
+  tests <- lapply(unname(who), function(g) call("==", quote(.group), g))
+  mine <- Reduce(function(a, b) call("|", a, b), tests)
+  if (is.null(when)) return(rlang::new_quosure(mine, baseenv()))
+  if (length(who) > 1L) mine <- call("(", mine)
+  rlang::new_quosure(call("&", mine, call("(", rlang::quo_get_expr(when))),
+                     rlang::quo_get_env(when))
+}
+
 #' Column names named by a tidyselect-ish `by =` argument
 #'
 #' `by` is captured as a quosure. It may be a single symbol (`opinion`),

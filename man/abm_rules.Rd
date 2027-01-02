@@ -4,7 +4,13 @@
 \alias{abm_rules}
 \title{Update agent columns}
 \usage{
-abm_rules(..., when = NULL, .scope = c("match", "population"), .by = NULL)
+abm_rules(
+  ...,
+  when = NULL,
+  who = NULL,
+  .scope = c("match", "population"),
+  .by = NULL
+)
 }
 \arguments{
 \item{...}{One or more \code{column ~ expression} rules. The expression can use
@@ -15,6 +21,10 @@ written.}
 \item{when}{Optional row-level filter condition evaluated before the rules.
 Rows where \code{when} is \code{FALSE} or \code{NA} are left unchanged, and \code{n()} reflects
 the filtered subset.}
+
+\item{who}{Optional names of the agent groups the step is for, as strings:
+\code{who = "firms"} is short for \code{when = .group == "firms"}. With \code{when} too,
+both must hold.}
 
 \item{.scope}{\code{"match"} (the default) evaluates the rules within whatever
 grouping the preceding \code{\link[=abm_match]{abm_match()}} produced. \code{"population"} ignores it and
@@ -51,7 +61,12 @@ result.
 In a model with several agent groups, a rule is applied to a group only if
 every agent column it mentions exists in that group. That is how the market
 example routes \code{offer ~ ...} to buyers and \code{ask ~ ...} to sellers without
-any explicit test on agent type.
+any explicit test on agent type. \code{who = "firms"} names the group outright. A
+rule that fits no group is an error when the run starts.
+
+With no match standing, a rule is evaluated over a whole group at once, not
+agent by agent, so \code{runif(1)} is \emph{one} draw that every agent shares. Write
+\code{runif(n())} for a draw each.
 
 While a match is standing, rules are evaluated group by group, per pair, per
 group, or per agent depending on the pairing mode. That is usually what you

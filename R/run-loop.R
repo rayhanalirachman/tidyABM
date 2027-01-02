@@ -2793,6 +2793,7 @@ rl_prep_tell <- function(step, state) {
                                         globs = p$globs, targets = vapply(step$rules, `[[`, "", "target"),
                                         scope = p$scope, ew = FALSE, mcols = p$mcols)),
                      tell = list(when = !is.null(step$when), resolve = step$resolve,
+                                 ask = isTRUE(step$ask),
                                  nb = to_nb, order = !is.null(step$order), efield = efield,
                                  to_list_col = to_list_col, to_unlist = to_unlist)),
                 if (length(p$scope)) list(p$env))

@@ -51,6 +51,7 @@ abm_shock <- function(..., start, end = Inf) {
     abm_abort("{.arg end} must be a single whole number, at least {.arg start}, or {.code Inf}.",
               class = "tidyABM_bad_shock")
   }
+  if (end >= .Machine$integer.max) end <- Inf # no run is that long, and `end + 1` must fit
   structure(list(rules = dots,
                  targets = vapply(rules, `[[`, "", "target"),
                  start = as.integer(start),

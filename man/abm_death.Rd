@@ -4,7 +4,7 @@
 \alias{abm_death}
 \title{Remove agents}
 \usage{
-abm_death(when, prune_edges = TRUE)
+abm_death(when, prune_edges = TRUE, who = NULL)
 }
 \arguments{
 \item{when}{A condition. Agents satisfying it are removed.}
@@ -12,6 +12,10 @@ abm_death(when, prune_edges = TRUE)
 \item{prune_edges}{Whether to delete the removed agents' network edges.
 Defaults to \code{TRUE}; set to \code{FALSE} only if you want a network whose node set
 deliberately outlives its agents.}
+
+\item{who}{Optional names of the agent groups the step is for, as strings:
+\code{who = "firms"} is short for \code{when = .group == "firms"}. With \code{when} too,
+both must hold.}
 }
 \value{
 An \code{abm_death} step object.

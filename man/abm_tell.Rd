@@ -8,6 +8,7 @@ abm_tell(
   ...,
   to,
   when = NULL,
+  who = NULL,
   .resolve = c("last", "first", "sum", "add", "mean", "max", "min", "collect", "error"),
   .order = NULL,
   via = NULL
@@ -24,6 +25,10 @@ the sender writes to all of them.}
 
 \item{when}{Optional condition on the sender. Only agents for which it holds
 send anything.}
+
+\item{who}{Optional names of the agent groups that send, as strings:
+\code{who = "firms"} is short for \code{when = .group == "firms"}. With \code{when} too,
+both must hold.}
 
 \item{.resolve}{What to do when several senders write to the same recipient
 in one step: \code{"last"} (an arbitrary one wins), \code{"first"}, \code{"sum"} (replaces
@@ -79,7 +84,9 @@ value it already had, \code{abm_tell()} never touches a silent agent's row.
 
 Two senders can address the same recipient in one step, and \code{.resolve} says
 what happens then. The default, \code{"last"}, takes an arbitrary one of them,
-which is right for a persuasion rule where the senders all agree anyway;
+which is right for a persuasion rule where the senders all agree anyway; when
+they do not and you named no \code{.resolve}, the run warns that messages were lost.
+\code{"add"} is right for payments: four buyers paying 5 leave the shop 20 richer.
 \code{"sum"} is right for anything additive, like a dose or an order quantity;
 \code{"error"} says the collision is a modelling mistake and should stop the run.
 

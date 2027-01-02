@@ -17,6 +17,7 @@ abm_match(
   among = NULL,
   cost = NULL,
   weight = NULL,
+  who = NULL,
   .by = NULL
 )
 }
@@ -98,6 +99,10 @@ proportion to how much it has rationed \emph{this} chooser. Non-positive and \co
 a chooser whose candidates all weigh nothing sits the step out. This is
 what "noticed in proportion to its size" and preferential attachment as a
 \emph{step} need.}
+
+\item{who}{Optional names of the agent groups taking part, as strings:
+\code{who = "firms"} is short for \code{eligible = .group == "firms"}. With \code{eligible} too,
+both must hold.}
 
 \item{.by}{A column naming a partition the match is confined to: agents are
 only ever matched with agents sharing its value. This is

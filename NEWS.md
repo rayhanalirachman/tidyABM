@@ -1,5 +1,21 @@
 # tidyABM (development version)
 
+* Mistakes that used to pass silently now stop `abm_run()` before the first tick.
+  Breaking, for a model that has one: a rule that fits no agent group, also when it
+  has a `when` (`abm_rules(money ~ cash[boss], when = .group == "workers")` with
+  `cash` the firms' column paid nobody); a group name the model does not have; an
+  `abm_rules()` or `abm_neighbours()` rule that writes a global or `partner_<col>`;
+  one name for a column and a global; and two rules for one column in one
+  `abm_rules()`.
+* New `who =` in `abm_rules()`, `abm_sequential()`, `abm_tell()`, `abm_match()`,
+  `abm_birth()` and `abm_death()`, as `abm_move()` has: `who = "firms"` is short for
+  `when = .group == "firms"`.
+* New warnings: when `abm_tell()` with no `.resolve` drops a message that differs from
+  the one it keeps; when `abm_death()` or `abm_birth()` skips a group because `when`
+  reads a column the group lacks (`eaten | energy <= 0`, where wolves have no `eaten`);
+  and when a step makes a column or global that no step reads and whose name is nearly
+  one the model has.
+* Fixed: an `abm_shock()` with an `end` above 2147483647, such as `1e10`, stopped the run.
 * New `abm_shock()` and `abm_run(scenarios =)`: change globals partway through a
   run without writing the change into `abm_go()`, as `sfcr_shock()` does in sfcr.
   Each named scenario is a list of shocks; every scenario runs the whole

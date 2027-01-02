@@ -1166,6 +1166,23 @@ pub(super) fn exec_tell(
     if dup && resolve == 4 {
         return decline("several messages to one agent (R's error)");
     }
+    if dup && tp.ask.get() {
+        // different messages to one agent: R runs this one and warns
+        let differ = sent_msgs.iter().any(|sent| {
+            slot_of_msg.iter().enumerate().any(|(q, &s)| {
+                let p = first[s as usize];
+                match sent {
+                    Vals::Lgl(v) | Vals::Int(v) => v[q] != v[p],
+                    Vals::Dbl(v) => v[q] != v[p] && !(v[q].is_nan() && v[p].is_nan()),
+                    Vals::Str(v) => v[q] != v[p],
+                }
+            })
+        });
+        if differ {
+            tp.ask.set(false);
+            return decline("different messages to one agent (R warns)");
+        }
+    }
     let n_uniq = first.len();
     let need_csr = (dup && matches!(resolve, 2 | 3 | 6 | 7 | 8)) || resolve == 5;
     let (offs, flat_members): (Vec<usize>, Vec<usize>) = if need_csr {

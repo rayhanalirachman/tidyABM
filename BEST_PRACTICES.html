@@ -115,14 +115,15 @@
 <div class="section level2">
 <h2 id="id_7-prefer-native-primitives-over-r-workarounds">7. Prefer native primitives over R workarounds<a class="anchor" aria-label="anchor" href="#id_7-prefer-native-primitives-over-r-workarounds"></a></h2>
 <ul><li>
-<strong>Networks</strong>: use <code>abm_network(type = "regular")</code>, <code>"poisson"</code>, <code>"small_world"</code>, <code>"scale_free"</code>, <code>"complete"</code>, or <code>"manual"</code> (not deprecated <code>type = "random"</code>).</li>
+<strong>Networks</strong>: use <code>abm_network(type = "regular")</code>, <code>"poisson"</code>, <code>"scale_free"</code>, <code>"ring"</code>, <code>"complete"</code>, or <code>"manual"</code> (<code>"random"</code> is another name for <code>"regular"</code>).</li>
 <li>
 <strong>Pairwise state</strong>: use <code><a href="reference/abm_relation.html">abm_relation()</a></code> + <code><a href="reference/abm_link.html">abm_link()</a></code> / <code><a href="reference/abm_unlink.html">abm_unlink()</a></code> instead of list columns of IDs.</li>
 <li>
 <strong>No unnecessary custom R functions</strong>: write model logic directly inside <code><a href="reference/abm_go.html">abm_go()</a></code> using native steps (<code><a href="reference/abm_rules.html">abm_rules()</a></code>, <code><a href="reference/abm_global.html">abm_global()</a></code>, <code><a href="reference/abm_match.html">abm_match()</a></code>, <code><a href="reference/abm_neighbours.html">abm_neighbours()</a></code>, <code><a href="reference/abm_tell.html">abm_tell()</a></code>, <code><a href="reference/abm_link.html">abm_link()</a></code>) instead of custom R helper functions whenever possible. Reserve custom R helpers only for complex routines (e.g. matrix books or sequential market clearing) that cannot be expressed cleanly as native rules; if one is needed after a match, copy <code>partner_*</code> columns natively inside <code><a href="reference/abm_match.html">abm_match()</a></code> and call the R helper once outside it with <code>when =</code>.</li>
-</ul><div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a><span class="fu">abm_match</span>(<span class="at">pair =</span> <span class="st">"network"</span>, <span class="at">eligible =</span> <span class="fu">runif</span>(<span class="fu">n</span>()) <span class="sc">&lt;</span> active,</span>
-<span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a>  <span class="fu">abm_rules</span>(paired <span class="sc">~</span> <span class="cn">TRUE</span>, p_val <span class="sc">~</span> partner_val)),</span>
-<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a><span class="fu">abm_rules</span>(choice <span class="sc">~</span> <span class="fu">my_r_helper</span>(val, p_val), <span class="at">when =</span> paired)</span></code></pre></div>
+</ul><div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a><span class="fu">abm_rules</span>(paired <span class="sc">~</span> <span class="cn">FALSE</span>),   <span class="co"># last tick's pairs are over</span></span>
+<span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a><span class="fu">abm_match</span>(<span class="at">pair =</span> <span class="st">"network"</span>, <span class="at">eligible =</span> <span class="fu">runif</span>(<span class="fu">n</span>()) <span class="sc">&lt;</span> active,</span>
+<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a>  <span class="fu">abm_rules</span>(paired <span class="sc">~</span> <span class="cn">TRUE</span>, p_val <span class="sc">~</span> partner_val)),</span>
+<span id="cb5-4"><a href="#cb5-4" tabindex="-1"></a><span class="fu">abm_rules</span>(choice <span class="sc">~</span> <span class="fu">my_r_helper</span>(val, p_val), <span class="at">when =</span> paired)</span></code></pre></div>
 </div>
 </div>
 

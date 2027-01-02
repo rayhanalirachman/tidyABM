@@ -14,6 +14,7 @@ what you need when agents compete for a shared resource that is
 abm_sequential(
   ...,
   when = NULL,
+  who = NULL,
   .order = NULL,
   .scope = c("match", "population")
 )
@@ -30,6 +31,12 @@ abm_sequential(
 
   Optional row-level filter condition; only matching agents run this
   step.
+
+- who:
+
+  Optional names of the agent groups the step is for, as strings:
+  `who = "firms"` is short for `when = .group == "firms"`. With `when`
+  too, both must hold.
 
 - .order:
 

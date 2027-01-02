@@ -86,10 +86,10 @@ abm_run(
   Optional integer seed. Set locally, so the caller's random state is
   left untouched. With more than one run this seeds the experiment and a
   seed per run is derived from it, so the whole thing reproduces at
-  once. See the details above on why a random starting population also
-  needs
-  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)'s
-  `seed`.
+  once. A starting population drawn at random is drawn from it too,
+  unless
+  [`abm_setup()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_setup.md)
+  has a `seed` of its own, which pins the population.
 
 - record:
 

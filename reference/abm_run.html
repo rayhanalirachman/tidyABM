@@ -126,9 +126,9 @@ recorded output.</p></dd>
 <dt id="arg-seed">seed<a class="anchor" aria-label="anchor" href="#arg-seed"></a></dt>
 <dd><p>Optional integer seed. Set locally, so the caller's random state
 is left untouched. With more than one run this seeds the experiment and a
-seed per run is derived from it, so the whole thing reproduces at once. See
-the details above on why a random starting population also needs
-<code><a href="abm_setup.html">abm_setup()</a></code>'s <code>seed</code>.</p></dd>
+seed per run is derived from it, so the whole thing reproduces at once. A
+starting population drawn at random is drawn from it too, unless
+<code><a href="abm_setup.html">abm_setup()</a></code> has a <code>seed</code> of its own, which pins the population.</p></dd>
 
 
 <dt id="arg-record">record<a class="anchor" aria-label="anchor" href="#arg-record"></a></dt>

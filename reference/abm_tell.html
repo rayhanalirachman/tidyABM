@@ -72,6 +72,7 @@ has to mark the counterparty, cannot be written without it.</p>
 <span>  <span class="va">...</span>,</span>
 <span>  <span class="va">to</span>,</span>
 <span>  when <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  who <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  .resolve <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"last"</span>, <span class="st">"first"</span>, <span class="st">"sum"</span>, <span class="st">"add"</span>, <span class="st">"mean"</span>, <span class="st">"max"</span>, <span class="st">"min"</span>, <span class="st">"collect"</span>, <span class="st">"error"</span><span class="op">)</span>,</span>
 <span>  .order <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  via <span class="op">=</span> <span class="cn">NULL</span></span>
@@ -97,6 +98,12 @@ the sender writes to all of them.</p></dd>
 <dt id="arg-when">when<a class="anchor" aria-label="anchor" href="#arg-when"></a></dt>
 <dd><p>Optional condition on the sender. Only agents for which it holds
 send anything.</p></dd>
+
+
+<dt id="arg-who">who<a class="anchor" aria-label="anchor" href="#arg-who"></a></dt>
+<dd><p>Optional names of the agent groups that send, as strings:
+<code>who = "firms"</code> is short for <code>when = .group == "firms"</code>. With <code>when</code> too,
+both must hold.</p></dd>
 
 
 <dt id="arg--resolve">.resolve<a class="anchor" aria-label="anchor" href="#arg--resolve"></a></dt>
@@ -146,7 +153,9 @@ recipient's column of that name. An agent that no one wrote to keeps the
 value it already had, <code>abm_tell()</code> never touches a silent agent's row.</p>
 <p>Two senders can address the same recipient in one step, and <code>.resolve</code> says
 what happens then. The default, <code>"last"</code>, takes an arbitrary one of them,
-which is right for a persuasion rule where the senders all agree anyway;
+which is right for a persuasion rule where the senders all agree anyway; when
+they do not and you named no <code>.resolve</code>, the run warns that messages were lost.
+<code>"add"</code> is right for payments: four buyers paying 5 leave the shop 20 richer.
 <code>"sum"</code> is right for anything additive, like a dose or an order quantity;
 <code>"error"</code> says the collision is a modelling mistake and should stop the run.</p>
 <p>Three of those resolutions, <code>"first"</code>, <code>"last"</code> and <code>"collect"</code>, pick out a

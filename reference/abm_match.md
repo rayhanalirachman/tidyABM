@@ -22,6 +22,7 @@ abm_match(
   among = NULL,
   cost = NULL,
   weight = NULL,
+  who = NULL,
   .by = NULL
 )
 ```
@@ -140,6 +141,12 @@ abm_match(
   candidates all weigh nothing sits the step out. This is what "noticed
   in proportion to its size" and preferential attachment as a *step*
   need.
+
+- who:
+
+  Optional names of the agent groups taking part, as strings:
+  `who = "firms"` is short for `eligible = .group == "firms"`. With
+  `eligible` too, both must hold.
 
 - .by:
 

@@ -9,7 +9,13 @@ would be inside
 ## Usage
 
 ``` r
-abm_rules(..., when = NULL, .scope = c("match", "population"), .by = NULL)
+abm_rules(
+  ...,
+  when = NULL,
+  who = NULL,
+  .scope = c("match", "population"),
+  .by = NULL
+)
 ```
 
 ## Arguments
@@ -28,6 +34,12 @@ abm_rules(..., when = NULL, .scope = c("match", "population"), .by = NULL)
   where `when` is `FALSE` or `NA` are left unchanged, and
   [`n()`](https://dplyr.tidyverse.org/reference/context.html) reflects
   the filtered subset.
+
+- who:
+
+  Optional names of the agent groups the step is for, as strings:
+  `who = "firms"` is short for `when = .group == "firms"`. With `when`
+  too, both must hold.
 
 - .scope:
 
@@ -67,7 +79,12 @@ to see the other's result.
 In a model with several agent groups, a rule is applied to a group only
 if every agent column it mentions exists in that group. That is how the
 market example routes `offer ~ ...` to buyers and `ask ~ ...` to sellers
-without any explicit test on agent type.
+without any explicit test on agent type. `who = "firms"` names the group
+outright. A rule that fits no group is an error when the run starts.
+
+With no match standing, a rule is evaluated over a whole group at once,
+not agent by agent, so `runif(1)` is *one* draw that every agent shares.
+Write `runif(n())` for a draw each.
 
 While a match is standing, rules are evaluated group by group, per pair,
 per group, or per agent depending on the pairing mode. That is usually

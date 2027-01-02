@@ -15,7 +15,8 @@ abm_birth(
   attach = NULL,
   attach_via = NULL,
   links = NULL,
-  group = NULL
+  group = NULL,
+  who = NULL
 )
 ```
 
@@ -91,6 +92,12 @@ abm_birth(
   For `n =`: optional name of the agent group to add newborns to in
   multi-group models (defaults to the single non-patch group when
   unambiguous).
+
+- who:
+
+  Optional name of the agent group the step is for, as a string: the
+  parents with `when =` (several names are allowed there), the group
+  added to with `n =`.
 
 ## Value
 

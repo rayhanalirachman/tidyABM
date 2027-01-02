@@ -8,7 +8,7 @@ exist.
 ## Usage
 
 ``` r
-abm_death(when, prune_edges = TRUE)
+abm_death(when, prune_edges = TRUE, who = NULL)
 ```
 
 ## Arguments
@@ -22,6 +22,12 @@ abm_death(when, prune_edges = TRUE)
   Whether to delete the removed agents' network edges. Defaults to
   `TRUE`; set to `FALSE` only if you want a network whose node set
   deliberately outlives its agents.
+
+- who:
+
+  Optional names of the agent groups the step is for, as strings:
+  `who = "firms"` is short for `when = .group == "firms"`. With `when`
+  too, both must hold.
 
 ## Value
 

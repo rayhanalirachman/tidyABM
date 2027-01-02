@@ -66,6 +66,7 @@ it then use.</p>
 <span>  among <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  cost <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  weight <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  who <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  .by <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -171,6 +172,12 @@ proportion to how much it has rationed <em>this</em> chooser. Non-positive and <
 a chooser whose candidates all weigh nothing sits the step out. This is
 what "noticed in proportion to its size" and preferential attachment as a
 <em>step</em> need.</p></dd>
+
+
+<dt id="arg-who">who<a class="anchor" aria-label="anchor" href="#arg-who"></a></dt>
+<dd><p>Optional names of the agent groups taking part, as strings:
+<code>who = "firms"</code> is short for <code>eligible = .group == "firms"</code>. With <code>eligible</code> too,
+both must hold.</p></dd>
 
 
 <dt id="arg--by">.by<a class="anchor" aria-label="anchor" href="#arg--by"></a></dt>

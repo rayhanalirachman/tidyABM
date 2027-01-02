@@ -19,6 +19,7 @@ abm_tell(
   ...,
   to,
   when = NULL,
+  who = NULL,
   .resolve = c("last", "first", "sum", "add", "mean", "max", "min", "collect", "error"),
   .order = NULL,
   via = NULL
@@ -43,6 +44,12 @@ abm_tell(
 
   Optional condition on the sender. Only agents for which it holds send
   anything.
+
+- who:
+
+  Optional names of the agent groups that send, as strings:
+  `who = "firms"` is short for `when = .group == "firms"`. With `when`
+  too, both must hold.
 
 - .resolve:
 
@@ -103,9 +110,11 @@ had, `abm_tell()` never touches a silent agent's row.
 Two senders can address the same recipient in one step, and `.resolve`
 says what happens then. The default, `"last"`, takes an arbitrary one of
 them, which is right for a persuasion rule where the senders all agree
-anyway; `"sum"` is right for anything additive, like a dose or an order
-quantity; `"error"` says the collision is a modelling mistake and should
-stop the run.
+anyway; when they do not and you named no `.resolve`, the run warns that
+messages were lost. `"add"` is right for payments: four buyers paying 5
+leave the shop 20 richer. `"sum"` is right for anything additive, like a
+dose or an order quantity; `"error"` says the collision is a modelling
+mistake and should stop the run.
 
 Three of those resolutions, `"first"`, `"last"` and `"collect"`, pick
 out a message rather than combining them all, so they only mean

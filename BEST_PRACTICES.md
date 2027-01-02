@@ -110,8 +110,8 @@ The default `record = "all"` stores every agent at every tick. Prefer:
 ## 7. Prefer native primitives over R workarounds
 
 - **Networks**: use `abm_network(type = "regular")`, `"poisson"`,
-  `"small_world"`, `"scale_free"`, `"complete"`, or `"manual"` (not
-  deprecated `type = "random"`).
+  `"scale_free"`, `"ring"`, `"complete"`, or `"manual"` (`"random"` is
+  another name for `"regular"`).
 - **Pairwise state**: use
   [`abm_relation()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_relation.md) +
   [`abm_link()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_link.md)
@@ -136,6 +136,7 @@ The default `record = "all"` stores every agent at every tick. Prefer:
   and call the R helper once outside it with `when =`.
 
 ``` r
+abm_rules(paired ~ FALSE),   # last tick's pairs are over
 abm_match(pair = "network", eligible = runif(n()) < active,
   abm_rules(paired ~ TRUE, p_val ~ partner_val)),
 abm_rules(choice ~ my_r_helper(val, p_val), when = paired)

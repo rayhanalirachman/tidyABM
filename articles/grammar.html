@@ -188,22 +188,22 @@ scope the match)</td>
 <code>"network"</code>; <code>size</code>, <code>sides</code>,
 <code>coords</code>, <code>role</code>, <code>eligible</code>,
 <code>among</code>, <code>weight</code>, <code>cost</code>,
-<code>.by</code>
+<code>who</code>, <code>.by</code>
 </td>
 </tr>
 <tr class="even">
 <td><code>abm_rules(col ~ expr)</code></td>
 <td>update agent columns, all at once</td>
 <td>
-<code>when</code>, <code>.scope = "population"</code>,
-<code>.by = firm</code>
+<code>when</code>, <code>who = "firms"</code>,
+<code>.scope = "population"</code>, <code>.by = firm</code>
 </td>
 </tr>
 <tr class="odd">
 <td><code>abm_sequential(col ~ expr)</code></td>
 <td>update agents one at a time; later agents see earlier writes</td>
 <td>
-<code>when</code>, <code>.order = place</code>,
+<code>when</code>, <code>who</code>, <code>.order = place</code>,
 <code>.scope = "population"</code>
 </td>
 </tr>
@@ -221,7 +221,7 @@ scope the match)</td>
 <td>write into <em>another</em> agent’s row</td>
 <td>
 <code>to = .partner</code>, <code>to = "neighbours"</code>,
-<code>to = .cell</code>, <code>when</code>,
+<code>to = .cell</code>, <code>when</code>, <code>who</code>,
 <code>.resolve = "add" \| "sum" \| ...</code>, <code>.order</code>,
 <code>via</code>
 </td>
@@ -276,7 +276,9 @@ scope the match)</td>
 <tr class="even">
 <td><code>abm_death(when =)</code></td>
 <td>remove agents</td>
-<td><code>prune_edges</code></td>
+<td>
+<code>who</code>, <code>prune_edges</code>
+</td>
 </tr>
 <tr class="odd">
 <td><code>abm_repeat(..., until =, max =)</code></td>
@@ -443,12 +445,13 @@ the matched steps in a scoped <code>abm_match(..., &lt;steps&gt;)</code>
 block so the match ends automatically.</li>
 <li>
 <strong>Two seeds — and replicates of a stochastic world.</strong>
-<code>abm_setup(seed =)</code> fixes who the agents are (any
+<code>abm_setup(seed =)</code> pins who the agents are (any
 <code>~runif(n)</code> column); <code>abm_run(seed =)</code> fixes what
-happens to them. <code>abm_run(..., reps = k)</code> builds the world
-again for every replicate: with a setup seed all <code>k</code> start
-from the same population, without one each draws its own starting
-columns and random network.</li>
+happens to them, and who they are too when setup has no seed.
+<code>abm_run(..., reps = k)</code> builds the world again for every
+replicate: with a setup seed all <code>k</code> start from the same
+population, without one each draws its own starting columns and random
+network.</li>
 <li>
 <strong>A parameter is a global.</strong>
 <code>abm_run(params = list(price = c(1, 2)))</code> builds each run’s

@@ -59,7 +59,8 @@ population. It has two modes, and exactly one of them must be used:</p>
 <span>  attach <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  attach_via <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  links <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  group <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  group <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  who <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -130,6 +131,12 @@ are fewer than <code>links</code> of them.</p></dd>
 <dd><p>For <code>n =</code>: optional name of the agent group to add newborns to
 in multi-group models (defaults to the single non-patch group when
 unambiguous).</p></dd>
+
+
+<dt id="arg-who">who<a class="anchor" aria-label="anchor" href="#arg-who"></a></dt>
+<dd><p>Optional name of the agent group the step is for, as a string:
+the parents with <code>when =</code> (several names are allowed there), the group added
+to with <code>n =</code>.</p></dd>
 
 </dl></div>
     <div class="section level2">

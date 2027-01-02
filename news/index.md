@@ -2,6 +2,44 @@
 
 ## tidyABM (development version)
 
+- Mistakes that used to pass silently now stop
+  [`abm_run()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_run.md)
+  before the first tick. Breaking, for a model that has one: a rule that
+  fits no agent group, also when it has a `when`
+  (`abm_rules(money ~ cash[boss], when = .group == "workers")` with
+  `cash` the firms’ column paid nobody); a group name the model does not
+  have; an
+  [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md)
+  or
+  [`abm_neighbours()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_neighbours.md)
+  rule that writes a global or `partner_<col>`; one name for a column
+  and a global; and two rules for one column in one
+  [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md).
+- New `who =` in
+  [`abm_rules()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_rules.md),
+  [`abm_sequential()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_sequential.md),
+  [`abm_tell()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_tell.md),
+  [`abm_match()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_match.md),
+  [`abm_birth()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_birth.md)
+  and
+  [`abm_death()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_death.md),
+  as
+  [`abm_move()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_move.md)
+  has: `who = "firms"` is short for `when = .group == "firms"`.
+- New warnings: when
+  [`abm_tell()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_tell.md)
+  with no `.resolve` drops a message that differs from the one it keeps;
+  when
+  [`abm_death()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_death.md)
+  or
+  [`abm_birth()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_birth.md)
+  skips a group because `when` reads a column the group lacks
+  (`eaten | energy <= 0`, where wolves have no `eaten`); and when a step
+  makes a column or global that no step reads and whose name is nearly
+  one the model has.
+- Fixed: an
+  [`abm_shock()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_shock.md)
+  with an `end` above 2147483647, such as `1e10`, stopped the run.
 - New
   [`abm_shock()`](https://rayhanalirachman.github.io/tidyABM/reference/abm_shock.md)
   and `abm_run(scenarios =)`: change globals partway through a run
